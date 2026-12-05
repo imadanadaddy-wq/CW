@@ -36,6 +36,18 @@ $RequireValidSignature = $true
 # installers create a shortcut in silent mode is NOT confirmed; the log says if none is found.
 $LaunchAfterInstall = @('FixPing', 'Nexon Launcher')
 
+# Windows account: the signed-in local account is renamed to this name and its password
+# is set to what you type when the script starts. The password is asked for instead of
+# being stored here because this file is public. '' skips the account step entirely.
+# A rename changes the sign-in name only; the profile folder under C:\Users keeps its name.
+$WindowsAccountName = 'hyoeng'
+
+# Windows "Country or region" setting for the signed-in user. 244 is United States in
+# Windows' location table; the script reads the setting back and logs the country name,
+# so a wrong number shows up in the log. $null skips this step. Display language,
+# regional format and time zone are not changed.
+$WindowsGeoId = 244
+
 # Order here is the install order. Edit Url to change a download source.
 #
 # Url         where the installer is downloaded from. '' means unset: the file must
@@ -184,6 +196,59 @@ if ([string]::IsNullOrEmpty($consoleUser)) {
     Write-Log ("NOTE  running as {0} but the signed-in user is {1}." -f $elevatedUser, $consoleUser)
 }
 
+# Windows settings come first so the only question the script asks is at the very start.
+$windowsResults = @()
+function Add-WindowsResult([string]$Name, [string]$Status, [string]$Detail) {
+    Write-Log ("{0}  {1}  {2}" -f $Status, $Name, $Detail)
+    $script:windowsResults += [pscustomobject]@{ Name = $Name; Status = $Status; Detail = $Detail }
+}
+
+if ($WindowsAccountName) {
+    if ($differentAccount) {
+        Add-WindowsResult 'Windows account' 'SKIPPED' "script runs as $elevatedUser, not as the signed-in user"
+    } else {
+        $accountName = if ($consoleUser) { ($consoleUser -split '\\')[-1] } else { $env:USERNAME }
+        try {
+            $account = Get-LocalUser -Name $accountName
+            if ("$($account.PrincipalSource)" -ne 'Local') {
+                throw "$accountName is a $($account.PrincipalSource) account; only a local account can be changed here"
+            }
+            $changes = @()
+            $password = Read-Host -AsSecureString -Prompt "New Windows password for '$accountName' (press Enter to keep the current one)"
+            if ($password.Length -gt 0) {
+                Set-LocalUser -Name $accountName -Password $password
+                $changes += 'password set'
+            } else {
+                $changes += 'password unchanged'
+            }
+            if ($accountName -ne $WindowsAccountName) {
+                Rename-LocalUser -Name $accountName -NewName $WindowsAccountName
+                $changes += "sign-in name changed from $accountName to $WindowsAccountName (used from the next sign-in)"
+            } else {
+                $changes += 'sign-in name already correct'
+            }
+            Add-WindowsResult 'Windows account' 'OK' ($changes -join '; ')
+        } catch {
+            Add-WindowsResult 'Windows account' 'FAILED' $_.Exception.Message
+        }
+    }
+}
+
+if ($null -ne $WindowsGeoId) {
+    if ($differentAccount) {
+        Add-WindowsResult 'Windows region' 'SKIPPED' "per-user setting; script runs as $elevatedUser, not as the signed-in user"
+    } else {
+        try {
+            Set-WinHomeLocation -GeoId $WindowsGeoId
+            $location = Get-WinHomeLocation
+            if ($location.GeoId -ne $WindowsGeoId) { throw "setting reads back as $($location.GeoId)" }
+            Add-WindowsResult 'Windows region' 'OK' "country or region is now $($location.HomeLocation)"
+        } catch {
+            Add-WindowsResult 'Windows region' 'FAILED' $_.Exception.Message
+        }
+    }
+}
+
 $results = @()
 $rebootNeeded = $false
 
@@ -265,8 +330,11 @@ foreach ($package in $Packages) {
     $result = $results | Where-Object { $_.Name -eq $package.Name } | Select-Object -First 1
     Write-Log ("{0,-8} {1}  {2}" -f $result.Status, $result.Name, $result.Detail)
 }
+foreach ($result in $windowsResults) {
+    Write-Log ("{0,-8} {1}  {2}" -f $result.Status, $result.Name, $result.Detail)
+}
 if ($rebootNeeded) { Write-Log 'An installer reported that a restart is required.' }
 Write-Log ("Log file: {0}" -f $LogPath)
 
-if (@($results | Where-Object { $_.Status -ne 'OK' }).Count -gt 0) { exit 1 }
+if (@(@($results) + @($windowsResults) | Where-Object { $_.Status -ne 'OK' }).Count -gt 0) { exit 1 }
 exit 0
