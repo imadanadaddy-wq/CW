@@ -18,8 +18,10 @@
   }
   .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 20px 60px; }
   header { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
-  .mark { width: 34px; height: 34px; border-radius: 10px;
-    background: linear-gradient(135deg, #a78bfa, #6d28d9); box-shadow: 0 0 24px rgba(139, 92, 246, .55); }
+  .mark { width: 44px; height: 44px; filter: drop-shadow(0 0 12px rgba(139, 92, 246, .55)); }
+  .tokenbtn { margin-left: auto; background: var(--panel-2); color: var(--accent-2); border: 1px solid var(--line);
+    border-radius: 8px; padding: 5px 11px; font: 12px/1.4 inherit; cursor: pointer; }
+  .tokenbtn:hover { border-color: var(--accent); }
   h1 { font-size: 20px; margin: 0; letter-spacing: -.01em; }
   header small { color: var(--muted); display: block; font-size: 12px; }
   .tabs { display: flex; gap: 6px; margin-bottom: 18px; border-bottom: 1px solid var(--line); }
@@ -121,8 +123,9 @@
 <body>
 <div class="wrap">
   <header>
-    <div class="mark" aria-hidden="true"></div>
+    <img class="mark" src="/logo.png" alt="" draggable="false">
     <div><h1>Proxy Check</h1><small>프록시 검사 · 상품 목록 파서 · 계정 파밍</small></div>
+    <button class="tokenbtn" id="copy-token" type="button">토큰 복사</button>
   </header>
 
   <div class="tabs" role="tablist">
@@ -277,9 +280,17 @@
   const proxyRows = [];   // each tested { target, result }, kept for TXT export
   let stopRequested = false;
 
-  try { $("token").value = sessionStorage.getItem("proxycheck-token") || ""; } catch (error) {}
+  // localStorage, so a device that has unlocked once keeps the token (the logo shell reads the same key)
+  try { $("token").value = localStorage.getItem("proxycheck-token") || ""; } catch (error) {}
   $("token").addEventListener("input", () => {
-    try { sessionStorage.setItem("proxycheck-token", $("token").value); } catch (error) {}
+    try { localStorage.setItem("proxycheck-token", $("token").value); } catch (error) {}
+  });
+  $("copy-token").addEventListener("click", async () => {
+    const value = $("token").value.trim();
+    if (!value) { $("copy-token").textContent = "토큰 없음"; return; }
+    try { await navigator.clipboard.writeText(value); $("copy-token").textContent = "복사됨"; }
+    catch (error) { $("copy-token").textContent = "복사 실패"; }
+    setTimeout(() => { $("copy-token").textContent = "토큰 복사"; }, 1500);
   });
 
   // Never show proxy credentials in the table: keep only host:port.
