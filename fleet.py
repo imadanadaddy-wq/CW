@@ -34,6 +34,8 @@ GAP_MAX_MS = 15 * 60_000
 WEB_ALIVE_MS = 180_000           # the browser agent reports about once a minute
 ALIVE_MS = 30_000                # a client counts as alive if it reported within this time
 LAUNCH_RETRY_MS = 120_000
+HALT_BANS = 5                    # this many NEW bans within HALT_WINDOW_MS stops everything
+HALT_WINDOW_MS = 3_600_000
 PROV_PER_HOUR = 25               # Violet: >30 profile creates (or >30 proxy creates) per account per hour -> rate_limited
 PROV_MAX_PROFILES = 495          # Violet: 500 profiles per account
 MAX_OPS = 5                      # Violet allows 5 requests at once, then 1 per second
@@ -143,6 +145,8 @@ class Fleet:
         f.setdefault("profiles", [])     # last list reported by Violet: {"id","name","running","proxyId"}
         f.setdefault("proxies", [])      # {"id","name","ip","port"}
         f.setdefault("issued", {})       # profile id -> {"t": ms}
+        f.setdefault("halt", {"on": False, "t": None, "reason": ""})
+        f.setdefault("banSeen", None)    # "name|masked e-mail" -> first seen banned (0 = already banned when we started watching)
         f.setdefault("prov", {"on": False, "pc": 1, "type": "socks5", "left": 0, "done": 0, "times": [], "err": ""})
         self.f = f
         count = {}
@@ -640,6 +644,40 @@ class Fleet:
         self._save()
         return {"ok": True, "changed": changed, "unknown": unknown}
 
+    def _halt(self, reason: str, now: int) -> None:
+        self.f["halt"] = {"on": True, "t": now, "reason": reason}
+        self.f["prov"]["on"] = False
+        self._audit(f"전체 정지: {reason}")
+        self.farm._log("error", f"HALT: {reason}")
+
+    def _ban_watch(self, profs: list, now: int, complete: bool) -> None:
+        banned = {f"{p.get('name')}|{p.get('email', '')}" for p in profs if isinstance(p, dict) and p.get("banned")}
+        seen = self.f["banSeen"]
+        if seen is None:
+            if complete:                                # bans that exist when we start watching are not "new"
+                self.f["banSeen"] = {k: 0 for k in banned}
+            return
+        for k in banned:
+            seen.setdefault(k, now)
+        recent = sum(1 for t in seen.values() if t and now - t < HALT_WINDOW_MS)
+        if recent >= HALT_BANS and not self.f["halt"]["on"]:
+            self._halt(f"최근 1시간 새 밴 {recent}건", now)
+
+    def halt_set(self, body: dict) -> dict:
+        now, h = self._now(), self.f["halt"]
+        if body.get("action") == "halt":
+            self._halt("수동 정지", now)
+        elif body.get("action") == "resume":
+            for k, t in (self.f["banSeen"] or {}).items():
+                if t:
+                    self.f["banSeen"][k] = 0           # acknowledged: these bans must not trigger the stop again
+            self.f["halt"] = {"on": False, "t": None, "reason": ""}
+            self._audit("전체 정지 해제 (현재 밴은 확인한 것으로 처리)")
+        else:
+            return {"error": "unknown action"}
+        self._save()
+        return {"ok": True, "halt": self.f["halt"]}
+
     def web_sync(self, body: dict) -> dict:
         """What the browser agent read on the Violet site: {"computers": [{"name": "1", "online": bool}],
         "profiles": [{"name", "banned", "ban"}], "complete": bool}. Computers named by a number are the PC numbers; a profile whose
@@ -662,6 +700,7 @@ class Fleet:
                 names.setdefault(str(p["name"]), []).append(p)
                 if bare_login(str(p["name"])) != str(p["name"]):
                     names.setdefault(bare_login(str(p["name"])), []).append(p)
+        self._ban_watch(profs, now, bool(body.get("complete")))
         marked = cleared = ambiguous = 0
         roster = self.f["roster"]
         def mask_of(p):
@@ -962,7 +1001,7 @@ class Fleet:
         Violet profile yet) are created one after another, named "<bundle>-<n>_<login>", with the group's proxy. `left` counts groups.
         Violet allows 30 profile creates per hour and 500 profiles per account; we hand out PROV_PER_HOUR."""
         p, now = self.f["prov"], self._now()
-        if not p["on"] or p["pc"] != pc or not self.sec or not self.sec.ready:
+        if self.f["halt"]["on"] or not p["on"] or p["pc"] != pc or not self.sec or not self.sec.ready:
             return []
         p["times"] = [t for t in p["times"] if now - t < 3_600_000]
         if len(p["times"]) >= PROV_PER_HOUR:
@@ -1170,6 +1209,11 @@ class Fleet:
     def _decide(self, aid: str, pc: int) -> dict:
         farm = self.farm
         farm._sweep_timers()
+        if self.f["halt"]["on"]:                       # mass-ban stop: every running client closes itself
+            a0 = farm.s["accounts"].get(aid)
+            if a0:
+                a0["activity"] = "idle"
+            return {"action": "finish", "mode": "terminate", "reason": "halt"}
         a = farm.s["accounts"].get(aid)
         if not a:
             return {"action": "idle", "reason": "unknown_account"}
@@ -1224,6 +1268,8 @@ class Fleet:
         return None
 
     def _ops(self, pc: int) -> list:
+        if self.f["halt"]["on"]:
+            return []
         now, ops = self._now(), []
         running = {p["id"]: p["running"] for p in self.f["profiles"]}
         for slot in self._pc_slots(pc):
@@ -1344,7 +1390,7 @@ class Fleet:
                 self._save()
             pcs = self._pcs_view(now)
             seated = sum(1 for s in self.f["slots"].values() for m in s["members"] if m)
-            out = {"now": now, "view": view, "pcs": pcs,
+            out = {"now": now, "view": view, "pcs": pcs, "halt": dict(self.f["halt"]),
                    "counts": {"total": len(roster), "matched": sum(1 for e in roster.values() if e.get("match") == "ok"),
                               "seated": seated, "queued": len(roster) - seated, "proxies": len(self.f["proxyPool"]), "groups": len(self.f["groups"])}}
 
