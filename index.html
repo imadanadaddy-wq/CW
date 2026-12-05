@@ -1030,14 +1030,14 @@
 
   function mainRender() {
     const st = fleet.state, c = st.summary.accounts, se = st.summary.sessions, al = st.alerts || {};
-    const on = st.pcs.filter((p) => p.clients > 0).length;
+    const on = st.pcs.filter((p) => p.online).length;
     const chips = ALERT.filter((a) => al[a[0]]).map((a) => '<span class="a">' + a[1] + " <b>" + al[a[0]] + "</b></span>").join("");
     put("main-alerts", chips ? '<div class="alerts" id="alerts-go" title="관리 › 그룹에서 확인"><b>확인 필요</b>' + chips + '<span class="fkv" style="margin-left:auto">관리 › 그룹에서 처리 →</span></div>' : "");
     if (!st.pcs.length && !st.counts.total) {
       put("main-donuts", ""); putKeyed("main-pcs", []);
       put("main-alerts", '<div class="guide"><b>처음이면 이 순서로 해요</b><br>① 관리 › 계정에 계정 목록 붙여넣기 → ② 관리 › 프록시에 프록시 붙여넣기 → ③ 관리 › 그룹에서 묶음 개수 정해 만들기<br>④ PART에서 PC 번호와 세션 수 추가 → ⑤ 각 PC에서 컨트롤러(PC_ID = PC 번호)를 켠 클라이언트 하나 실행</div>');
     } else {
-      const pcDots = st.pcs.slice(0, 60).map((p) => '<span style="margin-right:12px;white-space:nowrap"><span class="lg-dot" style="background:' + (p.clients > 0 ? "var(--good)" : "transparent") + ";border:1.5px solid " + (p.clients > 0 ? "var(--good)" : "var(--muted)") + '"></span>PC' + p.pc + "</span>").join("") + (st.pcs.length > 60 ? '<span class="fkv">외 ' + (st.pcs.length - 60) + "대</span>" : "");
+      const pcDots = st.pcs.slice(0, 60).map((p) => '<span style="margin-right:12px;white-space:nowrap"><span class="lg-dot" style="background:' + (p.online ? "var(--good)" : "transparent") + ";border:1.5px solid " + (p.online ? "var(--good)" : "var(--muted)") + '"></span>PC' + p.pc + "</span>").join("") + (st.pcs.length > 60 ? '<span class="fkv">외 ' + (st.pcs.length - 60) + "대</span>" : "");
       put("main-donuts",
         '<div class="panel donut-card"><div class="fkv">PC 켜짐</div><div class="donut-row">' + donut(on, st.pcs.length, "var(--good)") + '<div class="fkv">PC ' + st.pcs.length + "대 중 " + on + "대가 켜져 있어요</div></div><div>" + (pcDots || '<span class="fkv">PC 없음 (PART에서 추가)</span>') + "</div></div>" +
         '<div class="panel donut-card"><div class="fkv">세션 활성</div><div class="donut-row">' + donut(se.on, se.total, "var(--accent)") + '<div class="fkv">배정된 세션 ' + se.total + "개 중 " + se.on + "개에서 플레이 중</div></div>" +
@@ -1050,9 +1050,9 @@
         const p = byPc[k.pc], pc = k.counts, live = k.sq.split("o").length - 1;
         const sq = k.sq.split("").map((x, i) => '<div class="sq ' + SQ[x] + '">' + (i + 1) + "</div>").join("");
         const line = [["WAIT", pc.WAIT], ["레벨링", pc.lv], ["ON", pc.ON], ["NEW", pc.NEW], ["오류", pc.ERR]].filter((x) => x[1]).map((x) => x[0] + " " + x[1]).join(" · ");
-        return [k.pc, '<div class="pc-card' + (p.clients > 0 ? "" : " off") + '"><div class="farm-row"><b>PC' + p.pc + '</b><span class="fkv" style="margin-left:auto">' + (p.clients > 0 ? live + "/" + p.sessions + " 활성" : "오프라인") + "</span></div>" +
+        return [k.pc, '<div class="pc-card' + (p.online ? "" : " off") + '"><div class="farm-row"><b>PC' + p.pc + '</b><span class="fkv" style="margin-left:auto">' + (p.online ? live + "/" + p.sessions + " 활성" : "오프라인") + "</span></div>" +
           '<div class="sq-row">' + sq + '</div><div class="fkv">계정 ' + k.accounts + "</div>" + segBar(acctParts(pc)) +
-          '<div class="fkv">' + (p.clients > 0 || k.accounts ? (line || "-") : "") + (p.clients > 0 ? "" : (k.accounts ? " · " : "") + "시드 클라이언트를 켜면 시작해요") + "</div></div>"];
+          '<div class="fkv">' + (p.online || k.accounts ? (line || "-") : "") + (p.online ? "" : (k.accounts ? " · " : "") + "시드 클라이언트를 켜면 시작해요") + "</div></div>"];
       }));
     }
     const lv = st.leveling, tg = lv.target || 1;
@@ -1144,7 +1144,7 @@
     const st = fleet.state;
     put("part-counts", "계정 " + st.counts.total + " · 프로필 연결 " + st.counts.matched + " · 자리 배정 " + st.counts.seated + " · 대기 " + st.counts.queued);
     partSel.pc = st.sel;
-    put("part-chips", st.pcs.length ? '<span class="fkv">PC 선택</span>' + st.pcs.map((p) => '<button type="button" class="pc-chip' + (p.pc === partSel.pc ? " sel" : "") + '" data-pc="' + p.pc + '">PC' + p.pc + ' <span style="font-weight:500">' + (p.clients > 0 ? p.sessions + "세션" : "오프라인") + "</span></button>").join("") +
+    put("part-chips", st.pcs.length ? '<span class="fkv">PC 선택</span>' + st.pcs.map((p) => '<button type="button" class="pc-chip' + (p.pc === partSel.pc ? " sel" : "") + '" data-pc="' + p.pc + '">PC' + p.pc + ' <span style="font-weight:500">' + (p.online ? p.sessions + "세션" : "오프라인") + "</span></button>").join("") +
       '<span class="shift-legend">' + SHIFT.map((x) => '<span><i style="background:' + x[0] + '"></i>' + x[2] + "</span>").join("") + "</span>" : "");
     const now = fleetNow(), slots = st.slots || [];
     $("part-tl").hidden = !slots.length;
@@ -1162,7 +1162,7 @@
     partDetail();
     putKeyed("fleet-pcs", st.pcs.map((p) => [p.pc,
       '<div class="fleet-pc" data-pc="' + p.pc + '"><b>PC' + p.pc + "</b> 세션 <input type=\"number\" min=\"0\" max=\"100\" value=\"" + p.sessions + "\">" +
-      '<button data-fleet="save">저장</button><button data-fleet="del">삭제</button><span class="fkv">' + (p.clients > 0 ? "접속 " + p.clients + "/" + p.sessions : "오프라인" + (p.lastSeen ? " · 마지막 신호 " + hhmm(p.lastSeen) : "")) + "</span></div>"]));
+      '<button data-fleet="save">저장</button><button data-fleet="del">삭제</button><span class="fkv">' + (p.online ? "접속 " + p.clients + "/" + p.sessions : "오프라인" + (p.lastSeen ? " · 마지막 신호 " + hhmm(p.lastSeen) : "")) + "</span></div>"]));
   }
   $("part-chips").addEventListener("click", (event) => { const b = event.target.closest(".pc-chip"); if (!b) return; partSel.pc = Number(b.dataset.pc); partSel.key = null; showCached(); fleetRefresh(true); });
   $("tl-rows").addEventListener("click", (event) => { const r = event.target.closest(".tl-row"); if (!r) return; partSel.key = partSel.key === r.dataset.key ? null : r.dataset.key; partRender(); });
@@ -1351,6 +1351,7 @@
       '<button type="button" class="mini" data-act="close" style="margin-left:auto" aria-label="닫기">✕</button></div>' +
       '<div class="row"><span>자리</span>' + (g.seat ? "PC" + g.seat.split("-")[0] + " · 세션 " + g.seat : g.state === "ok" ? "없음 (세션이 모자라요 · PART에서 세션 추가)" : "없음 (빠짐)") + "</div>" +
       '<div class="row"><span>계정</span><span style="display:inline-block;vertical-align:top">' + (accts || "-") + (short ? '<br><span class="c-warn">' + (3 - g.accounts.length) + "자리 비었어요</span>" : "") + "</span></div>" +
+      g.accounts.filter((m) => m.banText).map((m) => '<div class="row"><span>밴 문구</span>' + esc(m.login) + '<br><span class="c-warn" style="word-break:break-word">' + esc(m.banText) + "</span></div>").join("") +
       g.accounts.filter((m) => m.launchMsg).map((m) => '<div class="row"><span>실행 실패</span>' + esc(m.login) + ' <span class="fkv">' + hhmm(m.launchMsg.t) + " · " + esc(m.launchMsg.error) + '</span><br><span class="c-warn" style="word-break:break-word">' + esc(m.launchMsg.msg || "(Violet이 보낸 문구 없음)") + "</span></div>").join("") +
       '<div class="row"><span>프록시</span>' + (g.proxy ? '<span class="mono' + (g.proxyBad ? " c-bad" : "") + '">' + esc(g.proxy) + "</span>" + (g.proxyBad ? ' <span class="c-bad">(밴)</span>' : "") + (g.proxyLinked ? "" : ' <span class="c-warn" title="Violet 프록시 목록에 같은 IP:PORT가 없어요">⚠</span>') +
         '<button type="button" class="mini" data-act="' + (g.proxyBad ? "punban" : "pban") + '">' + (g.proxyBad ? "밴 해제" : "밴") + "</button>" : '<span class="c-bad">없음</span>') + "</div>" +

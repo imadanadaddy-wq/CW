@@ -135,8 +135,8 @@ class HeaderStore:
 
 FARM_POST_ROUTES = {"/api/farm/hello", "/api/farm/report", "/api/farm/account", "/api/farm/settings"}
 FLEET_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/import", "/api/fleet/pc", "/api/fleet/roster", "/api/fleet/proxies",
-                     "/api/fleet/group", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/undo", "/api/fleet/layout"}
-LIST_POST_ROUTES = {"/api/fleet/import", "/api/fleet/proxies", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/layout"}
+                     "/api/fleet/group", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/undo", "/api/fleet/layout", "/api/fleet/web"}
+LIST_POST_ROUTES = {"/api/fleet/import", "/api/fleet/proxies", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/layout", "/api/fleet/web"}
 
 
 def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | None, page: bytes,
@@ -312,6 +312,8 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                             return self._send(200, fleet.cleanup(payload))
                         if path == "/api/fleet/mark":
                             return self._send(200, fleet.mark(payload))
+                        if path == "/api/fleet/web":
+                            return self._send(200, fleet.web_sync(payload))
                         if path == "/api/fleet/undo":
                             return self._send(200, fleet.undo(payload))
                         if path == "/api/fleet/layout":

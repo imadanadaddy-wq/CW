@@ -31,6 +31,7 @@ PER_SLOT = 3
 SIGMA_MS = HOUR                  # typical day-to-day change of a block length
 PEAK_MS = int(2.5 * HOUR)        # no block deviates more than this from 8 h
 GAP_MAX_MS = 15 * 60_000
+WEB_ALIVE_MS = 180_000           # the browser agent reports about once a minute
 ALIVE_MS = 30_000                # a client counts as alive if it reported within this time
 LAUNCH_RETRY_MS = 120_000
 MAX_OPS = 5                      # Violet allows 5 requests at once, then 1 per second
@@ -618,6 +619,51 @@ class Fleet:
         self._save()
         return {"ok": True, "changed": changed, "unknown": unknown}
 
+    def web_sync(self, body: dict) -> dict:
+        """What the browser agent read on the Violet site: {"computers": [{"name": "1", "online": bool}],
+        "profiles": [{"name", "banned", "ban"}], "complete": bool}. Computers named by a number are the PC numbers; a profile whose
+        display name equals a roster login and shows a ban notice is marked banned (and un-marked again, if the mark came from here)."""
+        now = self._now()
+        comps = body.get("computers") if isinstance(body.get("computers"), list) else []
+        for c in comps[:200]:
+            name = str(c.get("name") or "").strip() if isinstance(c, dict) else ""
+            if not name.isdigit() or not 1 <= int(name) <= 999:
+                continue
+            if c.get("online"):
+                self.ensure_pc(int(name))
+                self.f["pcs"][name]["web"] = now
+            elif name in self.f["pcs"]:
+                self.f["pcs"][name]["web"] = None
+        profs = body.get("profiles") if isinstance(body.get("profiles"), list) else []
+        names: dict = {}
+        for p in profs[:2000]:
+            if isinstance(p, dict) and p.get("name"):
+                names.setdefault(str(p["name"]), []).append(p)
+        marked = cleared = ambiguous = 0
+        roster = self.f["roster"]
+        for login, ent in roster.items():
+            cards = names.get(login)
+            if not cards:
+                continue
+            if len(cards) > 1:
+                ambiguous += 1
+                continue
+            card = cards[0]
+            if card.get("banned"):
+                ent["banText"] = str(card.get("ban") or "")[:300]
+                if not ent.get("bad"):
+                    ent["bad"], ent["badSrc"] = True, "web"
+                    marked += 1
+            elif ent.get("badSrc") == "web" and body.get("complete"):
+                for k in ("bad", "badSrc", "banText"):
+                    ent.pop(k, None)
+                cleared += 1
+        if marked or cleared:
+            self._audit(f"Violet 웹 화면: 밴 {marked}개 표시, {cleared}개 해제")
+            self.assign()
+        self._save()
+        return {"ok": True, "marked": marked, "cleared": cleared, "ambiguous": ambiguous}
+
     # -------- undo (one step), audit log, layout export / import
     def _audit(self, msg: str) -> None:
         log = self.f["audit"]
@@ -1080,11 +1126,11 @@ class Fleet:
         out = []
         for key in sorted(self.f["pcs"], key=int):
             info, n = self.f["pcs"][key], live.get(int(key), 0)
-            if not n and info.get("lastSeen") and now - info["lastSeen"] < ALIVE_MS:
-                n = 1                      # a seed client whose profile is not in the roster still reports in: the PC is on
-            item = {"pc": int(key), "sessions": info["sessions"], "clients": n}
-            if not n and info.get("lastSeen"):
-                item["lastSeen"] = info["lastSeen"]       # only for an offline PC, so a live one does not change the payload every poll
+            signal = bool(info.get("lastSeen") and now - info["lastSeen"] < ALIVE_MS)    # a controller (any profile, even one not in the roster) reported in
+            web = bool(info.get("web") and now - info["web"] < WEB_ALIVE_MS)            # the browser agent saw this computer online on the Violet site
+            item = {"pc": int(key), "sessions": info["sessions"], "clients": n, "online": n > 0 or signal or web}
+            if not item["online"] and info.get("lastSeen"):
+                item["lastSeen"] = info["lastSeen"]
             out.append(item)
         return out
 
@@ -1162,6 +1208,7 @@ class Fleet:
                         m["bad"] = self._acct_bad(login)
                         m["note"] = (self._acct(login) or {}).get("note", "")
                         m["launchMsg"] = self.f["roster"].get(login, {}).get("launchMsg")
+                        m["banText"] = self.f["roster"].get(login, {}).get("banText")
                         members.append(m)
                     out["group"] = {"id": g["id"], "name": self._gname(g), "bundle": g["bundle"], "state": self._group_state(g), "seat": seat,
                                     "accounts": members, "proxy": g["proxy"], "proxyBad": g["proxy"] in self.f["proxyBad"],

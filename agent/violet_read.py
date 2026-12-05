@@ -130,12 +130,69 @@ def open_computer(page, base, comp, index):
     time.sleep(2)
 
 
+def build_payload(dump, complete=True):
+    """What goes to the dashboard: computer names + online flag, and per profile ONLY the display name (= the account login id),
+    whether a ban notice is shown, and its text. No e-mails (not even masked), no proxies, no passwords."""
+    seen, profiles = set(), []
+    for c in dump.get("computers", []):
+        for pr in c.get("profiles", []):
+            if c["name"] in seen:
+                break
+            profiles.append({"name": pr["name"], "banned": pr["banned"], "ban": pr["ban"]})
+        if c.get("profiles"):
+            seen.add(c["name"])
+            break                                   # the profile list is the same account-wide on every computer: one page is enough
+    return {"computers": [{"name": c["name"], "online": c["online"]} for c in dump.get("computers", [])],
+            "profiles": profiles, "complete": bool(complete and profiles)}
+
+
+def push(server, token, payload):
+    import urllib.request
+    req = urllib.request.Request(server.rstrip("/") + "/api/fleet/web", data=json.dumps(payload).encode("utf-8"),
+                                 headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def read_all(page, base, include_offline=False):
+    page.goto(base)
+    time.sleep(3)
+    comps = read_computers(page)
+    dump = {"readAt": int(time.time()), "computers": []}
+    for i, c in enumerate(comps):
+        item = {k: v for k, v in c.items() if k != "href"}
+        if c["online"] or include_offline:
+            try:
+                open_computer(page, base, c, i)
+                item.update(read_profiles(page))
+            except Exception as exc:
+                item["error"] = str(exc)[:200]
+        dump["computers"].append(item)
+    return dump
+
+
+def summarize(dump):
+    for c in dump["computers"]:
+        ps = c.get("profiles", [])
+        if c.get("error"):
+            print(f"컴퓨터 {c['name']}: 읽기 실패 - {c['error']}")
+            continue
+        print(f"컴퓨터 {c['name']}: {'온라인' if c['online'] else '오프라인'}  프로필 {len(ps)}개  밴 {sum(1 for x in ps if x['banned'])}개")
+
+
 def main():
+    import os
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="https://game.violet.cx")
     ap.add_argument("--all", action="store_true", help="also open offline computers")
     ap.add_argument("--out", default="violet_dump.json")
+    ap.add_argument("--server", default="", help="dashboard address, e.g. https://hcw.up.railway.app (token: --token or env DASH_TOKEN)")
+    ap.add_argument("--token", default="")
+    ap.add_argument("--loop", type=int, default=0, help="repeat every N seconds (needs --server); Ctrl+C to stop")
     a = ap.parse_args()
+    token = a.token or os.environ.get("DASH_TOKEN", "")
+    if a.server and not token:
+        print("--server에는 토큰이 필요합니다 (--token 값 또는 환경변수 DASH_TOKEN)."); return 2
     from playwright.sync_api import sync_playwright
     with sync_playwright() as p:
         ctx = p.firefox.launch_persistent_context("firefox-profile", headless=False, viewport={"width": 1500, "height": 950})
@@ -143,29 +200,23 @@ def main():
         page.goto(a.url)
         if not wait_login(page):
             print("로그인이 확인되지 않아 종료합니다."); ctx.close(); return 1
-        time.sleep(3)
-        comps = read_computers(page)
-        print(f"컴퓨터 {len(comps)}대 발견:", ", ".join(c["name"] + ("(온라인)" if c["online"] else "(오프라인)") for c in comps))
-        dump = {"readAt": int(time.time()), "computers": []}
-        for i, c in enumerate(comps):
-            item = {k: v for k, v in c.items() if k != "href"}
-            if c["online"] or a.all:
-                try:
-                    open_computer(page, a.url, c, i)
-                    item.update(read_profiles(page))
-                except Exception as exc:
-                    item["error"] = str(exc)[:200]
-            dump["computers"].append(item)
+        try:
+            while True:
+                dump = read_all(page, a.url, a.all)
+                with open(a.out, "w", encoding="utf-8") as f:
+                    json.dump(dump, f, ensure_ascii=False, indent=1)
+                print(time.strftime("%H:%M:%S"), "읽기 완료"); summarize(dump)
+                if a.server:
+                    try:
+                        print("  서버 반영:", push(a.server, token, build_payload(dump)))
+                    except Exception as exc:
+                        print("  서버 전송 실패:", exc)
+                if not (a.server and a.loop):
+                    break
+                time.sleep(a.loop)
+        except KeyboardInterrupt:
+            print("중지합니다.")
         ctx.close()
-    with open(a.out, "w", encoding="utf-8") as f:
-        json.dump(dump, f, ensure_ascii=False, indent=1)
-    for c in dump["computers"]:
-        ps = c.get("profiles", [])
-        if c.get("error"):
-            print(f"컴퓨터 {c['name']}: 읽기 실패 - {c['error']}")
-            continue
-        print(f"컴퓨터 {c['name']}: {'온라인' if c['online'] else '오프라인'}  프로필 {len(ps)}개  밴 {sum(1 for x in ps if x['banned'])}개")
-    print("저장:", a.out, "(마스킹된 이메일과 프로필 이름만 들어 있습니다)")
     return 0
 
 

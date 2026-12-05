@@ -411,9 +411,9 @@ class Cleanup(unittest.TestCase):
         farm, fl, clock = make()
         fl.hello({"pc": 1, "current": 999, "profiles": [{"id": 999, "name": "seed", "running": True}], "proxies": [], "classes": [], "stage": "FIELD"})
         pc = fl.public_state("main")["pcs"][0]
-        self.assertEqual(pc["clients"], 1)
+        self.assertTrue(pc["online"])
         clock.t += 60_000
-        self.assertEqual(fl.public_state("main")["pcs"][0]["clients"], 0)
+        self.assertFalse(fl.public_state("main")["pcs"][0]["online"])
 
     def test_dry_run_counts_without_deleting(self):
         farm, fl, _ = self.setup()
@@ -517,6 +517,38 @@ class Layout(unittest.TestCase):
             self.assertIn("error", fl.import_layout({"layout": bad}))
         self.assertEqual(len(fl.f["roster"]), 6)                                       # nothing was changed by the rejected files
         self.assertTrue(fl.import_layout({"layout": ok})["ok"])
+
+
+
+class WebSync(unittest.TestCase):
+    def test_computers_online_and_bans_from_the_web_page(self):
+        farm, fl, clock = make(sessions=2, accounts=4)
+        self.assertFalse(fl.public_state("main")["pcs"][0]["online"])
+        r = fl.web_sync({"computers": [{"name": "1", "online": True}, {"name": "2", "online": True}, {"name": "dev", "online": True}],
+                         "profiles": [{"name": "user0@mail.com", "banned": True, "ban": "Game account blocked"},
+                                      {"name": "user1@mail.com", "banned": False, "ban": ""}], "complete": True})
+        self.assertEqual((r["marked"], r["cleared"]), (1, 0))
+        pcs = {p["pc"]: p for p in fl.public_state("main")["pcs"]}
+        self.assertTrue(pcs[1]["online"] and pcs[2]["online"] and set(pcs) == {1, 2})     # PC 2 is recognised straight from the web page
+        self.assertEqual(pcs[1]["clients"], 0)
+        self.assertTrue(fl._acct_bad("user0@mail.com") and not fl._acct_bad("user1@mail.com"))
+        self.assertIn("blocked", fl.f["roster"]["user0@mail.com"]["banText"])
+        clock.t += 200_000
+        self.assertFalse(fl.public_state("main")["pcs"][0]["online"])                      # no report for 3 min: offline again
+
+    def test_ban_mark_is_removed_only_when_it_came_from_the_web(self):
+        farm, fl, clock = make(sessions=2, accounts=3)
+        fl.mark({"target": "accounts", "items": ["user2@mail.com"], "bad": True})              # by hand
+        fl.web_sync({"profiles": [{"name": "user0@mail.com", "banned": True, "ban": "x"}, {"name": "user2@mail.com", "banned": False}], "complete": True})
+        fl.web_sync({"profiles": [{"name": "user0@mail.com", "banned": False, "ban": ""}, {"name": "user2@mail.com", "banned": False}], "complete": True})
+        self.assertFalse(fl._acct_bad("user0@mail.com"))
+        self.assertTrue(fl._acct_bad("user2@mail.com"))                                        # the manual mark stays
+
+    def test_duplicate_profile_names_are_skipped(self):
+        farm, fl, clock = make(sessions=2, accounts=2)
+        r = fl.web_sync({"profiles": [{"name": "user0@mail.com", "banned": True, "ban": "x"}, {"name": "user0@mail.com", "banned": False}], "complete": True})
+        self.assertEqual((r["marked"], r["ambiguous"]), (0, 1))
+        self.assertFalse(fl._acct_bad("user0@mail.com"))
 
 
 class Views(unittest.TestCase):
