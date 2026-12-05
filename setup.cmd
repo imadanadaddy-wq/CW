@@ -220,50 +220,48 @@ New-Item -ItemType Directory -Path $DownloadDir -Force | Out-Null
 Write-Log '=== Setup started ==='
 
 # A per-user installer run from an administrator prompt that belongs to a different
-# account would install into that other account's profile.
-$elevatedUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-$consoleUser = (Get-CimInstance -ClassName Win32_ComputerSystem).UserName
+# account would install into that other account's profile. Accounts are compared by
+# security identifier, never by name: after a rename Windows cannot resolve names for
+# the session that is still signed in (error 0x80070534) until the PC restarts.
+$currentSidObject = [System.Security.Principal.WindowsIdentity]::GetCurrent().User
+$currentSid = $currentSidObject.Value
 $differentAccount = $false
-if ([string]::IsNullOrEmpty($consoleUser)) {
-    Write-Log 'NOTE  could not read the signed-in user name; assuming it is the account running this script.'
-} elseif ($consoleUser -ne $elevatedUser) {
-    $differentAccount = $true
-    Write-Log ("NOTE  running as {0} but the signed-in user is {1}." -f $elevatedUser, $consoleUser)
+try {
+    $shellOwners = @(Get-CimInstance -ClassName Win32_Process -Filter "Name='explorer.exe'" |
+        ForEach-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwnerSid).Sid } |
+        Where-Object { $_ })
+    if ($shellOwners.Count -eq 0) {
+        Write-Log 'NOTE  no desktop shell found; assuming the signed-in user is the account running this script.'
+    } elseif ($shellOwners -notcontains $currentSid) {
+        $differentAccount = $true
+        Write-Log 'NOTE  this script runs under a different account than the signed-in user.'
+    }
+} catch {
+    Write-Log ("NOTE  could not identify the signed-in user ({0}); assuming it is the account running this script." -f $_.Exception.Message)
 }
 
-# Windows settings come first so the only question the script asks is at the very start.
 $windowsResults = @()
 function Add-WindowsResult([string]$Name, [string]$Status, [string]$Detail) {
     Write-Log ("{0}  {1}  {2}" -f $Status, $Name, $Detail)
     $script:windowsResults += [pscustomobject]@{ Name = $Name; Status = $Status; Detail = $Detail }
 }
 
+# The password is asked for now, so nothing needs attention later, but the account is
+# only changed at the very end of the script.
+$accountToChange = $null
+$newPassword = $null
 if ($WindowsAccountName) {
     if ($differentAccount) {
-        Add-WindowsResult 'Windows account' 'SKIPPED' "script runs as $elevatedUser, not as the signed-in user"
+        Add-WindowsResult 'Windows account' 'SKIPPED' 'script runs under a different account than the signed-in user'
     } else {
-        $accountName = if ($consoleUser) { ($consoleUser -split '\\')[-1] } else { $env:USERNAME }
         try {
-            $account = Get-LocalUser -Name $accountName
-            if ("$($account.PrincipalSource)" -ne 'Local') {
-                throw "$accountName is a $($account.PrincipalSource) account; only a local account can be changed here"
+            $accountToChange = Get-LocalUser -SID $currentSidObject
+            if ("$($accountToChange.PrincipalSource)" -ne 'Local') {
+                throw "$($accountToChange.Name) is a $($accountToChange.PrincipalSource) account; only a local account can be changed here"
             }
-            $changes = @()
-            $password = Read-Host -AsSecureString -Prompt "New Windows password for '$accountName' (press Enter to keep the current one)"
-            if ($password.Length -gt 0) {
-                Set-LocalUser -Name $accountName -Password $password
-                $changes += 'password set'
-            } else {
-                $changes += 'password unchanged'
-            }
-            if ($accountName -ne $WindowsAccountName) {
-                Rename-LocalUser -Name $accountName -NewName $WindowsAccountName
-                $changes += "sign-in name changed from $accountName to $WindowsAccountName (used from the next sign-in)"
-            } else {
-                $changes += 'sign-in name already correct'
-            }
-            Add-WindowsResult 'Windows account' 'OK' ($changes -join '; ')
+            $newPassword = Read-Host -AsSecureString -Prompt "New Windows password for '$($accountToChange.Name)' (press Enter to keep the current one)"
         } catch {
+            $accountToChange = $null
             Add-WindowsResult 'Windows account' 'FAILED' $_.Exception.Message
         }
     }
@@ -271,7 +269,7 @@ if ($WindowsAccountName) {
 
 if ($null -ne $WindowsGeoId) {
     if ($differentAccount) {
-        Add-WindowsResult 'Windows region' 'SKIPPED' "per-user setting; script runs as $elevatedUser, not as the signed-in user"
+        Add-WindowsResult 'Windows region' 'SKIPPED' 'per-user setting; script runs under a different account than the signed-in user'
     } else {
         try {
             Set-WinHomeLocation -GeoId $WindowsGeoId
@@ -313,7 +311,7 @@ foreach ($package in $Packages) {
     $path = $ready[$package.Name]
 
     if ($package.PerUser -and $differentAccount) {
-        $detail = "per-user installer; run $path yourself as $consoleUser"
+        $detail = "per-user installer; run $path yourself as the signed-in user"
         Write-Log ("SKIPPED  {0}  {1}" -f $package.Name, $detail)
         $results += [pscustomobject]@{ Name = $package.Name; Status = 'SKIPPED'; Detail = $detail }
         continue
@@ -372,6 +370,29 @@ foreach ($name in $LaunchAfterInstall) {
         Write-Log ("LAUNCH  {0}  opened {1}" -f $name, $shortcut.FullName)
     } catch {
         Write-Log ("LAUNCH  {0}  failed: {1}" -f $name, $_.Exception.Message)
+    }
+}
+
+# The account change is last on purpose. When it ran before the installs, the two
+# installers that followed misbehaved (exit code 1603, then one that never exited).
+if ($null -ne $accountToChange) {
+    try {
+        $changes = @()
+        if ($newPassword.Length -gt 0) {
+            Set-LocalUser -SID $currentSidObject -Password $newPassword
+            $changes += 'password set'
+        } else {
+            $changes += 'password unchanged'
+        }
+        if ($accountToChange.Name -ne $WindowsAccountName) {
+            Rename-LocalUser -SID $currentSidObject -NewName $WindowsAccountName
+            $changes += "sign-in name changed from $($accountToChange.Name) to $WindowsAccountName; restart the PC before doing anything else"
+        } else {
+            $changes += 'sign-in name already correct'
+        }
+        Add-WindowsResult 'Windows account' 'OK' ($changes -join '; ')
+    } catch {
+        Add-WindowsResult 'Windows account' 'FAILED' $_.Exception.Message
     }
 }
 
