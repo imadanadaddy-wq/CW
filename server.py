@@ -43,7 +43,8 @@ MAX_POST_BYTES = 64 * 1024
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 PAGE_SECURITY_POLICY = "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
 
-DEFAULT_HEADERS = ["상품명", "수량", "재고", "용적", "기타1", "기타2", "기타3", "기타4"]
+OLD_DEFAULT_HEADERS = ["상품명", "수량", "재고", "용적", "기타1", "기타2", "기타3", "기타4"]
+DEFAULT_HEADERS = ["계정 ID", "계정 PW", "이메일 ID", "이메일 PW", "프록시 IP", "프록시 PORT", "프록시 ID", "프록시 PW"]
 HEADER_COUNT = len(DEFAULT_HEADERS)
 HEADER_MAX_LEN = 40
 
@@ -93,7 +94,9 @@ class HeaderStore:
             return list(DEFAULT_HEADERS)
         headers = data.get("headers") if isinstance(data, dict) else None
         cleaned = self.validate(headers)
-        return cleaned if cleaned is not None else list(DEFAULT_HEADERS)
+        if cleaned is None or cleaned == OLD_DEFAULT_HEADERS:   # an untouched old default follows the new default
+            return list(DEFAULT_HEADERS)
+        return cleaned
 
     @staticmethod
     def validate(headers) -> list | None:
