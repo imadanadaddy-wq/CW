@@ -31,6 +31,14 @@ $ErrorActionPreference = 'Stop'
 # vendor changes its certificate and you have checked the new one yourself.
 $RequireValidSignature = $true
 
+# A program that already has an entry in Windows' installed-programs list is not
+# downloaded or installed again. Set to $false to force a reinstall of everything.
+$SkipInstalled = $true
+
+# An installer still running after this long is reported as failed and left running;
+# the script moves on to the next one instead of waiting forever.
+$InstallTimeoutMinutes = 10
+
 # Programs to open when the installs are done. Each entry is matched against the names
 # of Start Menu and desktop shortcuts, so no install path is assumed. Whether these
 # installers create a shortcut in silent mode is NOT confirmed; the log says if none is found.
@@ -59,10 +67,16 @@ $WindowsGeoId = 244
 # SilentArgs  switch for an install without windows. Jump Desktop Connect's is from
 #             the vendor's documentation; the rest are the standard switch of the
 #             installer framework found in each file and are NOT confirmed on these builds.
+# Installed   pattern matched against the name in Windows' installed-programs list.
+#             Taken from the list printed on a PC after this script's first run.
+# LogArg      optional switch that makes the installer write its own log into the
+#             "installers" folder. Standard for this installer type, NOT confirmed here.
 # PerUser     installs into the signed-in user's profile instead of the whole machine.
 $Packages = @(
     @{ Name = 'Visual C++ 2013 Redistributable x64'
        File = 'vcredist_2013_x64.exe'
+       Installed = 'Microsoft Visual C++ 2013 Redistributable (x64)*'
+       LogArg = '/log "{0}"'
        Url = 'https://raw.githubusercontent.com/imadanadaddy-wq/CW/main/installers/vcredist_2013_x64.exe'
        UrlSource = 'own GitHub repository, installers folder: the file uploaded on 2026-12-05'
        Signer = 'Microsoft Corporation'
@@ -71,6 +85,8 @@ $Packages = @(
 
     @{ Name = 'Visual C++ v14 Redistributable x64'
        File = 'VC_redist.x64.exe'
+       Installed = 'Microsoft Visual C++ v14 Redistributable (x64)*'
+       LogArg = '/log "{0}"'
        Url = 'https://raw.githubusercontent.com/imadanadaddy-wq/CW/main/installers/VC_redist.x64.exe'
        UrlSource = 'own GitHub repository, installers folder: the file uploaded on 2026-12-05'
        Signer = 'Microsoft Corporation'
@@ -79,6 +95,7 @@ $Packages = @(
 
     @{ Name = 'Nexon Launcher'
        File = 'NexonLauncherSetup.exe'
+       Installed = 'Nexon Launcher'
        Url = 'https://raw.githubusercontent.com/imadanadaddy-wq/CW/main/installers/NexonLauncherSetup.exe'
        UrlSource = 'own GitHub repository, installers folder: the file uploaded on 2026-12-05'
        Signer = 'NEXON Korea Corporation'
@@ -87,6 +104,7 @@ $Packages = @(
 
     @{ Name = 'Jump Desktop Connect'
        File = 'JumpDesktopConnect.exe'
+       Installed = 'Jump Desktop Connect'
        Url = 'https://raw.githubusercontent.com/imadanadaddy-wq/CW/main/installers/JumpDesktopConnect.exe'
        UrlSource = 'own GitHub repository, installers folder: the file uploaded on 2026-12-05'
        Signer = 'PHASEFIVE SYSTEMS'
@@ -95,6 +113,7 @@ $Packages = @(
 
     @{ Name = 'FixPing'
        File = 'FixPingSetup.exe'
+       Installed = 'FixPing*'
        Url = 'https://raw.githubusercontent.com/imadanadaddy-wq/CW/main/installers/FixPingSetup.exe'
        UrlSource = 'own GitHub repository, installers folder: the file uploaded on 2026-12-05'
        Signer = 'Kinasov Anton Vladimirovich'
@@ -103,6 +122,7 @@ $Packages = @(
 
     @{ Name = 'Discord'
        File = 'DiscordSetup.exe'
+       Installed = 'Discord'
        Url = 'https://discord.com/api/downloads/distributions/app/installers/latest?channel=stable&platform=win&arch=x64'
        UrlSource = 'discord.com download endpoint as quoted on third-party pages; latest version. The file is over the 100 MB GitHub limit so it is not in the repository'
        Signer = 'Discord Inc.'
@@ -140,6 +160,21 @@ function Test-Installer([string]$Path, [string]$ExpectedSigner) {
         return "signed by an unexpected publisher: $subject"
     }
     return $null
+}
+
+# Returns the installed version text, or $null when no matching program is listed.
+function Get-InstalledVersion([string]$NamePattern) {
+    $listKeys = @(
+        'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*',
+        'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
+        'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    )
+    $entry = Get-ItemProperty -Path $listKeys -ErrorAction SilentlyContinue |
+        Where-Object { $_.DisplayName -like $NamePattern } |
+        Select-Object -First 1
+    if ($null -eq $entry) { return $null }
+    if ($entry.DisplayVersion) { return [string]$entry.DisplayVersion }
+    return 'unknown version'
 }
 
 function Get-Installer($Package) {
@@ -255,6 +290,15 @@ $rebootNeeded = $false
 # Phase 1: fetch and verify everything, so a slow download never sits between two installs.
 $ready = @{}
 foreach ($package in $Packages) {
+    if ($SkipInstalled) {
+        $installedVersion = Get-InstalledVersion $package.Installed
+        if ($null -ne $installedVersion) {
+            $detail = "already installed ($installedVersion), not reinstalled"
+            Write-Log ("OK  {0}  {1}" -f $package.Name, $detail)
+            $results += [pscustomobject]@{ Name = $package.Name; Status = 'OK'; Detail = $detail }
+            continue
+        }
+    }
     try {
         $ready[$package.Name] = Get-Installer $package
     } catch {
@@ -276,16 +320,22 @@ foreach ($package in $Packages) {
     }
 
     $status = 'FAILED'
-    Write-Log ("INSTALL  {0}  {1} {2}" -f $package.Name, $package.File, $package.SilentArgs)
+    $arguments = $package.SilentArgs
+    if ($package.LogArg) {
+        $arguments = $arguments + ' ' + ($package.LogArg -f (Join-Path $DownloadDir ($package.File + '.log')))
+    }
+    Write-Log ("INSTALL  {0}  {1} {2}" -f $package.Name, $package.File, $arguments)
     try {
         $startArgs = @{ FilePath = $path; WorkingDirectory = $DownloadDir; PassThru = $true }
-        if ($package.SilentArgs) { $startArgs.ArgumentList = $package.SilentArgs }
+        if ($arguments) { $startArgs.ArgumentList = $arguments }
         $process = Start-Process @startArgs
         # Reading Handle makes ExitCode available after exit. WaitForExit waits for this
         # process only; Start-Process -Wait would also wait for programs the installer
         # launches at the end (Discord starts itself) and would never return.
         $null = $process.Handle
-        $process.WaitForExit()
+        if (-not $process.WaitForExit($InstallTimeoutMinutes * 60000)) {
+            throw "still running after $InstallTimeoutMinutes minutes; left running, the script moved on"
+        }
         $code = $process.ExitCode
         $detail = "exit code $code"
         if ($package.OkCodes -contains $code) {
