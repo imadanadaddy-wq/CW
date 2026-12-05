@@ -105,6 +105,14 @@ def clean_proxy(value) -> str:
     return text if PROXY_RE.match(text) else ""
 
 
+GROUP_PREFIX_RE = re.compile(r"^\d+-\d+_(.+)$")      # profile names made by the provisioner: "<bundle>-<n>_<login>"
+
+
+def bare_login(profile_name: str) -> str:
+    m = GROUP_PREFIX_RE.match(profile_name)
+    return m.group(1) if m else profile_name
+
+
 def mask_match(profile_name: str, login: str) -> bool:
     """Violet masks unnamed profiles as 'ab***@example.com'."""
     if "***" not in profile_name or "@" not in profile_name or "@" not in login:
@@ -645,6 +653,8 @@ class Fleet:
         for p in profs[:2000]:
             if isinstance(p, dict) and p.get("name"):
                 names.setdefault(str(p["name"]), []).append(p)
+                if bare_login(str(p["name"])) != str(p["name"]):
+                    names.setdefault(bare_login(str(p["name"])), []).append(p)
         marked = cleared = ambiguous = 0
         roster = self.f["roster"]
         for login, ent in roster.items():
@@ -895,7 +905,7 @@ class Fleet:
         r2 = self.set_proxy_pool({"proxies": labels, "mode": "add"}) if labels else {"added": 0}
         self._audit(f"비밀번호 저장: 계정 {res['accounts']} · 프록시 {res['proxies']}")
         return {"ok": True, "stored": res["accounts"], "storedProxies": res["proxies"],
-                "added": r1.get("added", 0), "proxiesAdded": r2.get("added", 0), "total": r1.get("total", 0)}
+                "added": r1.get("added", 0), "proxiesAdded": r2.get("added", 0), "total": r1.get("total", 0), "poolTotal": len(self.f["proxyPool"])}
 
     def prov_set(self, body: dict) -> dict:
         p = self.f["prov"]
@@ -912,8 +922,10 @@ class Fleet:
                 return {"error": "pc >= 1, count 1..500, type socks5|http"}
             if not self.sec or not self.sec.ready:
                 return {"error": "secret store unavailable"}
-            p.update(on=True, pc=pc, type=kind, left=count, err="")
-            self._audit(f"프로필 생성 시작: PC{pc} · {count}개 · {kind}")
+            if not self.f["groups"]:
+                return {"error": "no groups: make groups first (profiles are created per group)"}
+            p.update(on=True, pc=pc, type=kind, left=count, cur=None, err="")
+            self._audit(f"프로필 생성 시작: PC{pc} · 그룹 {count}개 · {kind}")
         else:
             return {"error": "unknown action"}
         self._save()
@@ -922,17 +934,18 @@ class Fleet:
     def _prov_status(self) -> dict:
         p, now = self.f["prov"], self._now()
         recent = [t for t in p["times"] if now - t < 3_600_000]
-        waiting = sum(1 for l, e in self.f["roster"].items()
-                      if e.get("profileId") is None and self.sec and self.sec.account_credentials(l))
+        waiting = sum(1 for g in self.f["groups"] for l in g["accounts"]
+                      if self.f["roster"].get(l, {}).get("profileId") is None and self.sec and self.sec.account_credentials(l))
         return {"on": p["on"], "pc": p["pc"], "type": p["type"], "left": p["left"], "done": p["done"],
-                "hour": len(recent), "hourMax": PROV_PER_HOUR, "waiting": waiting, "err": p["err"],
+                "hour": len(recent), "hourMax": PROV_PER_HOUR, "waiting": waiting, "groups": len(self.f["groups"]), "err": p["err"],
                 "store": self.sec.counts() if self.sec else {"ready": False, "error": "not configured", "accounts": 0, "proxies": 0}}
 
     def _create_ops(self, pc: int) -> list:
-        """At most one profile creation per call, only for accounts that have stored credentials and no Violet profile yet.
+        """At most one profile creation per call. Work goes group by group: a group's accounts (that have stored credentials and no
+        Violet profile yet) are created one after another, named "<bundle>-<n>_<login>", with the group's proxy. `left` counts groups.
         Violet allows 30 profile creates per hour and 500 profiles per account; we hand out PROV_PER_HOUR."""
         p, now = self.f["prov"], self._now()
-        if not p["on"] or p["pc"] != pc or p["left"] <= 0 or not self.sec or not self.sec.ready:
+        if not p["on"] or p["pc"] != pc or not self.sec or not self.sec.ready:
             return []
         p["times"] = [t for t in p["times"] if now - t < 3_600_000]
         if len(p["times"]) >= PROV_PER_HOUR:
@@ -940,28 +953,44 @@ class Fleet:
         if len(self.f["profiles"]) >= PROV_MAX_PROFILES:
             p["on"], p["err"] = False, f"프로필 {len(self.f['profiles'])}개: 계정당 500개 한도 근처라 중지"
             return []
-        for login in self.f["order"]:
-            ent = self.f["roster"].get(login)
-            cred = self.sec.account_credentials(login) if ent else None
-            if not ent or ent.get("profileId") is not None or not cred:
-                continue
-            rec = self.f["issued"].get("c:" + login)
-            if rec and now - rec["t"] < LAUNCH_RETRY_MS:
-                continue
-            op = {"op": "create", "login": login, "email": login, "password": cred["pw"], "name": login}
-            label = ent.get("proxy")
-            if label:
-                host, _, port = label.rpartition(":")
-                pc_cred = self.sec.proxy_credentials(label) or {}
-                op["proxy"] = {"ip": host, "port": int(port), "type": p["type"], "user": pc_cred.get("user", ""), "pw": pc_cred.get("pw", "")}
-            self.f["issued"]["c:" + login] = {"t": now}
-            p["times"].append(now)
-            p["left"] -= 1
-            if p["left"] <= 0:
-                p["on"] = False
-            return [op]
-        p["on"], p["err"] = False, "생성할 계정 없음 (비밀번호가 저장된 미연결 계정이 없음)"
-        return []
+        groups = sorted(self.f["groups"], key=lambda g: (g["bundle"], g["n"]))
+
+        def pending(g):
+            out = []
+            for login in g["accounts"]:
+                ent = self.f["roster"].get(login)
+                if not ent or ent.get("profileId") is not None or not self.sec.account_credentials(login):
+                    continue
+                rec = self.f["issued"].get("c:" + login)
+                if rec and now - rec["t"] < LAUNCH_RETRY_MS:
+                    continue
+                out.append(login)
+            return out
+
+        target = None
+        cur = next((g for g in groups if g["id"] == p.get("cur")), None)
+        if cur and pending(cur):
+            target = cur
+        else:
+            p["cur"] = None
+            if p["left"] > 0:
+                target = next((g for g in groups if pending(g)), None)
+                if target:
+                    p["cur"], p["left"] = target["id"], p["left"] - 1
+        if not target:
+            p["on"], p["err"] = False, ("완료" if p["left"] <= 0 else "생성할 그룹 없음 (비밀번호가 저장된 미연결 계정이 있는 그룹이 없음)")
+            return []
+        login = pending(target)[0]
+        ent, cred = self.f["roster"][login], self.sec.account_credentials(login)
+        op = {"op": "create", "login": login, "email": login, "password": cred["pw"], "name": f"{self._gname(target)}_{login}"}
+        label = target.get("proxy") or ent.get("proxy")
+        if label:
+            host, _, port = label.rpartition(":")
+            pc_cred = self.sec.proxy_credentials(label) or {}
+            op["proxy"] = {"ip": host, "port": int(port), "type": p["type"], "user": pc_cred.get("user", ""), "pw": pc_cred.get("pw", "")}
+        self.f["issued"]["c:" + login] = {"t": now}
+        p["times"].append(now)
+        return [op]
 
     def roster_action(self, body: dict) -> dict:
         login = str(body.get("login") or "")
@@ -993,6 +1022,8 @@ class Fleet:
         by_name, masked = {}, []            # indexed once: a 600 x 600 scan on every hello was the slowest part of a report
         for p in profs:
             by_name.setdefault(p["name"].lower(), []).append(p)
+            if bare_login(p["name"]) != p["name"]:
+                by_name.setdefault(bare_login(p["name"]).lower(), []).append(p)
             if "***" in p["name"]:
                 masked.append(p)
         for login in self.f["order"]:

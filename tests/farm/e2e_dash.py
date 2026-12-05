@@ -8,9 +8,9 @@ srv = subprocess.Popen([sys.executable, "server.py"], cwd=ROOT, env=env, stdout=
 for _ in range(50):
     try: urllib.request.urlopen(BASE + "/api/health", timeout=1); break
     except Exception: time.sleep(.1)
-def line(i): return f"user{i}@mail.com:PwAcc{i}|og{i}@mail.com:PwMail{i}|9.9.9.{i % 4 + 1}:{[8080, 8081, 82, 83][i % 4]}:pu{i}:PwProxy{i}"
+def line(i): return f"user{i}@mail.com:PwAcc{i}"
 LINES = "\n".join(line(i) for i in range(7))
-SECRETS = ("PwAcc", "PwMail", "PwProxy", "og0@mail.com", "og3@mail.com", "pu0", "pu5", "proxyuser", "proxypass")
+SECRETS = ("PwAcc", "proxyuser", "proxypass")
 def api(path, body=None):
     req = urllib.request.Request(BASE + path, data=json.dumps(body).encode() if body is not None else None, headers={"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"})
     return json.loads(urllib.request.urlopen(req, timeout=5).read())
@@ -164,7 +164,7 @@ try:
         back = ""
         for v in ("main", "part", "manage"):
             back += json.dumps(api(f"/api/fleet/state?v={v}"))
-        check(not any(x in back for x in ("PwAcc", "PwMail", "PwProxy", "pu0", "pu5")), "no password ever comes back out of any state view")
+        check(not any(x in back for x in ("PwAcc", "proxyuser", "proxypass")), "no password ever comes back out of any state view")
         check('"id":"user0@mail.com"' in "".join(b for u, b in sent).replace(" ", "") and "9.9.9.1:8080" in outside, "account ids and proxy IP:PORT were sent")
         check(not errs, f"js errors: {errs}")
         b.close()

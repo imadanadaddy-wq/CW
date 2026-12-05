@@ -263,8 +263,8 @@
     <div id="undo-bar"></div>
     <section id="sub-accounts" class="stack">
       <div class="panel">
-        <label for="raw">계정 (한 줄에 하나, 있는 그대로 붙여넣기 · Ctrl+Enter로 등록)</label>
-        <textarea id="raw" class="slim" spellcheck="false" placeholder="계정ID:PW|OG이메일ID:PW|IP:PORT:ID:PW"></textarea>
+        <label for="raw">계정 (한 줄에 하나: 계정ID:PW — 뒤에 다른 칸이 붙어 있어도 ID:PW만 읽어요 · Ctrl+Enter로 등록)</label>
+        <textarea id="raw" class="slim" spellcheck="false" placeholder="계정ID:PW"></textarea>
         <div class="fleet-add">
           <button id="fleet-import" class="go" type="button">등록</button>
           <label class="filelbl" for="acct-file">TXT 열기</label><input id="acct-file" type="file" accept=".txt,text/plain" hidden>
@@ -275,10 +275,10 @@
         <div class="fkv msg" id="fleet-import-msg" role="status"></div>
       </div>
       <div class="panel" id="prov-panel">
-        <div class="fkv" style="margin-bottom:8px">Violet 프로필 만들기 (저장된 계정·프록시로 타워가 생성 · 시간당 25개 · 계정당 500개 한도)</div>
+        <div class="fkv" style="margin-bottom:8px">Violet 프로필 만들기 (그룹 단위 · 이름 \"묶음-세션_계정ID\" · 그룹의 프록시 사용 · 시간당 25개 · 계정당 500개 한도)</div>
         <div class="fleet-add">
           <label class="fkv" for="prov-pc">PC</label><input id="prov-pc" class="findin" type="number" min="1" value="1" style="width:70px">
-          <label class="fkv" for="prov-count">개수</label><input id="prov-count" class="findin" type="number" min="1" max="500" value="1" style="width:80px">
+          <label class="fkv" for="prov-count">그룹 수</label><input id="prov-count" class="findin" type="number" min="1" max="500" value="1" style="width:80px">
           <label class="fkv" for="prov-type">프록시 종류</label><select id="prov-type"><option value="socks5">socks5</option><option value="http">http</option></select>
           <button id="prov-go" class="go" type="button">생성 시작</button>
           <button id="prov-stop" type="button">중지</button>
@@ -1213,8 +1213,8 @@
       cleanBtn("not_in", "붙여넣은 목록에 없는 프록시 삭제", pasted("proxies"), "c-dim") + cleanBtn("all", "전체 삭제", p.total, "c-bad"));
     const pv = st.prov;
     if (pv) put("prov-status", !pv.store.ready ? "비밀 저장소 사용 불가: " + esc(pv.store.error || "?") :
-      "저장된 계정 " + pv.store.accounts + " · 프록시 " + pv.store.proxies + " · 프로필 없는 저장 계정 " + pv.waiting +
-      " · " + (pv.on ? "진행 중: PC" + pv.pc + " 남은 " + pv.left : "멈춤") + " · 완료 " + pv.done + " · 최근 1시간 " + pv.hour + "/" + pv.hourMax +
+      "저장된 계정 " + pv.store.accounts + " · 프록시 " + pv.store.proxies + " · 그룹 " + pv.groups + "개 · 그룹 안 프로필 없는 저장 계정 " + pv.waiting +
+      " · " + (pv.on ? "진행 중: PC" + pv.pc + " 남은 그룹 " + pv.left : "멈춤") + " · 완료 " + pv.done + " · 최근 1시간 " + pv.hour + "/" + pv.hourMax +
       (pv.err ? " · 마지막 메시지: " + esc(pv.err) : ""));
     groupsRender();
     put("audit-log", (st.audit || []).length ? st.audit.slice().reverse().map((e) => "<div><time>" + hms(e.t) + "</time><span>" + esc(e.msg) + "</span></div>").join("") : '<div class="fkv">아직 기록이 없어요.</div>');
@@ -1236,9 +1236,7 @@
       const r = parseLine(l).record;
       if (!r.name || !r.qty || seen.has(r.name)) return;
       seen.add(r.name);
-      const row = { id: r.name, pw: r.qty, og: r.stock, ogpw: r.volume };
-      if (r.etc1 && /^\d{1,5}$/.test(r.etc2)) row.proxy = { ip: r.etc1, port: r.etc2, user: r.etc3, pw: r.etc4 };
-      out.push(row);
+      out.push({ id: r.name, pw: r.qty });          // accounts tab: only ID:PW is read; proxies come from the proxy tab
     });
     return out;
   };
@@ -1248,7 +1246,7 @@
     try {
       if (rows.length) {
         const sres = await fleetPost("/api/fleet/secrets", { accounts: rows });
-        $("fleet-import-msg").textContent = sres.error ? "저장하지 못했어요: " + sres.error : "저장 " + sres.stored + "개 (새 계정 " + sres.added + ", 프록시 " + sres.storedProxies + "개 · 총 " + sres.total + ")";
+        $("fleet-import-msg").textContent = sres.error ? "저장하지 못했어요: " + sres.error : "저장 " + sres.stored + "개 (새 계정 " + sres.added + " · 총 " + sres.total + ")";
         if (!sres.error) { $("raw").value = ""; manageRender(); }
         return;
       }
@@ -1273,11 +1271,20 @@
     reader.readAsText(file, "utf-8");
     event.target.value = "";
   });
+  // proxy tab: IP:PORT:ID:PW lines -> encrypted store (login) + pool (IP:PORT); lines without a login use the plain pool import
+  const proxyLoginRows = (text) => text.split(/\r?\n/).map((l) => { const t = l.trim().replace(/^[a-z0-9+.-]+:\/\//i, ""); const p = t.split(":"); return p.length >= 4 && hostPort(t) ? { ip: p[0], port: p[1], user: p[2], pw: p.slice(3).join(":") } : null; }).filter(Boolean);
   $("pool-add").addEventListener("click", async () => {
-    const list = proxiesFrom($("proxy-raw").value);
+    const list = proxiesFrom($("proxy-raw").value), withLogin = proxyLoginRows($("proxy-raw").value);
     if (!list.length) { $("pool-msg").textContent = "IP:PORT가 없어요."; return; }
-    try { const r = await fleetPost("/api/fleet/proxies", { proxies: list, mode: "add" }); $("pool-msg").textContent = r.error ? "등록하지 못했어요." : "새 프록시 " + r.added + "개 등록 (총 " + r.total + "개)"; if (!r.error) { $("proxy-raw").value = ""; manageRender(); } }
-    catch (e) { $("pool-msg").textContent = e.message; }
+    try {
+      if (withLogin.length) {
+        const r = await fleetPost("/api/fleet/secrets", { accounts: [], proxies: withLogin });
+        if (!r.error) { const r2 = await fleetPost("/api/fleet/proxies", { proxies: list, mode: "add" }); $("pool-msg").textContent = "새 프록시 " + r2.added + "개 등록 (총 " + r2.total + "개) · 로그인 " + r.storedProxies + "개 저장"; $("proxy-raw").value = ""; manageRender(); }
+        else $("pool-msg").textContent = "저장하지 못했어요: " + r.error;
+        return;
+      }
+      const r = await fleetPost("/api/fleet/proxies", { proxies: list, mode: "add" }); $("pool-msg").textContent = r.error ? "등록하지 못했어요." : "새 프록시 " + r.added + "개 등록 (총 " + r.total + "개)"; if (!r.error) { $("proxy-raw").value = ""; manageRender(); }
+    } catch (e) { $("pool-msg").textContent = e.message; }
   });
   async function markPasted(kind, bad, msgId) {
     const k = KIND[kind], items = k.parse($(k.raw).value);
