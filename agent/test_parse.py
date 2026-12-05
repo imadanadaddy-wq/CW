@@ -58,4 +58,12 @@ with sync_playwright() as p:
     pg.set_content("<body><h1>Sign in</h1><button>Log in</button></body>")
     assert not v.logged_in(pg)
     b.close()
+dump = {"computers": [{"name": "1", "online": True, "profiles": [
+    {"name": "a1", "email": "x***@y.com", "banned": False, "ban": "", "proxy": "1.2.3.4:5"},
+    {"name": "a2", "email": "z***@y.com", "banned": True, "ban": "blocked", "proxy": ""}]},
+    {"name": "2", "online": False}]}
+pl = v.build_payload(dump)
+assert pl == {"computers": [{"name": "1", "online": True}, {"name": "2", "online": False}],
+              "profiles": [{"name": "a1", "banned": False, "ban": ""}, {"name": "a2", "banned": True, "ban": "blocked"}], "complete": True}, pl
+assert "x***" not in str(pl) and "1.2.3.4" not in str(pl)
 print("OK: English and Korean pages -> computers (with links), slots, profiles, proxy, Auto, on-PC badge, ban text, login check")
