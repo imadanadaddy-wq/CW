@@ -49,17 +49,14 @@
   try { stored = localStorage.getItem(KEY); } catch (error) { /* ignore */ }
   if (stored) openApp(stored).then((ok) => { if (!ok) { try { localStorage.removeItem(KEY); } catch (e) { /* ignore */ } } });
 
-  // Secret: click the picture LENGTH times; each click's quadrant counts (0 top-left, 1 top-right, 2 bottom-left, 3 bottom-right).
+  // Secret: click the picture LENGTH times in a row (anywhere on it).
   const logo = document.getElementById("logo");
   let digits = "", last = 0;
   logo.addEventListener("click", (event) => {
     const now = Date.now();
     if (now - last > GAP_MS) digits = "";
     last = now;
-    const rect = logo.getBoundingClientRect();
-    const col = event.clientX - rect.left < rect.width / 2 ? 0 : 1;
-    const row = event.clientY - rect.top < rect.height / 2 ? 0 : 2;
-    digits += String(col + row);
+    digits += "0";
     if (digits.length >= LENGTH) { const attempt = digits; digits = ""; unlock(attempt); }
   });
 })();
