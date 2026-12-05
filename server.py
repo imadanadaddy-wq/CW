@@ -137,7 +137,7 @@ class HeaderStore:
 FARM_POST_ROUTES = {"/api/farm/hello", "/api/farm/report", "/api/farm/account", "/api/farm/settings"}
 FLEET_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/import", "/api/fleet/pc", "/api/fleet/roster", "/api/fleet/proxies",
                      "/api/fleet/group", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/undo", "/api/fleet/layout", "/api/fleet/web",
-                     "/api/fleet/secrets", "/api/fleet/prov", "/api/fleet/halt"}
+                     "/api/fleet/secrets", "/api/fleet/prov", "/api/fleet/halt", "/api/fleet/force"}
 LIST_POST_ROUTES = {"/api/fleet/import", "/api/fleet/proxies", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/layout", "/api/fleet/web", "/api/fleet/secrets"}
 
 
@@ -316,6 +316,8 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                             return self._send(200, fleet.mark(payload))
                         if path == "/api/fleet/secrets":
                             return self._send(200, fleet.secrets_import(payload))
+                        if path == "/api/fleet/force":
+                            return self._send(200, fleet.force_set(payload))
                         if path == "/api/fleet/halt":
                             return self._send(200, fleet.halt_set(payload))
                         if path == "/api/fleet/prov":

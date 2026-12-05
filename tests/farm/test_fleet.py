@@ -673,6 +673,38 @@ class WebLaunch(unittest.TestCase):
         self.assertEqual(len(r["launch"]), 1)                                       # the report that shows the PC online already returns it
 
 
+class ForceAndRefresh(unittest.TestCase):
+    def test_force_launch_ignores_the_schedule_and_is_taken_once(self):
+        farm, fl, clock = make(sessions=1, accounts=3)
+        r = fl.force_set({"logins": ["user0@mail.com", "nobody@x.com"]})
+        self.assertEqual((r["queued"], r["skipped"]), (1, ["nobody@x.com"]))
+        self.assertEqual(fl.force_set({"logins": ["user0@mail.com"]})["queued"], 0)             # not queued twice
+        ask = fl.web_sync({"ask": True})
+        self.assertEqual(ask["launch"], [{"pc": 1, "profile": "user0@mail.com", "login": "user0@mail.com", "forced": True}])
+        self.assertEqual(fl.web_sync({"ask": True})["launch"], [])                              # handed out once
+
+    def test_running_profiles_and_halt_are_not_forced(self):
+        farm, fl, clock = make(sessions=1, accounts=3)
+        fl.f["webRun"] = {"user1@mail.com": True}
+        r = fl.force_set({"logins": ["user1@mail.com"]})
+        self.assertEqual((r["queued"], r["running"]), (0, ["user1@mail.com"]))
+        fl.halt_set({"action": "halt"})
+        self.assertEqual(fl.force_set({"logins": ["user0@mail.com"]}), {"error": "halt"})
+
+    def test_stale_forced_requests_drop(self):
+        farm, fl, clock = make(sessions=1, accounts=3)
+        fl.force_set({"logins": ["user0@mail.com"]})
+        clock.t += 700_000
+        self.assertEqual(fl.web_sync({"ask": True})["launch"], [])
+
+    def test_refresh_flag_lives_until_the_next_full_report(self):
+        farm, fl, clock = make()
+        fl.force_set({"action": "refresh"})
+        self.assertTrue(fl.web_sync({"ask": True})["readNow"])
+        fl.web_sync({"computers": [], "profiles": [], "complete": True})
+        self.assertFalse(fl.web_sync({"ask": True})["readNow"])
+
+
 class Provisioning(unittest.TestCase):
     def _fl(self, accounts=6):
         import tempfile
