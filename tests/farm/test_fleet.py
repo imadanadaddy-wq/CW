@@ -705,6 +705,26 @@ class ForceAndRefresh(unittest.TestCase):
         self.assertFalse(fl.web_sync({"ask": True})["readNow"])
 
 
+class ActiveOnSite(unittest.TestCase):
+    def test_active_badge_marks_the_session_running(self):
+        farm, fl, clock = make(sessions=1, accounts=3)
+        for _ in range(400):
+            if any(fl._locate(sl, clock.t)["cur"] for sl in fl._pc_slots(1)):
+                break
+            clock.t += 60_000
+        slot = fl._pc_slots(1)[0]
+        login = slot["members"][fl._locate(slot, clock.t)["cur"]["idx"]]
+        self.assertEqual(fl.public_state("main")["summary"]["sessions"]["on"], 0)
+        fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True,
+                     "profiles": [{"name": login, "banned": False, "pcBadge": "on 1"}]})
+        st = fl.public_state("main")
+        self.assertEqual(st["summary"]["sessions"]["on"], 1)                        # no game script reported, the site says it runs
+        self.assertEqual(st["pcs"][0]["clients"], 1)
+        self.assertTrue(fl._member(login, clock.t)["online"])
+        clock.t += 200_000                                                          # the agent went quiet: the claim expires
+        self.assertEqual(fl.public_state("main")["summary"]["sessions"]["on"], 0)
+
+
 class Provisioning(unittest.TestCase):
     def _fl(self, accounts=6):
         import tempfile
