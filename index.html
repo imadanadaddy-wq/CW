@@ -118,24 +118,38 @@
   .farm-log div { padding: 3px 0; border-bottom: 1px solid var(--panel-2); display: flex; gap: 8px; }
   .farm-log time { color: var(--muted); flex: none; } .farm-log .warn { color: var(--warn); } .farm-log .error { color: var(--bad); }
   .farm-empty { color: var(--muted); padding: 28px; text-align: center; border: 1px dashed var(--line); border-radius: 14px; grid-column: 1 / -1; }
+  .fleet-box { margin-bottom: 16px; }
+  .fleet-pcs { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
+  .fleet-pc { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; font-size: 12px; display: flex; gap: 8px; align-items: center; }
+  .fleet-pc input { width: 64px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
+  .fleet-pc button, .fleet-add button, .fleet-add input { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; font: 12px/1.4 inherit; cursor: pointer; width: auto; }
+  .fleet-add input[type=number] { width: 110px; cursor: text; } .fleet-add input[type=checkbox] { width: auto; padding: 0; } .fleet-add { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
+  .fleet-pc button:hover, .fleet-add button:hover { border-color: var(--accent); }
+  .fleet-table { width: 100%; border-collapse: collapse; font-size: 12px; margin: 8px 0 14px; }
+  .fleet-table th, .fleet-table td { border-bottom: 1px solid var(--panel-2); padding: 5px 7px; text-align: left; vertical-align: top; }
+  .fleet-table td.now { background: rgba(139, 92, 246, .16); }
+  .fleet-table .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--line); margin-right: 5px; }
+  .fleet-table .dot.on { background: var(--good); }
+  .fleet-table .login { font-weight: 600; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: bottom; }
+  .fleet-table .warn { color: var(--warn); }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
     <img class="mark" src="/logo.png" alt="" draggable="false">
-    <div><h1>Proxy Check</h1><small>프록시 검사 · 상품 목록 파서 · 계정 파밍</small></div>
+    <div><h1>Proxy Check</h1><small>DASH · 프록시 검사 · 상품 목록 파서</small></div>
     <button class="tokenbtn" id="copy-token" type="button">토큰 복사</button>
   </header>
 
   <div class="tabs" role="tablist">
-    <button class="tab" role="tab" aria-selected="true" data-view="proxy">프록시 검사</button>
+    <button class="tab" role="tab" aria-selected="true" data-view="farm">DASH</button>
+    <button class="tab" role="tab" aria-selected="false" data-view="proxy">프록시 검사</button>
     <button class="tab" role="tab" aria-selected="false" data-view="parser">상품 목록 파서</button>
-    <button class="tab" role="tab" aria-selected="false" data-view="farm">계정 파밍</button>
   </div>
 
   <!-- ================= Proxy check view ================= -->
-  <section class="view" id="view-proxy" role="tabpanel">
+  <section class="view" id="view-proxy" role="tabpanel" hidden>
     <div class="grid">
       <div class="panel">
         <label for="targets">검사 대상 (한 줄에 하나: IP 또는 host:port / host:port:user:pass / http://...)</label>
@@ -245,7 +259,24 @@
   </section>
 
   <!-- ================= Farm view ================= -->
-  <section class="view" id="view-farm" role="tabpanel" hidden>
+  <section class="view" id="view-farm" role="tabpanel">
+    <div class="panel fleet-box">
+      <div class="farm-top"><b>PC · 세션 · 3교대</b><span class="fkv" id="fleet-conn"></span></div>
+      <div id="fleet-pcs" class="fleet-pcs"></div>
+      <div class="fleet-add">
+        <input id="fleet-pc-no" type="number" min="1" max="999" placeholder="PC 번호">
+        <input id="fleet-pc-sessions" type="number" min="0" max="100" placeholder="세션 수" value="10">
+        <button id="fleet-pc-add" type="button">PC 추가 / 세션 수 변경</button>
+        <span class="fkv">컨트롤러 파일의 PC_ID 를 같은 번호로 맞추면 그 PC가 자동으로 나타나.</span>
+      </div>
+      <div class="fleet-add">
+        <button id="fleet-import" type="button">상품 목록 파서에서 가져오기</button>
+        <label class="fkv"><input id="fleet-replace" type="checkbox"> 목록에 없는 계정은 제거</label>
+        <span class="fkv" id="fleet-import-msg"></span>
+      </div>
+      <p class="fkv">파서 탭에서 파싱한 목록에서 <b>계정 ID와 프록시 IP:PORT만</b> 서버로 보내. 비밀번호(계정·이메일·프록시)는 이 브라우저 밖으로 나가지 않아.</p>
+      <div id="fleet-slots"></div>
+    </div>
     <div class="farm-top">
       <span id="farm-phase" class="farm-pill">-</span>
       <span class="fkv" id="farm-conn">탭을 열면 서버에서 불러와. 접속 토큰은 프록시 검사 탭에 입력해.</span>
@@ -682,7 +713,7 @@
       ["러닝 중", count((a) => a.activity === "resting")], ["오류/밴", count((a) => a.state === "ERROR" || a.state === "BANNED")]];
     $("farm-stats").innerHTML = stats.map(([label, value]) => '<div class="stat"><b>' + value + "</b><span>" + label + "</span></div>").join("");
     $("farm-grid").innerHTML = accts.length ? accts.map(farmCard).join("")
-      : '<div class="farm-empty">아직 계정이 없어. 게임에서 컨트롤러 스크립트를 한 번 실행하면 계정 목록이 자동으로 등록돼.</div>';
+      : '<div class="farm-empty">아직 연결된 계정이 없어. 위에서 목록을 가져온 뒤, 게임에서 컨트롤러(farm_controller.lua)를 한 번 실행하면 Violet 프로필과 연결된 계정이 여기에 나타나.</div>';
     $("farm-log").innerHTML = st.events.slice(-80).reverse().map((e) =>
       '<div class="' + esc(e.level) + '"><time>' + new Date(e.t).toLocaleTimeString("ko-KR", { hour12: false }) + "</time><span>" +
       (e.account ? "<b>" + esc(e.account) + "</b> " : "") + esc(e.msg) + "</span></div>").join("");
@@ -777,6 +808,87 @@
   setInterval(() => { if (!$("view-farm").hidden) farmRefresh(); }, 3000);
   setInterval(() => { if (!$("view-farm").hidden) farmTick(); }, 1000);
   tabs.forEach((tab) => tab.addEventListener("click", () => { if (tab.dataset.view === "farm") farmRefresh(); }));
+
+  // ================= DASH: PCs, sessions, shifts =================
+  const fleet = { raw: "", state: null };
+  const hhmm = (ms) => new Date(ms).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", hour12: false });
+
+  function fleetMemberCell(slot, idx) {
+    const m = slot.members[idx];
+    const now = slot.cur && slot.cur.idx === idx;
+    if (!m) return '<td class="dim">빈자리</td>';
+    const wins = slot.windows.filter((w) => w.idx === idx).map((w) => hhmm(w.start) + "–" + hhmm(w.end)).join(", ");
+    const tag = m.match === "ok" ? "" : '<div class="warn">' + (m.match === "ambiguous" ? "프로필 여러 개 일치" : "Violet 프로필 못 찾음") + "</div>";
+    const st = m.state ? m.state + (m.level ? " · Lv" + m.level : "") : "";
+    return '<td class="' + (now ? "now" : "") + '"><span class="dot' + (m.online ? " on" : "") + '"></span><span class="login" title="' + esc(m.login) + '">' + esc(m.login) + "</span>" +
+      '<div class="fkv">' + esc(st) + (m.proxy ? " · " + esc(m.proxy) : "") + "</div>" + tag +
+      '<div class="fkv">' + (wins || "-") + "</div></td>";
+  }
+
+  function fleetRender() {
+    const st = fleet.state;
+    $("fleet-pcs").innerHTML = st.pcs.length ? st.pcs.map((p) =>
+      '<div class="fleet-pc" data-pc="' + p.pc + '"><b>PC' + p.pc + "</b> 세션 <input type=\"number\" min=\"0\" max=\"100\" value=\"" + p.sessions + "\">" +
+      '<button data-fleet="save">저장</button><button data-fleet="del">삭제</button><span class="fkv">접속 ' + p.clients + "/" + p.sessions +
+      (p.lastSeen ? " · " + fmtDuration(Math.max(0, fleetNow() - p.lastSeen)) + " 전" : "") + "</span></div>").join("")
+      : '<span class="fkv">아직 PC가 없어. 위에서 추가하거나, 컨트롤러를 PC_ID 설정 후 실행하면 자동으로 생겨.</span>';
+    const c = st.counts;
+    let html = '<div class="fkv">계정 ' + c.total + " · 프로필 연결 " + c.matched + " · 배정 " + c.seated + " · 대기열 " + c.queued + "</div>";
+    st.pcs.forEach((p) => {
+      const slots = st.slots.filter((s) => s.pc === p.pc);
+      if (!slots.length) return;
+      html += '<table class="fleet-table"><thead><tr><th>PC' + p.pc + "</th><th>교대 1</th><th>교대 2</th><th>교대 3</th></tr></thead><tbody>" +
+        slots.map((s) => "<tr><td><b>" + s.key + "</b><div class=\"fkv\">" + (s.cur ? "지금 " + hhmm(s.cur.start) + "–" + hhmm(s.cur.end) : (s.next ? "다음 " + hhmm(s.next.start) : "-")) + "</div></td>" +
+          [0, 1, 2].map((i) => fleetMemberCell(s, i)).join("") + "</tr>").join("") + "</tbody></table>";
+    });
+    if (st.queue.length) html += '<div class="fkv">대기열(자리 없음): ' + st.queue.slice(0, 40).map((m) => esc(m.login)).join(", ") + (st.queue.length > 40 ? " …" : "") + "</div>";
+    $("fleet-slots").innerHTML = html;
+  }
+  function fleetNow() { return Date.now() + (fleet.state ? fleet.state.now - fleet.fetched : 0); }
+
+  async function fleetRefresh() {
+    try {
+      const response = await fetch("/api/fleet/state", { headers: farmHeaders(), cache: "no-store" });
+      if (response.status === 401) { $("fleet-conn").textContent = "토큰이 필요하거나 틀렸어"; return; }
+      if (!response.ok) throw new Error(response.status);
+      const raw = await response.text();
+      $("fleet-conn").textContent = "● live · " + new Date().toLocaleTimeString("ko-KR", { hour12: false });
+      if (raw === fleet.raw) return;
+      fleet.raw = raw; fleet.state = JSON.parse(raw); fleet.fetched = Date.now();
+      fleetRender();
+    } catch (error) { $("fleet-conn").textContent = "서버에 연결하지 못했어."; }
+  }
+
+  async function fleetPost(path, body) { const r = await farmPost(path, body); fleet.raw = ""; await fleetRefresh(); return r; }
+
+  $("fleet-pc-add").addEventListener("click", async () => {
+    try { await fleetPost("/api/fleet/pc", { pc: $("fleet-pc-no").value, sessions: $("fleet-pc-sessions").value }); } catch (e) { $("fleet-conn").textContent = e.message; }
+  });
+  $("fleet-pcs").addEventListener("click", async (event) => {
+    const b = event.target.closest("button[data-fleet]"); if (!b) return;
+    const box = b.closest(".fleet-pc"), pc = box.dataset.pc;
+    try {
+      if (b.dataset.fleet === "del") { if (confirm("PC" + pc + " 를 목록에서 지울까? 배정된 계정은 대기열로 돌아가.")) await fleetPost("/api/fleet/pc", { pc, action: "delete" }); }
+      else await fleetPost("/api/fleet/pc", { pc, sessions: box.querySelector("input").value });
+    } catch (e) { $("fleet-conn").textContent = e.message; }
+  });
+
+  // Only the account id and the proxy host:port leave the browser; every password stays here.
+  $("fleet-import").addEventListener("click", async () => {
+    if (!parsed.rows.length && $("raw").value.trim()) runParse();
+    const rows = parsed.rows.filter((r) => r.ok && r.record.name);
+    if (!rows.length) { $("fleet-import-msg").textContent = "파서 탭에서 먼저 목록을 붙여넣고 파싱해줘."; return; }
+    const accounts = rows.map((r) => ({ id: r.record.name, proxy: r.record.etc1 && r.record.etc2 ? r.record.etc1 + ":" + r.record.etc2 : "" }));
+    try {
+      const res = await fleetPost("/api/fleet/import", { accounts, mode: $("fleet-replace").checked ? "replace" : "add" });
+      $("fleet-import-msg").textContent = "가져옴: 새 계정 " + res.added + ", 갱신 " + res.updated + ", 제거 " + res.removed + " (총 " + res.total + ")";
+    } catch (e) { $("fleet-import-msg").textContent = e.message; }
+  });
+
+  setInterval(() => { if (!$("view-farm").hidden) fleetRefresh(); }, 3000);
+  tabs.forEach((tab) => tab.addEventListener("click", () => { if (tab.dataset.view === "farm") fleetRefresh(); }));
+  farmRefresh();
+  fleetRefresh();
 
   loadHeaders();
   renderCounts();
