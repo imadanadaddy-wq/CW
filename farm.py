@@ -260,7 +260,7 @@ class FarmStore:
             self._save_soon()
             return cmd
 
-    def hello(self, body: dict) -> dict:
+    def hello(self, body: dict, decide: Callable[[str], dict] | None = None) -> dict:
         with self._lock:
             for x in body.get("accounts") or []:
                 if not isinstance(x, dict) or x.get("id") is None:
@@ -295,11 +295,11 @@ class FarmStore:
             a["stage"] = body.get("stage")
             if isinstance(body.get("level"), (int, float)):
                 a["level"] = body["level"]
-            cmd = self._decide(aid)
+            cmd = (decide or self._decide)(aid)
             self._save_soon()
             return {"cmd": cmd}
 
-    def report(self, body: dict) -> dict:
+    def report(self, body: dict, decide: Callable[[str], dict] | None = None) -> dict:
         with self._lock:
             aid = str(body["account"]) if body.get("account") is not None else None
             a = self.s["accounts"].get(aid) if aid else None
@@ -337,7 +337,7 @@ class FarmStore:
                     self._set_error(target, f"switch failed: {body.get('reason') or '?'}", False)
                 else:
                     self._log("warn", f"switch failed: {body.get('reason') or '?'}", aid)
-            cmd = self._decide(aid)
+            cmd = (decide or self._decide)(aid)
             self._save_soon()
             return {"cmd": cmd}
 

@@ -9,13 +9,17 @@ plugin = {
 -- ============================ CONFIG ============================
 local SERVER        = "https://hcw.up.railway.app"        -- the CW dashboard (Railway); http://127.0.0.1:8787 when run locally
 local TOKEN         = "PASTE_PROXYCHECK_TOKEN"            -- same value as the PROXYCHECK_TOKEN service variable
+local PC_ID         = 0                                   -- 0 = old mode (one client switches accounts); 1, 2, 3 ... = fleet mode: this PC's number
 local HEARTBEAT_MS  = 5000
 local HELLO_MS      = 60000
 local HTTP_TIMEOUT  = 15000
 local RETRY_MS      = 10000
 -- ================================================================
 -- Data sent to your own CW dashboard (user-approved workflow): account id/name, run state, level, char name,
--- class/profile/proxy NAMES. Never e-mail, password, session id or any secret.
+-- class/profile/proxy NAMES. Fleet mode (PC_ID >= 1) also sends the game profile list (id, name, running, proxy id) and the
+-- proxy list (id, name, host, port). Never e-mail, password, proxy login or session id: Violet never exposes them.
+local FLEET = PC_ID >= 1
+local API   = FLEET and "/api/fleet" or "/api/farm"
 
 ---------------------------------------------------------------- JSON (Luau has no built-in JSON)
 local json = {}
@@ -147,6 +151,7 @@ local st = {
     stage_names = nil,
     last_logged = {},
     last_cmd_key = "",
+    ops = {}, op_cur = nil, outbox = {},   -- fleet mode: launch requests from the server, results waiting to be reported
 }
 
 local function now_ms() return core.get_update_time() end
@@ -181,6 +186,15 @@ local function same_name(a, b)
 end
 
 ---------------------------------------------------------------- network
+local function queue_op(op)
+    if type(op) ~= "table" or op.op ~= "launch" or not op.profile then return end
+    if st.op_cur and st.op_cur.profile == op.profile then return end
+    for _, q in ipairs(st.ops) do
+        if q.profile == op.profile then return end
+    end
+    if #st.ops < 20 then st.ops[#st.ops + 1] = { op = op.op, profile = op.profile, proxyId = op.proxyId } end
+end
+
 local function post(path, body)
     local t = now_ms()
     if st.inflight and t - st.inflight_at < HTTP_TIMEOUT then return false end
@@ -202,11 +216,19 @@ local function post(path, body)
         elseif not ok then
             log_once("json", "bad server reply: " .. tostring(data))
         end
+        if ok and type(data) == "table" and type(data.ops) == "table" then
+            for _, op in ipairs(data.ops) do queue_op(op) end
+        end
     end)
     return true
 end
 
 local function identify()
+    if FLEET then
+        local p = core.game_profiles.get_current()      -- the launcher profile this game was started from
+        if p then st.account = { id = p.id, name = p.name } end
+        return
+    end
     local list = core.login.get_accounts()
     if not list then return end
     st.accounts = list
@@ -216,6 +238,27 @@ local function identify()
 end
 
 local function send_hello(stage)
+    if FLEET then
+        local profs, proxies, settings = nil, nil, {}
+        local plist, xlist = core.game_profiles.list(), core.game_profiles.proxies()   -- nil until Violet has sent them
+        if plist then
+            profs = {}
+            for _, p in ipairs(plist) do profs[#profs + 1] = { id = p.id, name = p.name, running = p.running, proxyId = p.proxy_id } end
+        end
+        if xlist then
+            proxies = {}
+            for _, p in ipairs(xlist) do proxies[#proxies + 1] = { id = p.id, name = p.name, ip = p.ip, port = p.port } end
+        end
+        for _, p in ipairs(core.profiles.list() or {}) do settings[#settings + 1] = p.name end
+        local ok, classes = pcall(core.autochar.get_classes)
+        local body = {
+            pc = PC_ID, current = st.account.id, profiles = profs, proxies = proxies, settingsProfiles = settings,
+            classes = ok and classes or {}, stage = stage_name(stage),
+        }
+        local player = (stage == core.stage.FIELD) and core.object_manager.get_local_player() or nil
+        if player and player:is_valid() then body.level = player:get_level() end
+        return post(API .. "/hello", body)
+    end
     local accounts, proxies, profiles = {}, {}, {}
     for _, a in ipairs(st.accounts or {}) do
         accounts[#accounts + 1] = { id = a.id, name = a.name, running = a.running, current = a.current }
@@ -230,11 +273,11 @@ local function send_hello(stage)
     }
     local player = (stage == core.stage.FIELD) and core.object_manager.get_local_player() or nil
     if player and player:is_valid() then body.level = player:get_level() end
-    return post("/api/farm/hello", body)
+    return post(API .. "/hello", body)
 end
 
 local function send_heartbeat(stage)
-    local body = { event = "heartbeat", account = st.account.id, stage = stage_name(stage) }
+    local body = { event = "heartbeat", account = st.account.id, stage = stage_name(stage), pc = FLEET and PC_ID or nil }
     if stage == core.stage.FIELD then
         local p = core.object_manager.get_local_player()
         if p and p:is_valid() then
@@ -242,12 +285,13 @@ local function send_heartbeat(stage)
             body.charName = p:get_name()
         end
     end
-    return post("/api/farm/report", body)
+    return post(API .. "/report", body)
 end
 
 local function report(tbl)
     tbl.account = st.account and st.account.id
-    return post("/api/farm/report", tbl)
+    if FLEET then tbl.pc = PC_ID end
+    return post(API .. "/report", tbl)
 end
 
 local function report_error(code, msg)
@@ -257,7 +301,26 @@ local function report_error(code, msg)
     end
 end
 
+local function finish_op(ok, err)
+    local o = st.op_cur
+    st.op_cur = nil
+    if o and not ok then
+        log_once("op", "launch of profile " .. tostring(o.profile) .. " failed: " .. tostring(err), 5000)
+        st.outbox[#st.outbox + 1] = { event = "op_result", op = o.op, profile = o.profile, ok = false, error = tostring(err) }
+    end
+end
+
 function on_game_profile_result(request_id, result)
+    local o = st.op_cur
+    if o and request_id == o.req then
+        if not result.ok then return finish_op(false, result.error) end
+        if o.stage == "proxy" then
+            o.stage, o.req, o.proxy_done = "start", nil, true      -- proxy is set, now launch
+        else
+            finish_op(true)
+        end
+        return
+    end
     if request_id == st.proxy_req then
         st.proxy_req = nil
         if not result.ok then
@@ -276,7 +339,7 @@ local RETRYABLE = {
 local function do_finish(cmd)
     if st.finishing then return end
     st.finishing = true
-    log("all accounts processed, finish mode = " .. tostring(cmd.mode))
+    log((FLEET and "off shift (" .. tostring(cmd.reason) .. ")" or "all accounts processed") .. ", finish mode = " .. tostring(cmd.mode))
     if cmd.mode == "terminate" then
         core.terminate()
     elseif cmd.mode == "logout" then
@@ -466,21 +529,53 @@ local function act(stage)
     end
 end
 
+---------------------------------------------------------------- fleet: launch other sessions on this PC
+local function run_ops()
+    if not st.op_cur then
+        if #st.ops == 0 or not due("op", 1100) then return end   -- Violet: 5 requests at once, then 1 per second
+        st.op_cur = table.remove(st.ops, 1)
+        st.op_cur.stage, st.op_cur.t = "start", now_ms()
+    end
+    local o = st.op_cur
+    if now_ms() - o.t > 45000 then return finish_op(false, "controller_timeout") end
+    if o.stage ~= "start" then return end
+    local prof = core.game_profiles.get(o.profile)
+    if prof and prof.running then return finish_op(true) end
+    if o.proxyId and not o.proxy_done and prof and prof.proxy_id ~= o.proxyId then
+        local req, why = core.game_profiles.update(o.profile, { proxy_id = o.proxyId })
+        if not req then return finish_op(false, why) end
+        o.stage, o.req = "proxy", req
+        return
+    end
+    local req, why = core.game_profiles.launch(o.profile)
+    if not req then return finish_op(false, why) end
+    o.stage, o.req = "launch", req
+end
+
+local function flush_outbox()
+    local item = st.outbox[1]
+    if item and report(item) then table.remove(st.outbox, 1) end
+end
+
 ---------------------------------------------------------------- main loop
 local function tick(stage)
     local t = now_ms()
     if not st.account then
         if due("identify", 3000) then identify() end
         if not st.account then
-            log_once("noid", "waiting for this game's account (core.login.get_accounts) ...", 60000)
+            log_once("noid", FLEET and "waiting for this game's launcher profile (core.game_profiles.get_current) - start the game from a saved profile"
+                or "waiting for this game's account (core.login.get_accounts) ...", 60000)
             return
         end
     end
     if not st.sent_hello or t - st.last_hello >= HELLO_MS then
         if send_hello(stage) then st.sent_hello, st.last_hello, st.last_hb = true, t, t end
+    elseif #st.outbox > 0 then
+        flush_outbox()
     elseif t - st.last_hb >= HEARTBEAT_MS then
         if send_heartbeat(stage) then st.last_hb = t end
     end
+    if FLEET then run_ops() end
     act(stage)
 end
 

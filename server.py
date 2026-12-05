@@ -13,6 +13,9 @@ GET  /                               with FARM_UNLOCK_PATTERN set: only the logo
 GET  /api/app                        the dashboard page itself (token)
 POST /api/unlock                     {"pattern": "30112"} -> {"token": ...}; 5 wrong tries lock it for 15 minutes
 GET  /api/farm/state                 farm dashboard state (token)
+GET  /api/fleet/state                PCs, sessions, 3-shift schedule, roster (token)
+POST /api/fleet/hello|report         Violet controller in PC mode (PC_ID >= 1): gets a command and launch ops (token)
+POST /api/fleet/import|pc|roster     dashboard: import account ids (no passwords), PC session counts (token)
 POST /api/farm/hello|report          Violet controller (lua/farm_controller.lua) reports, gets the next command (token)
 POST /api/farm/account|settings      farm dashboard actions (token)
 
@@ -32,6 +35,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from farm import FarmStore
+from fleet import Fleet
 from proxycheck import Config, ProxyChecker, load_env_file, validate_public_ip
 
 MAX_TARGETS = 50
@@ -120,11 +124,13 @@ class HeaderStore:
 
 
 FARM_POST_ROUTES = {"/api/farm/hello", "/api/farm/report", "/api/farm/account", "/api/farm/settings"}
+FLEET_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/import", "/api/fleet/pc", "/api/fleet/roster"}
 
 
 def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | None, page: bytes,
                  setup_script: bytes | None, headers_store: HeaderStore, farm: FarmStore | None = None,
-                 unlock: Unlocker | None = None, shell: bytes | None = None, logo: bytes | None = None):
+                 unlock: Unlocker | None = None, shell: bytes | None = None, logo: bytes | None = None,
+                 fleet: Fleet | None = None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
             pass  # request lines would otherwise be written to stderr
@@ -201,6 +207,10 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 if not self._authorized():
                     return self._send(401, {"error": "unauthorized"})
                 return self._send(200, farm.public_state())
+            if parsed.path == "/api/fleet/state" and fleet is not None:
+                if not self._authorized():
+                    return self._send(401, {"error": "unauthorized"})
+                return self._send(200, fleet.public_state())
             if parsed.path not in ("/api/ip-api", "/api/scamalytics", "/api/proxy-check"):
                 return self._send(404, {"error": "not_found"})
             if not self._authorized():
@@ -228,13 +238,30 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 if outcome == "ok":
                     return self._send(200, {"token": token or ""})
                 return self._send(429 if outcome == "locked" else 403, {"error": outcome})
-            if path not in ("/api/proxy-check", "/api/headers") and not (farm is not None and path in FARM_POST_ROUTES):
+            if (path not in ("/api/proxy-check", "/api/headers") and not (farm is not None and path in FARM_POST_ROUTES)
+                    and not (fleet is not None and path in FLEET_POST_ROUTES)):
                 return self._send(404, {"error": "not_found"})
             if not self._authorized():
                 return self._send(401, {"error": "unauthorized"})
             payload = self._read_json_body()
             if payload is None:
                 return
+            if path in FLEET_POST_ROUTES:
+                if not isinstance(payload, dict):
+                    return self._send(400, {"error": "body must be a JSON object"})
+                try:
+                    if path == "/api/fleet/hello":
+                        return self._send(200, fleet.hello(payload))
+                    if path == "/api/fleet/report":
+                        return self._send(200, fleet.report(payload))
+                    with farm._lock:
+                        if path == "/api/fleet/import":
+                            return self._send(200, fleet.import_roster(payload))
+                        if path == "/api/fleet/pc":
+                            return self._send(200, fleet.set_pc(payload))
+                        return self._send(200, fleet.roster_action(payload))
+                except (KeyError, TypeError, ValueError) as error:
+                    return self._send(400, {"error": f"bad fleet request: {error}"})
             if path in FARM_POST_ROUTES:
                 if not isinstance(payload, dict):
                     return self._send(400, {"error": "body must be a JSON object"})
@@ -320,9 +347,10 @@ def main() -> None:
     checker = ProxyChecker(Config.from_env())
     # FARM_MIN_MS exists only so tests can run the 72h / 1-3h timers fast. Leave it unset for real use.
     farm = FarmStore(os.path.join(data_dir, "farm_state.json"), minute_ms=int(os.environ.get("FARM_MIN_MS", "60000")))
+    fleet = Fleet(farm)
     server = ThreadingHTTPServer((host, port),
                                  make_handler(checker, allow_origin, token, page, setup_script, headers_store, farm,
-                                              unlock, shell, logo))
+                                              unlock, shell, logo, fleet))
     print(f"proxycheck listening on http://{host}:{port}", flush=True)
     try:
         server.serve_forever()
