@@ -195,7 +195,7 @@ local function queue_op(op)
             if q.login == op.login then return end
         end
         if #st.ops < 20 then
-            st.ops[#st.ops + 1] = { op = "create", login = op.login, email = op.email, password = op.password, name = op.name, proxy = op.proxy }
+            st.ops[#st.ops + 1] = { op = "create", login = op.login, email = op.email, password = op.password, name = op.name, proxy = op.proxy, settings = op.settings }
         end
         return
     end
@@ -590,8 +590,16 @@ local function run_ops()
             end
         end
         if o.stage == "mkprofile" then
-            local req, why = core.game_profiles.create({ email = o.email, password = o.password, name = o.name or o.login,
-                                                         proxy_id = o.proxy_id or 0 })
+            local opts = { email = o.email, password = o.password, name = o.name or o.login, proxy_id = o.proxy_id or 0 }
+            if o.settings and o.settings ~= "" then        -- pin a settings profile (core.profiles) by name
+                local found
+                for _, sp in ipairs(core.profiles.list() or {}) do
+                    if same_name(sp.name, o.settings) then found = sp.id break end
+                end
+                if not found then return finish_op(false, "settings_profile_not_found", o.settings) end
+                opts.settings_profile_id = found
+            end
+            local req, why = core.game_profiles.create(opts)
             if not req then return finish_op(false, why) end
             o.stage, o.req = "creating", req
         end

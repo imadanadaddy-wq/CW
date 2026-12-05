@@ -15,7 +15,7 @@ fl = Fleet(farm, SecretStore(os.path.join(d, "s.enc"), "tok")); fl.set_pc({"pc":
 fl.secrets_import({"accounts": [{"id": f"new{i}", "pw": f"PW{i}"} for i in range(3)],
                    "proxies": [{"ip": "7.7.7.7", "port": "1080", "user": "pu", "pw": "pp"}]})
 assert fl.group_action({"action": "create", "b1": 1})["ok"]
-fl.prov_set({"action": "start", "pc": 1, "count": 1, "type": "socks5"})
+fl.prov_set({"action": "start", "pc": 1, "count": 1, "type": "socks5", "settings": "classic BASE"})
 
 def py_post(url, body, auth):
     assert auth == "Bearer tok", auth
@@ -37,7 +37,7 @@ function setup(src)
   core.http = { post = function(url, body, ct, headers, cb) W.q = { url=url, body=body, headers=headers, cb=cb } end }
   core.login = { get_step = function() return 2 end, get_accounts = function() return {} end }
   core.autochar = { get_classes = function() return {"Hero"} end, get_status = function() return {request="none"} end, create = function() return true end, cancel = function() end }
-  core.profiles = { list = function() return {{id=1,name="Hero"}} end, get_active = function() return nil end, switch = function() return true end }
+  core.profiles = { list = function() return {{id=1,name="Hero"},{id=7,name="Classic base"}} end, get_active = function() return nil end, switch = function() return true end }
   core.object_manager = { get_local_player = function() return nil end }
   core.game_profiles = {
     get_current = function() return { id = 100, name = "tower" } end,
@@ -82,6 +82,7 @@ gname = fl._gname(fl.f["groups"][0])
 check(sorted(c["name"] for c in created) == [f"{gname}_new{i}" for i in range(3)], f"3 profiles created, named group_login: {[c['name'] for c in created]}")
 check(all(c["email"] == c["name"].split("_", 1)[1] and c["password"] == "PW" + c["email"][-1] for c in created), "email = login, stored password passed to core.game_profiles.create")
 check(len(proxies) == 1 and proxies[0]["username"] == "pu" and proxies[0]["type"] == "socks5", f"one proxy created, with login ({len(proxies)})")
+check(all(c.get("settings_profile_id") == 7 for c in created), "settings profile looked up by name and pinned (id 7)")
 check(len({c["proxy_id"] for c in created}) == 1, "all three profiles of the group use the group's proxy")
 check(fl.f["prov"]["done"] == 3 and not fl.f["prov"]["on"], f"server saw 3 successes and stopped ({fl.f['prov']['done']})")
 logs = " ".join(str(W.logs[i]) for i in range(1, len(W.logs) + 1))
