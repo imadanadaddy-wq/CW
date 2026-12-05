@@ -298,6 +298,24 @@ def summarize(dump):
         print(f"컴퓨터 {c['name']}: {'온라인' if c['online'] else '오프라인'}  프로필 {len(ps)}개" + (f"/{exp}" if exp is not None else "") + f"  밴 {sum(1 for x in ps if x['banned'])}개{warn}")
 
 
+def nap(a, token, page):
+    """Wait a.loop seconds, but look at the dashboard every 5 s: a "refresh now" press ends the wait early, and a forced
+    "launch now" press is carried out at once."""
+    end = time.time() + a.loop
+    while time.time() < end:
+        time.sleep(5)
+        try:
+            res = push(a.server, token, {"ask": True})
+        except Exception:
+            continue
+        if res.get("launch"):
+            print(time.strftime("%H:%M:%S"), "대시보드에서 바로 켜기 요청")
+            do_launches(page, a.url, res["launch"], a.launch)
+        if res.get("readNow"):
+            print(time.strftime("%H:%M:%S"), "대시보드에서 새로 읽기 요청")
+            return
+
+
 def main():
     import os
     ap = argparse.ArgumentParser()
@@ -343,7 +361,7 @@ def main():
                         print("  서버 전송 실패:", exc)
                 if not (a.server and a.loop):
                     break
-                time.sleep(a.loop)
+                nap(a, token, page)
         except KeyboardInterrupt:
             print("중지합니다.")
         ctx.close()

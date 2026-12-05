@@ -148,6 +148,8 @@ class Fleet:
         f.setdefault("proxies", [])      # {"id","name","ip","port"}
         f.setdefault("issued", {})       # profile id -> {"t": ms}
         f.setdefault("halt", {"on": False, "t": None, "reason": ""})
+        f.setdefault("forceLaunch", [])  # manual "launch now" requests waiting for the browser agent
+        f.setdefault("readNow", False)   # the dashboard asked the agent to read again right now
         f.setdefault("banSeen", None)    # "name|masked e-mail" -> first seen banned (0 = already banned when we started watching)
         f.setdefault("prov", {"on": False, "pc": 1, "type": "socks5", "left": 0, "done": 0, "times": [], "err": ""})
         self.f = f
@@ -685,6 +687,12 @@ class Fleet:
         "profiles": [{"name", "banned", "ban"}], "complete": bool}. Computers named by a number are the PC numbers; a profile whose
         display name equals a roster login and shows a ban notice is marked banned (and un-marked again, if the mark came from here)."""
         now = self._now()
+        if body.get("ask"):                                 # the agent's 5-second look: anything urgent?
+            res = {"ok": True, "readNow": bool(self.f["readNow"]), "launch": self._take_forced()}
+            if res["launch"]:
+                self._save()
+            return res
+        self.f["readNow"] = False
         comps = body.get("computers") if isinstance(body.get("computers"), list) else []
         for c in comps[:200]:
             name = str(c.get("name") or "").strip() if isinstance(c, dict) else ""
@@ -738,7 +746,44 @@ class Fleet:
             self._audit(f"Violet 웹 화면: 밴 {marked}개 표시, {cleared}개 해제")
             self.assign()
         self._save()
-        return {"ok": True, "marked": marked, "cleared": cleared, "ambiguous": ambiguous, "launch": self.web_launch()}
+        return {"ok": True, "marked": marked, "cleared": cleared, "ambiguous": ambiguous, "launch": (self._take_forced() + self.web_launch())[:WEB_LAUNCH_MAX + 10]}
+
+    def _take_forced(self) -> list:
+        now, keep, out = self._now(), [], []
+        for x in self.f["forceLaunch"]:
+            if now - x["t"] > 600_000 or self.f["halt"]["on"]:
+                continue                                   # a request nobody picked up for 10 minutes is stale
+            (out if len(out) < 10 else keep).append(x)
+        self.f["forceLaunch"] = keep
+        return [{"pc": x["pc"], "profile": x["profile"], "login": x["login"], "forced": True} for x in out]
+
+    def force_set(self, body: dict) -> dict:
+        """Dashboard buttons: {"action": "refresh"} (agent reads again now) or {"logins": [...]} (press Launch now, ignoring the schedule)."""
+        if body.get("action") == "refresh":
+            self.f["readNow"] = True
+            self._save()
+            return {"ok": True}
+        if self.f["halt"]["on"]:
+            return {"error": "halt"}
+        now, queued, skipped, running = self._now(), 0, [], []
+        run = self.f.get("webRun") or {}
+        for login in [str(x) for x in (body.get("logins") or [])][:30]:
+            ent = self.f["roster"].get(login)
+            seat = next((k for k, sl in self.f["slots"].items() if login in sl["members"]), None)
+            if not ent or not seat:
+                skipped.append(login)
+                continue
+            name = ent.get("profName") or login
+            if run.get(name):
+                running.append(login)
+                continue
+            if any(x["login"] == login for x in self.f["forceLaunch"]):
+                continue
+            self.f["forceLaunch"].append({"pc": int(seat.split("-")[0]), "profile": name, "login": login, "t": now})
+            self.f["issued"]["w:" + login] = {"t": now}
+            queued += 1
+        self._save()
+        return {"ok": True, "queued": queued, "skipped": skipped, "running": running}
 
     def web_launch(self) -> list:
         """Profiles the browser agent should start by pressing Launch on that computer's page: only for computers whose controller

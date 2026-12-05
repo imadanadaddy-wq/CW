@@ -466,7 +466,7 @@
 
   <!-- ================= MAIN (총괄) ================= -->
   <section class="view" id="view-main" role="tabpanel">
-    <div class="farm-top"><span class="fkv" id="fleet-conn"></span></div>
+    <div class="farm-top"><span class="fkv" id="fleet-conn"></span><button type="button" class="mini" id="main-refresh" style="margin-left:auto" title="화면을 새로고침하고 Firefox 에이전트에게 지금 다시 읽으라고 해요">새로고침</button><span class="fkv" id="main-refresh-msg"></span></div>
     <div id="main-alerts"></div>
     <div class="donuts" id="main-donuts"></div>
     <div class="pc-cards" id="main-pcs"></div>
@@ -1079,6 +1079,12 @@
     put("farm-log", st.events.length ? st.events.slice().reverse().map((e) => '<div class="' + esc(e.level) + '"><time>' + hms(e.t) + "</time><span>" + (e.account ? "<b>" + esc(e.account) + "</b> " : "") + esc(e.msg) + "</span></div>").join("") : '<div class="fkv">아직 기록이 없어요.</div>');
     if ($("farm-settings-box").open && !settingsDirty) settingsRender();
   }
+  $("main-refresh").addEventListener("click", async () => {
+    const msg = $("main-refresh-msg");
+    msg.textContent = "…";
+    try { await fleetPost("/api/fleet/force", { action: "refresh" }); msg.textContent = "에이전트에게 지금 읽으라고 했어요"; } catch (e) { msg.textContent = e.message; }
+    setTimeout(() => { msg.textContent = ""; }, 6000);
+  });
   $("main-alerts").addEventListener("click", async (event) => {
     if (event.target.closest("#halt-resume")) {
       if (!confirm("정지를 풀까요? 지금 표시된 밴은 확인한 것으로 처리되고 스케줄이 다시 진행돼요.")) return;
@@ -1409,7 +1415,7 @@
     if (box.hidden) box.hidden = false;
     const hasBad = g.accounts.some((m) => m.bad), short = g.accounts.length < 3;
     const accts = g.accounts.map((m) => '<span class="' + (m.bad ? "c-bad" : "") + '" title="' + esc(m.login) + '">' + esc(m.login) + (m.bad ? " (" + (STATE_KO[m.state] || "밴") + ")" : "") + (m.match === "ok" ? "" : ' <span class="c-warn" title="Violet 프로필을 못 찾았어요">⚠</span>') +
-      '</span><button type="button" class="mini" data-act="' + (m.bad ? "unban" : "ban") + '" data-login="' + esc(m.login) + '">' + (m.bad ? "밴 해제" : "밴") + "</button>").join("<br>");
+      '</span><button type="button" class="mini" data-act="' + (m.bad ? "unban" : "ban") + '" data-login="' + esc(m.login) + '">' + (m.bad ? "밴 해제" : "밴") + '</button>' + (m.bad ? "" : '<button type="button" class="mini" data-act="force" data-login="' + esc(m.login) + '" title="스케줄과 상관없이 Firefox가 지금 Launch를 눌러요">지금 켜기</button>')).join("<br>");
     const opts = g.freeProxies.map((x) => "<option>" + esc(x) + "</option>").join("");
     put("group-detail",
       '<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b style="font-size:15px">그룹 ' + esc(g.name) + "</b>" +
@@ -1421,7 +1427,7 @@
       g.accounts.filter((m) => m.launchMsg).map((m) => '<div class="row"><span>실행 실패</span>' + esc(m.login) + ' <span class="fkv">' + hhmm(m.launchMsg.t) + " · " + esc(m.launchMsg.error) + '</span><br><span class="c-warn" style="word-break:break-word">' + esc(m.launchMsg.msg || "(Violet이 보낸 문구 없음)") + "</span></div>").join("") +
       '<div class="row"><span>프록시</span>' + (g.proxy ? '<span class="mono' + (g.proxyBad ? " c-bad" : "") + '">' + esc(g.proxy) + "</span>" + (g.proxyBad ? ' <span class="c-bad">(밴)</span>' : "") + (g.proxyLinked ? "" : ' <span class="c-warn" title="Violet 프록시 목록에 같은 IP:PORT가 없어요">⚠</span>') +
         '<button type="button" class="mini" data-act="' + (g.proxyBad ? "punban" : "pban") + '">' + (g.proxyBad ? "밴 해제" : "밴") + "</button>" : '<span class="c-bad">없음</span>') + "</div>" +
-      '<div class="acts"><button type="button" data-act="release">이 그룹 해제</button>' +
+      '<div class="acts"><button type="button" data-act="force_all" title="이 그룹의 정상 계정을 스케줄과 상관없이 지금 켜요">그룹 지금 켜기</button><button type="button" data-act="release">이 그룹 해제</button>' +
       (hasBad ? '<button type="button" data-act="delete_bad">밴 계정 삭제</button>' : "") +
       (short && !hasBad ? '<button type="button" data-act="fill"' + (g.freeAccounts ? "" : " disabled") + ">빈자리 채우기</button>" : "") + "</div>" +
       '<div class="acts">' + (opts ? '<select id="gd-proxy" aria-label="바꿀 프록시">' + opts + '</select><button type="button" data-act="replace_proxy">프록시 교체</button>' : '<span class="fkv">교체할 미사용 프록시가 없어요 (프록시 탭에서 등록)</span>') + "</div>" +
@@ -1462,7 +1468,11 @@
     if (!b || !g) return;
     const act = b.dataset.act, say = (text) => { setTimeout(() => { if ($("gd-msg")) $("gd-msg").textContent = text; }, 80); };
     try {
-      if (act === "close") { groupSel.id = null; groupSel.data = null; groupDetailRender(); groupsRender(); }
+      if (act === "force" || act === "force_all") {
+        const logins = act === "force" ? [b.dataset.login] : g.accounts.filter((m) => !m.bad).map((m) => m.login);
+        const r = await fleetPost("/api/fleet/force", { logins });
+        say(r.error === "halt" ? "전체 정지 중이라 켤 수 없어요." : r.queued ? "Firefox에 켜 달라고 했어요 (" + r.queued + "개). 에이전트가 5초 안에 눌러요." : r.running && r.running.length ? "이미 켜져 있어요." : "보낼 게 없어요 (자리가 없거나 목록에 없는 계정).");
+      } else if (act === "close") { groupSel.id = null; groupSel.data = null; groupDetailRender(); groupsRender(); }
       else if (act === "release") { if (confirm("그룹 " + g.name + "을(를) 해제할까요? 계정 " + g.accounts.length + "개와 프록시는 미배치로 돌아가요.")) await groupAct({ action: "release", id: g.id }, () => "그룹 " + g.name + "을(를) 해제했어요."); }
       else if (act === "delete_bad") { if (confirm("그룹 " + g.name + "의 밴/오류 계정을 목록에서 지울까요? 빈자리는 '빈자리 채우기'로 채울 수 있어요.")) { const r = await groupAct({ action: "delete_bad", id: g.id }, (x) => "밴 계정 " + x.removed + "개를 지웠어요."); if (r.ok) say("지웠어요. 빈자리 채우기를 누르면 미배치 계정으로 채워요."); } }
       else if (act === "fill") { const r = await groupAct({ action: "fill", id: g.id }, (x) => "계정 " + x.filled + "개를 채웠어요."); if (r.ok) say("채웠어요."); }
