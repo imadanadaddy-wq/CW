@@ -547,7 +547,7 @@ class WebSync(unittest.TestCase):
     def test_unnamed_profile_with_masked_email_is_matched_when_unique(self):
         farm, fl, clock = make(sessions=2, accounts=2)
         fl.import_roster({"accounts": [{"id": "kinabc@yahoo.com"}, {"id": "leixyz@yahoo.com"}, {"id": "leiqqq@yahoo.com"}]})
-        r = fl.web_sync({"profiles": [{"name": "kin***@yahoo.com", "banned": True, "ban": "blocked"},
+        r = fl.web_sync({"profiles": [{"name": "old-name", "email": "kin***@yahoo.com", "banned": True, "ban": "blocked"},
                                       {"name": "lei***@yahoo.com", "banned": True, "ban": "blocked"}], "complete": True})
         self.assertEqual(r["marked"], 1)                                                   # kin*** fits one login; lei*** fits two: left alone
         self.assertTrue(fl._acct_bad("kinabc@yahoo.com"))

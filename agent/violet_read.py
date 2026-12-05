@@ -16,6 +16,7 @@ import sys
 import time
 
 EMAIL = re.compile(r"[A-Za-z0-9._-]+\*{2,}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
+TAB_COUNT = re.compile(r"(?:Profiles|프로필)\s*(\d+)")
 PROXY = re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}:\d{2,5}(?!\d)")
 # The site is English by default and can be switched to Korean: every word we look for is listed in both.
 SLOTS_EN = re.compile(r"(\d+)\s+of\s+(\d+)\s+session slots", re.I)
@@ -42,6 +43,23 @@ JS_CARDS = """(labels) => {
     const a = b.closest('a[href*="computer="]') || el.querySelector('a[href*="computer="]');
     return { text: el.innerText, href: a ? a.href : '' };
   });
+}"""
+# Profile cards: the Launch-button cards are found first, then every sibling in the same grid that shows a masked e-mail is a card
+# too. Cards without a Launch button (a profile that is running right now, or a game with no path set) are caught this way.
+JS_PROFILE_CARDS = """(labels) => {
+  const sel = 'button, a, [role=button]';
+  const isBtn = (x) => labels.includes((x.innerText || '').trim()) && ![...x.querySelectorAll(sel)].some((y) => labels.includes((y.innerText || '').trim()));
+  const cards = [...document.querySelectorAll(sel)].filter(isBtn).map((b) => {
+    let el = b;
+    while (el.parentElement && [...el.parentElement.querySelectorAll(sel)].filter(isBtn).length === 1) el = el.parentElement;
+    return el;
+  });
+  const all = new Set(cards);
+  const masked = /\\*{2,}@/;
+  for (const parent of new Set(cards.map((c) => c.parentElement))) {
+    for (const ch of parent ? parent.children : []) if (masked.test(ch.innerText || '')) all.add(ch);
+  }
+  return [...all].map((el) => ({ text: el.innerText, href: '' }));
 }"""
 JS_HAS_COMPUTER_LINK = "() => document.querySelectorAll('a[href*=\"computer=\"]').length"
 
@@ -97,7 +115,9 @@ def read_profiles(page):
     m, k = SLOTS_EN.search(body), SLOTS_KO.search(body)
     slots = {"total": int(m.group(2)), "used": int(m.group(1))} if m else {"total": int(k.group(1)), "used": int(k.group(2))} if k else None
     notes = [l for l in lines(body) if "game path" in l.lower() or "설정되지 않았" in l]
-    return {"slots": slots, "notes": notes, "profiles": [parse_profile(c["text"]) for c in page.evaluate(JS_CARDS, LAUNCH)]}
+    profiles = [parse_profile(c["text"]) for c in page.evaluate(JS_PROFILE_CARDS, LAUNCH)]
+    t = TAB_COUNT.search(body)
+    return {"slots": slots, "notes": notes, "expected": int(t.group(1)) if t else None, "profiles": profiles}
 
 
 def logged_in(page):
@@ -117,6 +137,8 @@ def wait_login(page, minutes=10):
         if logged_in(page):
             return True
         time.sleep(1.5)
+        if int(time.time()) % 15 == 0:
+            print("  로그인/컴퓨터 목록을 기다리는 중... (주소:", page.url, ")")
     return False
 
 
@@ -132,14 +154,16 @@ def open_computer(page, base, comp, index):
 
 def build_payload(dump, complete=True):
     """What goes to the dashboard: computer names + online flag, and per profile ONLY the display name (= the account login id),
-    whether a ban notice is shown, and its text. No e-mails (not even masked), no proxies, no passwords."""
+    its masked e-mail (ab***@x.com, as the site shows it), whether a ban notice is shown, and its text. No full e-mails, no proxies, no passwords."""
     seen, profiles = set(), []
     for c in dump.get("computers", []):
         for pr in c.get("profiles", []):
             if c["name"] in seen:
                 break
-            profiles.append({"name": pr["name"], "banned": pr["banned"], "ban": pr["ban"]})
+            profiles.append({"name": pr["name"], "email": pr.get("email", ""), "banned": pr["banned"], "ban": pr["ban"]})
         if c.get("profiles"):
+            if c.get("expected") is not None and c["expected"] != len(c["profiles"]):
+                complete = False                    # the page says N profiles, we read fewer: never clear bans on a partial read
             seen.add(c["name"])
             break                                   # the profile list is the same account-wide on every computer: one page is enough
     return {"computers": [{"name": c["name"], "online": c["online"]} for c in dump.get("computers", [])],
@@ -177,7 +201,9 @@ def summarize(dump):
         if c.get("error"):
             print(f"컴퓨터 {c['name']}: 읽기 실패 - {c['error']}")
             continue
-        print(f"컴퓨터 {c['name']}: {'온라인' if c['online'] else '오프라인'}  프로필 {len(ps)}개  밴 {sum(1 for x in ps if x['banned'])}개")
+        exp = c.get("expected")
+        warn = f"  ⚠ 화면에는 {exp}개인데 {len(ps)}개만 읽음" if exp is not None and exp != len(ps) else ""
+        print(f"컴퓨터 {c['name']}: {'온라인' if c['online'] else '오프라인'}  프로필 {len(ps)}개" + (f"/{exp}" if exp is not None else "") + f"  밴 {sum(1 for x in ps if x['banned'])}개{warn}")
 
 
 def main():
@@ -198,6 +224,7 @@ def main():
         ctx = p.firefox.launch_persistent_context("firefox-profile", headless=False, viewport={"width": 1500, "height": 950})
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         page.goto(a.url)
+        print("현재 주소:", page.url)
         if not wait_login(page):
             print("로그인이 확인되지 않아 종료합니다."); ctx.close(); return 1
         try:
