@@ -156,6 +156,23 @@ try:
         pg.unroute("**/api/fleet/state*")
         pg.wait_for_selector("#fleet-conn:has-text('live')", timeout=25000); check(True, "server back: polling recovers by itself")
 
+        # ---- manual halt button, agent state, site-only running state, auto refill switch ----
+        check("에이전트 미연결" in pg.inner_text("#agent-state"), "MAIN: agent state is shown (never connected)")
+        api("/api/fleet/web", {"ask": True})
+        pg.wait_for_selector("#agent-state:has-text('에이전트 연결됨')", timeout=8000); check(True, "MAIN: agent state follows the agent's calls")
+        n = len(dialogs); pg.click("#main-halt")
+        pg.wait_for_selector("#main-alerts:has-text('전체 정지 중')", timeout=8000)
+        check(len(dialogs) == n + 1 and "전체 정지할까요" in dialogs[-1], "MAIN: 전체 정지 asks first")
+        check(api("/api/fleet/state?v=main")["halt"]["on"] and pg.locator("#main-halt").is_hidden(), "MAIN: manual halt stops the fleet and shows the banner")
+        pg.click("#halt-resume"); pg.wait_for_selector("#main-alerts:has-text('전체 정지 중')", state="detached", timeout=8000)
+        check(not api("/api/fleet/state?v=main")["halt"]["on"] and pg.locator("#main-halt").is_visible(), "MAIN: resume brings the button back")
+        pg.click('button[data-view="manage"]'); pg.click('button[data-sub="groups"]')
+        pg.check("#group-auto"); pg.wait_for_selector("#group-msg:has-text('자동 보충을 켰어요')", timeout=6000)
+        check(api("/api/fleet/state?v=manage")["autoRefill"] is True, "그룹: 자동 보충 switch reaches the server")
+        pg.uncheck("#group-auto"); pg.wait_for_selector("#group-msg:has-text('자동 보충을 껐어요')", timeout=6000)
+        check(api("/api/fleet/state?v=manage")["autoRefill"] is False, "그룹: 자동 보충 can be switched off again")
+        pg.click('button[data-view="main"]')
+
         # option B: passwords go to the server ONLY through POST /api/fleet/secrets; nowhere else, never in a URL, never back out
         outside = "".join(b for u, b in sent if not u.endswith("/api/fleet/secrets")) + "".join(urls)
         secret_posts = [b for u, b in sent if u.endswith("/api/fleet/secrets")]
