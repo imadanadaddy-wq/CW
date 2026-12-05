@@ -17,11 +17,18 @@
     background: radial-gradient(900px 500px at 85% -10%, rgba(139, 92, 246, .22), transparent 60%), var(--bg);
   }
   .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 20px 60px; }
-  header { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
   .mark { width: 34px; height: 34px; border-radius: 10px;
     background: linear-gradient(135deg, #a78bfa, #6d28d9); box-shadow: 0 0 24px rgba(139, 92, 246, .55); }
   h1 { font-size: 20px; margin: 0; letter-spacing: -.01em; }
   header small { color: var(--muted); display: block; font-size: 12px; }
+  .tabs { display: flex; gap: 6px; margin-bottom: 18px; border-bottom: 1px solid var(--line); }
+  .tab {
+    border: 0; background: none; color: var(--muted); font: inherit; font-weight: 600; cursor: pointer;
+    padding: 10px 16px; border-bottom: 2px solid transparent; margin-bottom: -1px;
+  }
+  .tab[aria-selected="true"] { color: var(--accent-2); border-bottom-color: var(--accent); }
+  .view[hidden] { display: none; }
   .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px; }
   .grid { display: grid; grid-template-columns: 1fr 260px; gap: 16px; }
   @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
@@ -32,18 +39,18 @@
   }
   textarea { min-height: 150px; resize: vertical; }
   textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
-  .actions { display: flex; gap: 8px; margin-top: 12px; }
-  button {
+  .actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
+  button.btn {
     border: 0; border-radius: 10px; padding: 10px 16px; font: inherit; font-weight: 600; cursor: pointer;
     color: #fff; background: linear-gradient(135deg, #8b5cf6, #6d28d9);
   }
   button.ghost { background: var(--panel-2); color: var(--accent-2); border: 1px solid var(--line); }
   button:disabled { opacity: .45; cursor: not-allowed; }
-  a.download {
+  a.download, label.filebtn {
     display: block; text-align: center; text-decoration: none; border-radius: 10px; padding: 10px 16px;
-    font-weight: 600; background: var(--panel-2); color: var(--accent-2); border: 1px solid var(--line);
+    font-weight: 600; background: var(--panel-2); color: var(--accent-2); border: 1px solid var(--line); cursor: pointer;
   }
-  a.download:hover { border-color: var(--accent); }
+  a.download:hover, label.filebtn:hover { border-color: var(--accent); }
   .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 16px 0; }
   @media (max-width: 760px) { .stats { grid-template-columns: repeat(2, 1fr); } }
   .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
@@ -56,6 +63,7 @@
   th { color: var(--muted); font-size: 12px; font-weight: 500; background: var(--panel-2); }
   tr:last-child td { border-bottom: 0; }
   td.mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 13px; }
+  tr.bad-row td { background: rgba(251, 113, 133, .06); }
   .pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
   .good { color: var(--good); background: rgba(74, 222, 128, .12); }
   .warn { color: var(--warn); background: rgba(251, 191, 36, .12); }
@@ -68,52 +76,118 @@
 <div class="wrap">
   <header>
     <div class="mark" aria-hidden="true"></div>
-    <div><h1>Proxy Check</h1><small>ip-api.com proxy 여부 · Scamalytics fraud score</small></div>
+    <div><h1>Proxy Check</h1><small>프록시 검사 · 상품 목록 파서</small></div>
   </header>
 
-  <div class="grid">
-    <div class="panel">
-      <label for="targets">검사 대상 (한 줄에 하나: IP 또는 host:port / host:port:user:pass / http://...)</label>
-      <textarea id="targets" spellcheck="false" placeholder="8.8.8.8&#10;203.0.113.10:8080:user:pass"></textarea>
-      <div class="actions">
-        <button id="run">검사 시작</button>
-        <button id="stop" class="ghost" disabled>중지</button>
-        <button id="clear" class="ghost">결과 지우기</button>
+  <div class="tabs" role="tablist">
+    <button class="tab" role="tab" aria-selected="true" data-view="proxy">프록시 검사</button>
+    <button class="tab" role="tab" aria-selected="false" data-view="parser">상품 목록 파서</button>
+  </div>
+
+  <!-- ================= Proxy check view ================= -->
+  <section class="view" id="view-proxy" role="tabpanel">
+    <div class="grid">
+      <div class="panel">
+        <label for="targets">검사 대상 (한 줄에 하나: IP 또는 host:port / host:port:user:pass / http://...)</label>
+        <textarea id="targets" spellcheck="false" placeholder="8.8.8.8&#10;203.0.113.10:8080:user:pass"></textarea>
+        <div class="actions">
+          <button class="btn" id="run">검사 시작</button>
+          <button class="btn ghost" id="stop" disabled>중지</button>
+          <button class="btn ghost" id="clear">결과 지우기</button>
+        </div>
+        <div class="message" id="message" role="status"></div>
       </div>
-      <div class="message" id="message" role="status"></div>
+      <div class="panel">
+        <label for="token">접속 토큰 (PROXYCHECK_TOKEN)</label>
+        <input id="token" type="password" autocomplete="off">
+        <p class="dim" style="font-size:12px;margin:10px 0 0">이 탭을 닫으면 지워져. 서버에 토큰을 설정하지 않았다면 비워둬.</p>
+        <label style="margin-top:18px">PC 초기 세팅</label>
+        <a class="download" href="/setup.cmd" download="setup.cmd">setup.cmd 내려받기</a>
+        <p class="dim" style="font-size:12px;margin:10px 0 0">더블클릭하면 VC++ 2013, VC++ v14, Nexon Launcher, Jump Desktop Connect, FixPing, Discord를 차례대로 받아 설치해.</p>
+      </div>
     </div>
-    <div class="panel">
-      <label for="token">접속 토큰 (PROXYCHECK_TOKEN)</label>
-      <input id="token" type="password" autocomplete="off">
-      <p class="dim" style="font-size:12px;margin:10px 0 0">이 탭을 닫으면 지워져. 서버에 토큰을 설정하지 않았다면 비워둬.</p>
-      <label style="margin-top:18px">PC 초기 세팅</label>
-      <a class="download" href="/setup.cmd" download="setup.cmd">setup.cmd 내려받기</a>
-      <p class="dim" style="font-size:12px;margin:10px 0 0">더블클릭하면 VC++ 2013, VC++ v14, Nexon Launcher, Jump Desktop Connect, FixPing, Discord를 차례대로 받아 설치해.</p>
+
+    <div class="stats">
+      <div class="stat"><b id="count-total">0</b><span>전체</span></div>
+      <div class="stat"><b id="count-pass">0</b><span>통과</span></div>
+      <div class="stat"><b id="count-fail">0</b><span>실패</span></div>
+      <div class="stat"><b id="count-error">0</b><span>확인 불가</span></div>
     </div>
-  </div>
 
-  <div class="stats">
-    <div class="stat"><b id="count-total">0</b><span>전체</span></div>
-    <div class="stat"><b id="count-pass">0</b><span>통과</span></div>
-    <div class="stat"><b id="count-fail">0</b><span>실패</span></div>
-    <div class="stat"><b id="count-error">0</b><span>확인 불가</span></div>
-  </div>
+    <div class="panel table-wrap">
+      <table>
+        <thead><tr>
+          <th>대상</th><th>출구 IP</th><th>국가</th><th>ISP</th><th>Proxy (ip-api)</th>
+          <th>Hosting</th><th>Fraud score</th><th>Risk</th><th>판정</th>
+        </tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div class="empty" id="empty">아직 결과가 없어.</div>
+    </div>
+  </section>
 
-  <div class="panel table-wrap">
-    <table>
-      <thead><tr>
-        <th>대상</th><th>출구 IP</th><th>국가</th><th>ISP</th><th>Proxy (ip-api)</th>
-        <th>Hosting</th><th>Fraud score</th><th>Risk</th><th>판정</th>
-      </tr></thead>
-      <tbody id="rows"></tbody>
-    </table>
-    <div class="empty" id="empty">아직 결과가 없어.</div>
-  </div>
+  <!-- ================= Parser view ================= -->
+  <section class="view" id="view-parser" role="tabpanel" hidden>
+    <div class="grid">
+      <div class="panel">
+        <label for="raw">상품 목록 (한 줄에 하나: 상품명:수량|재고:용적|기타1:기타2:기타3:기타4)</label>
+        <textarea id="raw" spellcheck="false" placeholder="사과:10|120:0.5|A1:창고2:신선:2026-12-31&#10;바나나:5|80:0.3|B2:창고1:냉장:2026-11-30"></textarea>
+        <div class="actions">
+          <button class="btn" id="parse">파싱</button>
+          <label class="filebtn" for="file">TXT 파일 열기</label>
+          <input id="file" type="file" accept=".txt,text/plain" hidden>
+          <button class="btn ghost" id="copy">표 복사(TSV)</button>
+          <button class="btn ghost" id="clear-parse">지우기</button>
+        </div>
+        <div class="message" id="parse-message" role="status"></div>
+      </div>
+      <div class="panel">
+        <label>입력 형식</label>
+        <p class="dim" style="font-size:12px;margin:0 0 10px">
+          <code>|</code> 로 세 칸을 나눠.<br>
+          1칸 <b>상품명:수량</b><br>
+          2칸 <b>재고:용적</b><br>
+          3칸 <b>기타1:기타2:기타3:기타4</b> (콜론 4개 값)
+        </p>
+        <p class="dim" style="font-size:12px;margin:0">형식이 안 맞는 줄은 붉게 표시하고 이유를 적어. 빈 줄과 앞뒤 공백은 무시해.</p>
+      </div>
+    </div>
+
+    <div class="stats">
+      <div class="stat"><b id="p-total">0</b><span>전체 줄</span></div>
+      <div class="stat"><b id="p-ok">0</b><span>정상</span></div>
+      <div class="stat"><b id="p-bad">0</b><span>형식 오류</span></div>
+      <div class="stat"><b id="p-qty">0</b><span>수량 합계</span></div>
+    </div>
+
+    <div class="panel table-wrap">
+      <table>
+        <thead><tr>
+          <th>#</th><th>상품명</th><th>수량</th><th>재고</th><th>용적</th>
+          <th>기타1</th><th>기타2</th><th>기타3</th><th>기타4</th><th>상태</th>
+        </tr></thead>
+        <tbody id="p-rows"></tbody>
+      </table>
+      <div class="empty" id="p-empty">아직 결과가 없어.</div>
+    </div>
+  </section>
 </div>
 
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
+
+  // ---- tabs ----
+  const tabs = Array.from(document.querySelectorAll(".tab"));
+  tabs.forEach((tab) => tab.addEventListener("click", () => {
+    tabs.forEach((other) => {
+      const on = other === tab;
+      other.setAttribute("aria-selected", on ? "true" : "false");
+      $("view-" + other.dataset.view).hidden = !on;
+    });
+  }));
+
+  // ================= Proxy check =================
   const counts = { total: 0, pass: 0, fail: 0, error: 0 };
   let stopRequested = false;
 
@@ -228,6 +302,129 @@
     $("message").textContent = "";
     renderCounts();
   });
+
+  // ================= Product list parser =================
+  // One line: 상품명:수량 | 재고:용적 | 기타1:기타2:기타3:기타4
+  // Pure function so the shape of the output is easy to reason about and test.
+  function parseLine(rawLine) {
+    const line = rawLine.trim();
+    const groups = line.split("|").map((g) => g.trim());
+    const group1 = groups[0] !== undefined ? groups[0].split(":") : [];
+    const group2 = groups[1] !== undefined ? groups[1].split(":") : [];
+    const group3 = groups[2] !== undefined ? groups[2].split(":") : [];
+    const field = (parts, index) => (parts[index] !== undefined ? parts[index].trim() : "");
+    const record = {
+      name: field(group1, 0),
+      qty: field(group1, 1),
+      stock: field(group2, 0),
+      volume: field(group2, 1),
+      etc1: field(group3, 0),
+      etc2: field(group3, 1),
+      etc3: field(group3, 2),
+      etc4: field(group3, 3),
+    };
+    const problems = [];
+    if (groups.length !== 3) problems.push("칸 " + groups.length + "개 (| 로 3칸 필요)");
+    if (group1.length !== 2) problems.push("1칸은 상품명:수량");
+    if (group2.length !== 2) problems.push("2칸은 재고:용적");
+    if (group3.length !== 4) problems.push("3칸은 기타 4개");
+    return { record, problems };
+  }
+
+  function parseText(text) {
+    const rows = [];
+    let okCount = 0, badCount = 0, qtySum = 0;
+    text.split("\n").forEach((rawLine) => {
+      if (rawLine.trim() === "") return;              // blank lines are ignored
+      const { record, problems } = parseLine(rawLine);
+      const ok = problems.length === 0;
+      if (ok) okCount++; else badCount++;
+      const quantity = Number(record.qty);
+      if (ok && Number.isFinite(quantity)) qtySum += quantity;
+      rows.push({ record, problems, ok });
+    });
+    return { rows, okCount, badCount, qtySum };
+  }
+
+  let parsed = { rows: [], okCount: 0, badCount: 0, qtySum: 0 };
+
+  function renderParsed() {
+    const body = $("p-rows");
+    body.replaceChildren();
+    parsed.rows.forEach((item, index) => {
+      const row = document.createElement("tr");
+      if (!item.ok) row.className = "bad-row";
+      cell(row, index + 1, "dim");
+      cell(row, item.record.name);
+      cell(row, item.record.qty, "mono");
+      cell(row, item.record.stock, "mono");
+      cell(row, item.record.volume, "mono");
+      cell(row, item.record.etc1);
+      cell(row, item.record.etc2);
+      cell(row, item.record.etc3);
+      cell(row, item.record.etc4);
+      if (item.ok) pillCell(row, "정상", "good");
+      else {
+        const td = document.createElement("td");
+        const span = document.createElement("span");
+        span.className = "pill bad";
+        span.textContent = item.problems.join(", ");
+        td.appendChild(span);
+        row.appendChild(td);
+      }
+      body.appendChild(row);
+    });
+    $("p-total").textContent = parsed.rows.length;
+    $("p-ok").textContent = parsed.okCount;
+    $("p-bad").textContent = parsed.badCount;
+    $("p-qty").textContent = parsed.qtySum;
+    $("p-empty").style.display = parsed.rows.length ? "none" : "block";
+  }
+
+  function runParse() {
+    parsed = parseText($("raw").value);
+    renderParsed();
+    $("parse-message").textContent =
+      parsed.rows.length ? ("파싱 완료: 정상 " + parsed.okCount + ", 오류 " + parsed.badCount) : "파싱할 내용이 없어.";
+  }
+
+  $("parse").addEventListener("click", runParse);
+  $("file").addEventListener("change", (event) => {
+    const file = event.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => { $("raw").value = reader.result; runParse(); };
+    reader.onerror = () => { $("parse-message").textContent = "파일을 읽지 못했어."; };
+    reader.readAsText(file, "utf-8");
+    event.target.value = "";                          // let the same file be chosen again
+  });
+
+  $("copy").addEventListener("click", async () => {
+    if (!parsed.rows.length) { $("parse-message").textContent = "복사할 표가 없어. 먼저 파싱해."; return; }
+    const header = ["상품명", "수량", "재고", "용적", "기타1", "기타2", "기타3", "기타4"];
+    const lines = [header.join("\t")];
+    parsed.rows.forEach((item) => {
+      const r = item.record;
+      lines.push([r.name, r.qty, r.stock, r.volume, r.etc1, r.etc2, r.etc3, r.etc4].join("\t"));
+    });
+    const tsv = lines.join("\n");
+    try {
+      await navigator.clipboard.writeText(tsv);
+      $("parse-message").textContent = "표를 클립보드에 복사했어. 엑셀에 붙여넣으면 칸이 나뉘어.";
+    } catch (error) {
+      $("parse-message").textContent = "클립보드를 쓸 수 없어 (HTTPS가 아니거나 권한 없음).";
+    }
+  });
+
+  $("clear-parse").addEventListener("click", () => {
+    $("raw").value = "";
+    parsed = { rows: [], okCount: 0, badCount: 0, qtySum: 0 };
+    renderParsed();
+    $("parse-message").textContent = "";
+  });
+
+  renderCounts();
+  renderParsed();
 })();
 </script>
 </body>
