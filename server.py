@@ -9,6 +9,9 @@ GET  /api/ip-api?ip=1.2.3.4          ip-api.com lookup, passed = proxy is false
 GET  /api/scamalytics?ip=1.2.3.4     Scamalytics fraud score
 GET  /api/proxy-check?ip=1.2.3.4     both
 POST /api/proxy-check                {"targets": ["1.2.3.4", "host:port:user:pass", ...]}
+GET  /api/farm/state                 farm dashboard state (token)
+POST /api/farm/hello|report          Violet controller (lua/farm_controller.lua) reports, gets the next command (token)
+POST /api/farm/account|settings      farm dashboard actions (token)
 
 Every /api/ route except health and the GET of headers requires
 "Authorization: Bearer <PROXYCHECK_TOKEN>" when a token is configured. Proxies are
@@ -25,6 +28,7 @@ import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from farm import FarmStore
 from proxycheck import Config, ProxyChecker, load_env_file, validate_public_ip
 
 MAX_TARGETS = 50
@@ -84,8 +88,11 @@ class HeaderStore:
             self._headers = list(headers)
 
 
+FARM_POST_ROUTES = {"/api/farm/hello", "/api/farm/report", "/api/farm/account", "/api/farm/settings"}
+
+
 def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | None, page: bytes,
-                 setup_script: bytes | None, headers_store: HeaderStore):
+                 setup_script: bytes | None, headers_store: HeaderStore, farm: FarmStore | None = None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
             pass  # request lines would otherwise be written to stderr
@@ -148,6 +155,10 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
             # the page loads them before the user has entered one.
             if parsed.path == "/api/headers":
                 return self._send(200, {"headers": headers_store.get()})
+            if parsed.path == "/api/farm/state" and farm is not None:
+                if not self._authorized():
+                    return self._send(401, {"error": "unauthorized"})
+                return self._send(200, farm.public_state())
             if parsed.path not in ("/api/ip-api", "/api/scamalytics", "/api/proxy-check"):
                 return self._send(404, {"error": "not_found"})
             if not self._authorized():
@@ -167,13 +178,26 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
 
         def do_POST(self):
             path = urllib.parse.urlsplit(self.path).path
-            if path not in ("/api/proxy-check", "/api/headers"):
+            if path not in ("/api/proxy-check", "/api/headers") and not (farm is not None and path in FARM_POST_ROUTES):
                 return self._send(404, {"error": "not_found"})
             if not self._authorized():
                 return self._send(401, {"error": "unauthorized"})
             payload = self._read_json_body()
             if payload is None:
                 return
+            if path in FARM_POST_ROUTES:
+                if not isinstance(payload, dict):
+                    return self._send(400, {"error": "body must be a JSON object"})
+                try:
+                    if path == "/api/farm/hello":
+                        return self._send(200, farm.hello(payload))
+                    if path == "/api/farm/report":
+                        return self._send(200, farm.report(payload))
+                    if path == "/api/farm/account":
+                        return self._send(200, farm.account_action(payload))
+                    return self._send(200, farm.update_settings(payload))
+                except (KeyError, TypeError, ValueError) as error:
+                    return self._send(400, {"error": f"bad farm request: {error}"})
             if path == "/api/headers":
                 cleaned = HeaderStore.validate(payload.get("headers") if isinstance(payload, dict) else None)
                 if cleaned is None:
@@ -232,14 +256,17 @@ def main() -> None:
         with open(setup_path, "rb") as handle:
             setup_script = handle.read()
     checker = ProxyChecker(Config.from_env())
+    # FARM_MIN_MS exists only so tests can run the 72h / 1-3h timers fast. Leave it unset for real use.
+    farm = FarmStore(os.path.join(data_dir, "farm_state.json"), minute_ms=int(os.environ.get("FARM_MIN_MS", "60000")))
     server = ThreadingHTTPServer((host, port),
-                                 make_handler(checker, allow_origin, token, page, setup_script, headers_store))
+                                 make_handler(checker, allow_origin, token, page, setup_script, headers_store, farm))
     print(f"proxycheck listening on http://{host}:{port}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        farm.flush_now()
         server.server_close()
 
 
