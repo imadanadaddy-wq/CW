@@ -13,5 +13,5 @@ if "%TOKEN%"=="" (
   exit /b 1
 )
 python -c "import playwright" >nul 2>&1 || (pip install playwright && python -m playwright install firefox)
-python violet_read.py --server https://hcw.up.railway.app --token %TOKEN% --all --loop 60
+python violet_read.py --server https://hcw.up.railway.app --token %TOKEN% --all --launch --loop 60
 pause

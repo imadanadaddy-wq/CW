@@ -34,6 +34,7 @@ GAP_MAX_MS = 15 * 60_000
 WEB_ALIVE_MS = 180_000           # the browser agent reports about once a minute
 ALIVE_MS = 30_000                # a client counts as alive if it reported within this time
 LAUNCH_RETRY_MS = 120_000
+LAUNCH_VIA_WEB = True            # first launches are pressed by the Firefox agent (the tower's core.game_profiles.launch answers ok but starts nothing)
 WEB_LAUNCH_MAX = 3               # Launch clicks handed to the browser agent per report
 HALT_BANS = 5                    # this many NEW bans within HALT_WINDOW_MS stops everything
 HALT_WINDOW_MS = 3_600_000
@@ -750,7 +751,7 @@ class Fleet:
             info, pc = self.f["pcs"][key], int(key)
             if not (info.get("web") and now - info["web"] < WEB_ALIVE_MS):
                 continue
-            if info.get("lastSeen") and now - info["lastSeen"] < ALIVE_MS:
+            if not LAUNCH_VIA_WEB and info.get("lastSeen") and now - info["lastSeen"] < ALIVE_MS:
                 continue                                          # a tower runs there and launches by itself
             for slot in self._pc_slots(pc):
                 loc = self._locate(slot, now)
@@ -1317,6 +1318,8 @@ class Fleet:
             ent = self.f["roster"].get(login) if login else None
             a = self._acct(login) if login else None
             if not ent or not self._runnable(a) or ent.get("profileId") is None:
+                continue
+            if LAUNCH_VIA_WEB:
                 continue
             pid = ent["profileId"]
             if running.get(pid) or (a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS):
