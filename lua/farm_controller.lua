@@ -1,0 +1,495 @@
+plugin = {
+    name = "Farm Controller",
+    version = "0.1.0",
+    author = "VXNQR",
+    description = "Account cycle controller: create char, job profile, level to target, WAIT, switch account. Reports to the local dashboard.",
+    load = true,
+}
+
+-- ============================ CONFIG ============================
+local SERVER        = "https://hcw.up.railway.app"        -- the CW dashboard (Railway); http://127.0.0.1:8787 when run locally
+local TOKEN         = "PASTE_PROXYCHECK_TOKEN"            -- same value as the PROXYCHECK_TOKEN service variable
+local HEARTBEAT_MS  = 5000
+local HELLO_MS      = 60000
+local HTTP_TIMEOUT  = 15000
+local RETRY_MS      = 10000
+-- ================================================================
+-- Data sent to your own CW dashboard (user-approved workflow): account id/name, run state, level, char name,
+-- class/profile/proxy NAMES. Never e-mail, password, session id or any secret.
+
+---------------------------------------------------------------- JSON (Luau has no built-in JSON)
+local json = {}
+
+local function utf8enc(cp)
+    if cp < 0x80 then return string.char(cp) end
+    if cp < 0x800 then return string.char(0xC0 + math.floor(cp / 64), 0x80 + cp % 64) end
+    return string.char(0xE0 + math.floor(cp / 4096), 0x80 + math.floor(cp / 64) % 64, 0x80 + cp % 64)
+end
+
+local ESC = { ['"'] = '\\"', ['\\'] = '\\\\', ['\n'] = '\\n', ['\r'] = '\\r', ['\t'] = '\\t' }
+local function enc_str(s)
+    return '"' .. (string.gsub(s, '[%c"\\]', function(c) return ESC[c] or string.format("\\u%04x", string.byte(c)) end)) .. '"'
+end
+
+local function enc(v)
+    local t = type(v)
+    if t == "nil" then return "null" end
+    if t == "boolean" then return v and "true" or "false" end
+    if t == "number" then
+        if v ~= v or v == math.huge or v == -math.huge then return "null" end
+        if v == math.floor(v) and math.abs(v) < 1e15 then return string.format("%d", v) end
+        return string.format("%.14g", v)
+    end
+    if t == "string" then return enc_str(v) end
+    if t == "table" then
+        local n = #v
+        if n > 0 or next(v) == nil then
+            local parts = {}
+            for i = 1, n do parts[i] = enc(v[i]) end
+            return "[" .. table.concat(parts, ",") .. "]"
+        end
+        local parts = {}
+        for k, val in pairs(v) do parts[#parts + 1] = enc_str(tostring(k)) .. ":" .. enc(val) end
+        return "{" .. table.concat(parts, ",") .. "}"
+    end
+    return "null"
+end
+json.encode = enc
+
+local function skip(s, i) return string.find(s, "[^ \n\r\t]", i) or (#s + 1) end
+local parse
+
+local function parse_string(s, i)
+    local out, j = {}, i + 1
+    while true do
+        local c = string.sub(s, j, j)
+        if c == "" then error("json: unterminated string") end
+        if c == '"' then return table.concat(out), j + 1 end
+        if c == "\\" then
+            local n = string.sub(s, j + 1, j + 1)
+            if n == "u" then
+                out[#out + 1] = utf8enc(tonumber(string.sub(s, j + 2, j + 5), 16) or 63)
+                j = j + 6
+            else
+                local map = { b = "\b", f = "\f", n = "\n", r = "\r", t = "\t" }
+                out[#out + 1] = map[n] or n
+                j = j + 2
+            end
+        else
+            out[#out + 1] = c
+            j = j + 1
+        end
+    end
+end
+
+parse = function(s, i)
+    i = skip(s, i)
+    local c = string.sub(s, i, i)
+    if c == "{" then
+        local obj = {}
+        i = skip(s, i + 1)
+        if string.sub(s, i, i) == "}" then return obj, i + 1 end
+        while true do
+            i = skip(s, i)
+            local key
+            key, i = parse_string(s, i)
+            i = skip(s, i)
+            if string.sub(s, i, i) ~= ":" then error("json: expected ':'") end
+            local val
+            val, i = parse(s, i + 1)
+            obj[key] = val
+            i = skip(s, i)
+            local d = string.sub(s, i, i)
+            if d == "}" then return obj, i + 1 end
+            if d ~= "," then error("json: expected ',' or '}'") end
+            i = i + 1
+        end
+    elseif c == "[" then
+        local arr = {}
+        i = skip(s, i + 1)
+        if string.sub(s, i, i) == "]" then return arr, i + 1 end
+        while true do
+            local val
+            val, i = parse(s, i)
+            arr[#arr + 1] = val
+            i = skip(s, i)
+            local d = string.sub(s, i, i)
+            if d == "]" then return arr, i + 1 end
+            if d ~= "," then error("json: expected ',' or ']'") end
+            i = i + 1
+        end
+    elseif c == '"' then
+        return parse_string(s, i)
+    elseif string.sub(s, i, i + 3) == "true" then return true, i + 4
+    elseif string.sub(s, i, i + 4) == "false" then return false, i + 5
+    elseif string.sub(s, i, i + 3) == "null" then return nil, i + 4
+    else
+        local num = string.match(s, "^-?%d+%.?%d*[eE]?[+-]?%d*", i)
+        if not num or num == "" then error("json: unexpected character at " .. i) end
+        return tonumber(num), i + #num
+    end
+end
+json.decode = function(s) local v = parse(s, 1); return v end
+
+---------------------------------------------------------------- state
+local st = {
+    account = nil,        -- { id, name } of the account this client runs
+    accounts = nil,
+    cmd = nil,            -- latest command from the server
+    inflight = false, inflight_at = 0,
+    sent_hello = false, last_hello = -1e9, last_hb = -1e9,
+    due = {},             -- throttle timestamps by key
+    create_state = nil,   -- nil | "started" | "reported"
+    created_name = nil,
+    profile_reported = nil,
+    finishing = false,
+    sw_sent = nil, sw_sent_at = 0, proxy_req = nil,
+    stage_names = nil,
+    last_logged = {},
+    last_cmd_key = "",
+}
+
+local function now_ms() return core.get_update_time() end
+
+local function log(msg) core.log("[farm] " .. msg) end
+
+local function log_once(key, msg, gap)
+    local t = now_ms()
+    if not st.last_logged[key] or t - st.last_logged[key] >= (gap or 30000) then
+        st.last_logged[key] = t
+        core.log_error("[farm] " .. msg)
+    end
+end
+
+local function due(key, ms)
+    local t = now_ms()
+    if st.due[key] and t - st.due[key] < ms then return false end
+    st.due[key] = t
+    return true
+end
+
+local function stage_name(stage)
+    if not st.stage_names then
+        st.stage_names = {}
+        for k, v in pairs(core.stage) do st.stage_names[v] = k end
+    end
+    return st.stage_names[stage] or tostring(stage)
+end
+
+local function same_name(a, b)
+    return a ~= nil and b ~= nil and string.lower(tostring(a)) == string.lower(tostring(b))
+end
+
+---------------------------------------------------------------- network
+local function post(path, body)
+    local t = now_ms()
+    if st.inflight and t - st.inflight_at < HTTP_TIMEOUT then return false end
+    st.inflight, st.inflight_at = true, t
+    core.http.post(SERVER .. path, json.encode(body), "application/json", { ["Authorization"] = "Bearer " .. TOKEN }, function(resp)
+        st.inflight = false
+        if resp.status ~= 200 then
+            log_once("http", "server answered " .. tostring(resp.status) .. " " .. string.sub(tostring(resp.body), 1, 120))
+            return
+        end
+        local ok, data = pcall(json.decode, resp.body)
+        if ok and type(data) == "table" and type(data.cmd) == "table" then
+            st.cmd = data.cmd
+            local key = tostring(data.cmd.action) .. ":" .. tostring(data.cmd.charName) .. ":" .. tostring(data.cmd.to and data.cmd.to.id)
+            if key ~= st.last_cmd_key then
+                st.last_cmd_key = key
+                log("command: " .. key)
+            end
+        elseif not ok then
+            log_once("json", "bad server reply: " .. tostring(data))
+        end
+    end)
+    return true
+end
+
+local function identify()
+    local list = core.login.get_accounts()
+    if not list then return end
+    st.accounts = list
+    for _, a in ipairs(list) do
+        if a.current then st.account = { id = a.id, name = a.name } end
+    end
+end
+
+local function send_hello(stage)
+    local accounts, proxies, profiles = {}, {}, {}
+    for _, a in ipairs(st.accounts or {}) do
+        accounts[#accounts + 1] = { id = a.id, name = a.name, running = a.running, current = a.current }
+    end
+    local px = core.game_profiles.proxies()
+    for _, p in ipairs(px or {}) do proxies[#proxies + 1] = { id = p.id, name = p.name } end
+    for _, p in ipairs(core.profiles.list() or {}) do profiles[#profiles + 1] = p.name end
+    local ok, classes = pcall(core.autochar.get_classes)
+    local body = {
+        current = st.account.id, accounts = accounts, proxies = proxies, profiles = profiles,
+        classes = ok and classes or {}, stage = stage_name(stage),
+    }
+    local player = (stage == core.stage.FIELD) and core.object_manager.get_local_player() or nil
+    if player and player:is_valid() then body.level = player:get_level() end
+    return post("/api/farm/hello", body)
+end
+
+local function send_heartbeat(stage)
+    local body = { event = "heartbeat", account = st.account.id, stage = stage_name(stage) }
+    if stage == core.stage.FIELD then
+        local p = core.object_manager.get_local_player()
+        if p and p:is_valid() then
+            body.level = p:get_level()
+            body.charName = p:get_name()
+        end
+    end
+    return post("/api/farm/report", body)
+end
+
+local function report(tbl)
+    tbl.account = st.account and st.account.id
+    return post("/api/farm/report", tbl)
+end
+
+local function report_error(code, msg)
+    log_once("err_" .. code, code .. ": " .. msg, 15000)
+    if due("report_err_" .. code, 15000) then
+        report({ event = "error", code = code, msg = msg })
+    end
+end
+
+function on_game_profile_result(request_id, result)
+    if request_id == st.proxy_req then
+        st.proxy_req = nil
+        if not result.ok then
+            st.proxy_failed = tostring(result.error)
+            log_once("proxy", "proxy assignment failed: " .. tostring(result.error))
+        end
+    end
+end
+
+---------------------------------------------------------------- actions
+local RETRYABLE = {
+    rate_limited = true, busy = true, already_launching = true, switching = true,
+    pending = true, not_connected = true, launcher_offline = true,
+}
+
+local function do_finish(cmd)
+    if st.finishing then return end
+    st.finishing = true
+    log("all accounts processed, finish mode = " .. tostring(cmd.mode))
+    if cmd.mode == "terminate" then
+        core.terminate()
+    elseif cmd.mode == "logout" then
+        core.logout()
+    end
+end
+
+local function do_switch(cmd)
+    if not cmd.to then return end
+    local to_id = tonumber(cmd.to.id) or cmd.to.id
+
+    -- 1) proxy of the next account must be in place BEFORE it launches
+    if cmd.proxyId then
+        local prof = core.game_profiles.get(to_id)
+        if prof and prof.proxy_id ~= cmd.proxyId then
+            if st.proxy_failed then
+                local why = st.proxy_failed
+                st.proxy_failed = nil
+                report({ event = "switch_failed", to = cmd.to.id, reason = "proxy:" .. why })
+                return
+            end
+            if not st.proxy_req and due("proxy_update", 20000) then
+                local req = core.game_profiles.update(to_id, { proxy_id = cmd.proxyId })
+                if req then st.proxy_req = req end
+            end
+            return -- wait for the profile list to show the new proxy
+        end
+    end
+
+    -- 2) switch account
+    local s = core.login.get_account_switch_status()
+    if st.sw_sent and s and (s.state == "pending" or s.state == "accepted") then return end
+    if st.sw_sent and s and s.state == "refused" then
+        st.sw_sent = nil
+        if not RETRYABLE[s.reason] then
+            report({ event = "switch_failed", to = cmd.to.id, reason = tostring(s.reason) })
+        end
+    end
+    if st.sw_sent and now_ms() - st.sw_sent_at < 20000 then return end
+    st.sw_sent = nil
+    if not due("switch", 15000) then return end
+    local ok, reason = core.login.switch_account(to_id)
+    if ok then
+        st.sw_sent, st.sw_sent_at = true, now_ms()
+        log("switching to account " .. tostring(cmd.to.name))
+    elseif not RETRYABLE[reason] then
+        report({ event = "switch_failed", to = cmd.to.id, reason = tostring(reason) })
+    end
+end
+
+local function ensure_char(name)
+    local ss = core.login.get_switch_status()
+    if ss and (ss.state == "logging_out" or ss.state == "selecting" or ss.state == "logging_in") then return end
+    if not due("switch_char", RETRY_MS) then return end
+    if ss and ss.state == "failed" then
+        report_error("switch_character", "failed: " .. tostring(ss.reason))
+    end
+    local ok, why = core.login.switch_character(name)
+    if not ok and why ~= "busy" then
+        report_error("switch_character", "refused: " .. tostring(why))
+    end
+end
+
+local function create_flow(cmd)
+    local status = core.autochar.get_status()
+    if not status then
+        report_error("autochar_missing", "Auto Char module not available")
+        return
+    end
+
+    if st.create_state == nil then
+        local r = status.request
+        if r == "pending" or r == "finishing" or r == "created" then
+            st.create_state = "started"      -- adopt a request that survived a script reload
+        else
+            local empty = core.login.get_empty_slot_count()
+            if empty ~= nil and empty <= 0 then
+                report_error("no_slot", "no empty character slot")
+                return
+            end
+            if not cmd.class then
+                report_error("bad_class", "server sent no class")
+                return
+            end
+            local ok, err = core.autochar.create({ class = cmd.class })
+            if ok then
+                st.create_state = "started"
+                log("creating character, class " .. tostring(cmd.class))
+            else
+                report_error("bad_class", "create failed: " .. tostring(err))
+            end
+            return
+        end
+    end
+
+    local r = status.request
+    if st.create_state == "started" then
+        if r == "created" then
+            st.created_name = status.last_submitted_name
+            st.create_state = "reported"
+        elseif r == "rejected" then
+            st.create_state = nil
+            core.autochar.cancel()
+            report_error("create_rejected", "name rejected, code " .. tostring(status.name and status.name.code))
+            return
+        end
+    end
+    if st.create_state == "reported" and st.created_name and due("created_report", 3000) then
+        report({ event = "char_created", charName = st.created_name, class = cmd.class })
+    end
+end
+
+local function find_profile(name)
+    for _, p in ipairs(core.profiles.list() or {}) do
+        if same_name(p.name, name) then return p.name end
+    end
+    return nil
+end
+
+local function play_login(cmd)
+    if core.login.get_step() ~= 2 then return end   -- world/channel select and char creation steps belong to Auto Login / Auto Char
+    if cmd.action == "level" and cmd.needCreate then
+        create_flow(cmd)
+        return
+    end
+    if st.created_name or st.create_state then      -- server acknowledged the new character
+        st.created_name, st.create_state = nil, nil
+        core.autochar.cancel()
+    end
+    if not cmd.charName or cmd.charName == "" then
+        report_error("no_char", "no character known for this account")
+        return
+    end
+    ensure_char(cmd.charName)
+end
+
+local function play_field(cmd)
+    local player = core.object_manager.get_local_player()
+    if not player or not player:is_valid() then return end
+    local name = player:get_name()
+
+    if cmd.action == "level" and cmd.needCreate then
+        if due("logout", RETRY_MS) then core.logout() end   -- go to char select to create a new character
+        return
+    end
+    if cmd.charName and cmd.charName ~= "" and not same_name(name, cmd.charName) then
+        if due("switch_char", RETRY_MS) then core.login.switch_character(cmd.charName) end
+        return
+    end
+    if st.created_name or st.create_state then
+        st.created_name, st.create_state = nil, nil
+        core.autochar.cancel()
+    end
+
+    local want = cmd.profile
+    if want then
+        local ap = core.profiles.get_active()
+        if not ap or not same_name(ap.name, want) then
+            local exact = find_profile(want)
+            if not exact then
+                report_error("profile_missing", "settings profile '" .. want .. "' not found")
+                return
+            end
+            if due("profile", 8000) then core.profiles.switch(exact) end
+            return
+        end
+        if st.profile_reported ~= want then
+            st.profile_reported = want
+            report({ event = "profile_set", profile = want })
+        end
+    end
+end
+
+local function act(stage)
+    local cmd = st.cmd
+    if not cmd then return end
+    local a = cmd.action
+    if a ~= "finish" then st.finishing = false end
+    if a ~= "switch" then st.sw_sent = nil end
+    if a == "finish" then
+        do_finish(cmd)
+    elseif a == "switch" then
+        do_switch(cmd)
+    elseif a == "level" or a == "rest" then
+        if stage == core.stage.LOGIN then play_login(cmd)
+        elseif stage == core.stage.FIELD then play_field(cmd) end
+    end
+end
+
+---------------------------------------------------------------- main loop
+local function tick(stage)
+    local t = now_ms()
+    if not st.account then
+        if due("identify", 3000) then identify() end
+        if not st.account then
+            log_once("noid", "waiting for this game's account (core.login.get_accounts) ...", 60000)
+            return
+        end
+    end
+    if not st.sent_hello or t - st.last_hello >= HELLO_MS then
+        if send_hello(stage) then st.sent_hello, st.last_hello, st.last_hb = true, t, t end
+    elseif t - st.last_hb >= HEARTBEAT_MS then
+        if send_heartbeat(stage) then st.last_hb = t end
+    end
+    act(stage)
+end
+
+function on_tick(stage)
+    -- a callback that raises is removed until reload, so never let an error escape
+    local ok, err = pcall(tick, stage)
+    if not ok then log_once("tick", "error: " .. tostring(err), 10000) end
+end
+
+function on_unload(reason)
+    st.cmd = nil
+end

@@ -1,0 +1,416 @@
+"""Account-cycle brain for the Violet farm controller (lua/farm_controller.lua). Standard library only.
+
+The Lua controller inside each game client only reports its state and executes the command it is
+given back. All decisions (which account runs next, which class, when WAIT turns into ON, how long a
+rest-run lasts) are made here, so a client restart or an account switch loses nothing.
+
+Account marks   : NEW | ON | WAIT | BANNED | ERROR
+Account activity: idle | leveling | resting
+"""
+from __future__ import annotations
+
+import json
+import os
+import random
+import threading
+import time
+from typing import Callable
+
+MAGE_KEYWORDS = ["mage", "wizard", "bishop", "evan", "luminous", "illium", "kanna", "kinesis",
+                 "lara", "beast tamer", "fire/poison", "ice/lightning", "archmage", "arch mage"]
+
+DEFAULT_SETTINGS = {
+    "targetLevel": 15,
+    "waitHours": 72,
+    "restMinMinutes": 60,
+    "restMaxMinutes": 180,
+    "classMode": "random",        # random | fixed
+    "fixedClass": "",
+    "excluded": [],
+    "profileMap": {},             # class label -> settings profile name (default: same as the label)
+    "finishAction": "terminate",  # terminate | logout | stay
+    "maxFails": 3,
+}
+
+HARD_ERRORS = {"no_slot", "profile_missing", "bad_class"}
+MAX_EVENTS = 300
+
+
+def _new_account(account_id: str, name: str) -> dict:
+    return {
+        "id": account_id, "name": name, "enabled": True,
+        "state": "NEW", "activity": "idle",
+        "class": None, "charName": None, "level": None, "needCreate": True,
+        "waitSince": None, "waitUntil": None,
+        "restUntil": None, "restMinutes": None, "restDone": False,
+        "proxyId": None, "fails": 0, "note": "", "lastSeen": None, "stage": None, "cycles": 0,
+    }
+
+
+class FarmStore:
+    def __init__(self, path: str | None, minute_ms: int = 60_000, clock: Callable[[], int] | None = None) -> None:
+        self._path = path
+        self._min = minute_ms
+        self._hour = minute_ms * 60
+        self._clock = clock or (lambda: int(time.time() * 1000))
+        self._lock = threading.RLock()
+        self._rng = random.SystemRandom()
+        self._timer: threading.Timer | None = None
+        self.s = self._load()
+
+    # ------------------------------------------------------------------ persistence
+    def _load(self) -> dict:
+        data: dict = {}
+        if self._path:
+            try:
+                with open(self._path, encoding="utf-8") as handle:
+                    data = json.load(handle)
+            except (OSError, json.JSONDecodeError):
+                data = {}
+        if not isinstance(data, dict):
+            data = {}
+        data["settings"] = {**DEFAULT_SETTINGS, **(data.get("settings") or {})}
+        data.setdefault("classes", [])
+        data.setdefault("classesInit", False)
+        data.setdefault("proxies", [])
+        data.setdefault("profiles", [])
+        data.setdefault("accounts", {})
+        data.setdefault("events", [])
+        data.setdefault("currentId", None)
+        data.setdefault("finishedAt", None)
+        return data
+
+    def _save_soon(self) -> None:
+        if not self._path or self._timer is not None:
+            return
+        self._timer = threading.Timer(1.0, self._flush)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _flush(self) -> None:
+        with self._lock:
+            self._timer = None
+            try:
+                os.makedirs(os.path.dirname(self._path) or ".", exist_ok=True)
+                tmp = self._path + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as handle:
+                    json.dump(self.s, handle, ensure_ascii=False)
+                os.replace(tmp, self._path)  # atomic: a crash mid-write never corrupts the file
+            except OSError:
+                pass
+
+    def flush_now(self) -> None:
+        with self._lock:
+            if self._timer is not None:
+                self._timer.cancel()
+            self._flush()
+
+    # ------------------------------------------------------------------ helpers (lock held)
+    def _now(self) -> int:
+        return self._clock()
+
+    def _log(self, level: str, msg: str, account_id: str | None = None) -> None:
+        acct = self.s["accounts"].get(account_id) if account_id else None
+        self.s["events"].append({"t": self._now(), "level": level, "msg": msg, "account": acct["name"] if acct else None})
+        if len(self.s["events"]) > MAX_EVENTS:
+            del self.s["events"][: len(self.s["events"]) - MAX_EVENTS]
+
+    def _accounts(self) -> list:
+        def key(a: dict):
+            text = a["id"]
+            return (0, int(text), text) if text.isdigit() else (1, 0, text)
+        return sorted(self.s["accounts"].values(), key=key)
+
+    @staticmethod
+    def _eligible(a: dict) -> bool:
+        return a["enabled"] and a["state"] in ("NEW", "ON")
+
+    @staticmethod
+    def _rest_candidate(a: dict) -> bool:
+        return a["enabled"] and a["state"] == "WAIT" and not a["restDone"] and bool(a["charName"])
+
+    def _phase(self) -> str:
+        accts = self._accounts()
+        if any(a["activity"] == "leveling" or self._eligible(a) for a in accts):
+            return "leveling"
+        if any(a["activity"] == "resting" or self._rest_candidate(a) for a in accts):
+            return "resting"
+        return "finished" if accts else "empty"
+
+    def _sweep_timers(self) -> bool:
+        now, changed = self._now(), False
+        for a in self.s["accounts"].values():
+            if a["state"] == "WAIT" and a["waitUntil"] and a["waitUntil"] <= now and a["activity"] != "resting":
+                a.update(state="ON", waitSince=None, waitUntil=None, restDone=False)
+                self._log("info", "WAIT -> ON", a["id"])
+                changed = True
+        return changed
+
+    def _pick_next(self, current_id: str) -> dict | None:
+        accts = self._accounts()
+        cur = self.s["accounts"].get(current_id)
+        if cur and self._eligible(cur):
+            return cur
+        for a in accts:
+            if self._eligible(a):
+                return a
+        if cur and self._rest_candidate(cur):
+            return cur
+        for a in accts:
+            if self._rest_candidate(a):
+                return a
+        return None
+
+    def _choose_class(self) -> str | None:
+        st = self.s["settings"]
+        if st["classMode"] == "fixed" and st["fixedClass"]:
+            return st["fixedClass"]
+        pool = [c for c in self.s["classes"] if c not in st["excluded"]]
+        return self._rng.choice(pool) if pool else None
+
+    def _profile_for(self, cls: str | None) -> str | None:
+        if not cls:
+            return None
+        return self.s["settings"]["profileMap"].get(cls) or cls
+
+    def _level_cmd(self, a: dict) -> dict:
+        return {"action": "level", "needCreate": bool(a["needCreate"]), "class": a["class"],
+                "profile": self._profile_for(a["class"]), "charName": a["charName"],
+                "target": self.s["settings"]["targetLevel"]}
+
+    def _rest_cmd(self, a: dict) -> dict:
+        return {"action": "rest", "runUntil": a["restUntil"], "class": a["class"],
+                "profile": self._profile_for(a["class"]), "charName": a["charName"]}
+
+    def _set_error(self, a: dict, msg: str, hard: bool) -> None:
+        a["fails"] += 1
+        a["note"] = msg
+        a["activity"] = "idle"
+        if hard or a["fails"] >= self.s["settings"]["maxFails"]:
+            a["state"] = "ERROR"
+            self._log("error", f"{msg} -> ERROR (excluded until RESET)", a["id"])
+        else:
+            self._log("warn", f"{msg} (fail {a['fails']}/{self.s['settings']['maxFails']})", a["id"])
+
+    def _start_task(self, a: dict) -> dict | None:
+        if self._eligible(a):
+            if a["needCreate"] or not a["class"]:
+                cls = self._choose_class()
+                if not cls:
+                    self._set_error(a, "no class available (check the excluded list / class report)", True)
+                    return None
+                a.update({"class": cls, "charName": None, "needCreate": True, "level": None})
+            a["activity"] = "leveling"
+            self._log("info", f"start leveling (class {a['class']})", a["id"])
+            return self._level_cmd(a)
+        if self._rest_candidate(a):
+            st = self.s["settings"]
+            a["restMinutes"] = self._rng.randint(st["restMinMinutes"], max(st["restMinMinutes"], st["restMaxMinutes"]))
+            a["restUntil"] = self._now() + a["restMinutes"] * self._min
+            a["activity"] = "resting"
+            self._log("info", f"start rest-run {a['restMinutes']} min", a["id"])
+            return self._rest_cmd(a)
+        return None
+
+    def _finish_leveling(self, a: dict) -> None:
+        now = self._now()
+        a.update(state="WAIT", activity="idle", waitSince=now,
+                 waitUntil=now + self.s["settings"]["waitHours"] * self._hour,
+                 restDone=False, needCreate=True, fails=0, note="")
+        a["cycles"] += 1
+        self._log("info", f"level {a['level']} reached -> WAIT for {self.s['settings']['waitHours']}h", a["id"])
+
+    def _finish_rest(self, a: dict) -> None:
+        a.update(activity="idle", restDone=True, restUntil=None)
+        self._log("info", "rest-run finished", a["id"])
+
+    def _decide(self, account_id: str) -> dict:
+        self._sweep_timers()
+        a = self.s["accounts"].get(account_id)
+        if not a:
+            return {"action": "wait", "sec": 5, "reason": "unknown_account"}
+        if a["activity"] == "leveling" and self._eligible(a):
+            return self._level_cmd(a)
+        if a["activity"] == "resting" and a["state"] == "WAIT" and a["enabled"]:
+            if self._now() >= (a["restUntil"] or 0):
+                self._finish_rest(a)
+            else:
+                return self._rest_cmd(a)
+        a["activity"] = "idle"
+        for _ in range(5):
+            nxt = self._pick_next(account_id)
+            if nxt is None:
+                if not self.s["finishedAt"]:
+                    self.s["finishedAt"] = self._now()
+                    self._log("info", "all accounts processed -> finished")
+                return {"action": "finish", "mode": self.s["settings"]["finishAction"]}
+            self.s["finishedAt"] = None
+            if nxt["id"] == a["id"]:
+                cmd = self._start_task(a)
+                if cmd:
+                    return cmd
+                continue  # _start_task marked it ERROR; pick again
+            return {"action": "switch", "to": {"id": nxt["id"], "name": nxt["name"]}, "proxyId": nxt["proxyId"]}
+        return {"action": "wait", "sec": 10, "reason": "no_decision"}
+
+    # ------------------------------------------------------------------ API used by the controller
+    def decide(self, account_id) -> dict:
+        with self._lock:
+            cmd = self._decide(str(account_id))
+            self._save_soon()
+            return cmd
+
+    def hello(self, body: dict) -> dict:
+        with self._lock:
+            for x in body.get("accounts") or []:
+                if not isinstance(x, dict) or x.get("id") is None:
+                    continue
+                aid = str(x["id"])
+                if aid not in self.s["accounts"]:
+                    self.s["accounts"][aid] = _new_account(aid, str(x.get("name") or aid))
+                    self._log("info", "account registered", aid)
+                elif x.get("name"):
+                    self.s["accounts"][aid]["name"] = str(x["name"])
+            if isinstance(body.get("proxies"), list):
+                self.s["proxies"] = [{"id": p.get("id"), "name": str(p.get("name") or p.get("id"))}
+                                     for p in body["proxies"] if isinstance(p, dict)]
+            if isinstance(body.get("profiles"), list):
+                self.s["profiles"] = [str(p) for p in body["profiles"]]
+            classes = body.get("classes")
+            if isinstance(classes, list) and classes:
+                clean = [str(c) for c in classes]
+                self.s["classes"] = clean
+                if not self.s["classesInit"]:
+                    self.s["settings"]["excluded"] = [c for c in clean if any(k in c.lower() for k in MAGE_KEYWORDS)]
+                    self.s["classesInit"] = True
+                    self._log("info", f"class list received ({len(clean)}); default mage exclusion: "
+                                      f"{', '.join(self.s['settings']['excluded']) or 'none'}")
+            current = body.get("current")
+            aid = str(current) if current is not None else None
+            if not aid or aid not in self.s["accounts"]:
+                return {"cmd": {"action": "wait", "sec": 5, "reason": "account_not_identified"}}
+            a = self.s["accounts"][aid]
+            self.s["currentId"] = aid
+            a["lastSeen"] = self._now()
+            a["stage"] = body.get("stage")
+            if isinstance(body.get("level"), (int, float)):
+                a["level"] = body["level"]
+            cmd = self._decide(aid)
+            self._save_soon()
+            return {"cmd": cmd}
+
+    def report(self, body: dict) -> dict:
+        with self._lock:
+            aid = str(body["account"]) if body.get("account") is not None else None
+            a = self.s["accounts"].get(aid) if aid else None
+            if not a:
+                return {"cmd": {"action": "wait", "sec": 5, "reason": "unknown_account"}}
+            a["lastSeen"] = self._now()
+            if body.get("stage"):
+                a["stage"] = body["stage"]
+            self.s["currentId"] = aid
+            event = body.get("event")
+            level = body.get("level")
+            if event == "heartbeat":
+                char = body.get("charName")
+                char_ok = not a["charName"] or not char or a["charName"] == char
+                if isinstance(level, (int, float)) and char_ok and not (a["needCreate"] and not char):
+                    a["level"] = level
+                if (a["activity"] == "leveling" and self._eligible(a) and not a["needCreate"] and char_ok
+                        and isinstance(level, (int, float)) and level >= self.s["settings"]["targetLevel"]):
+                    self._finish_leveling(a)
+                if a["fails"] and a["activity"] != "idle" and body.get("stage") == "FIELD":
+                    a["fails"] = 0
+            elif event == "char_created":
+                a.update(charName=str(body.get("charName") or ""), needCreate=False, level=1)
+                if body.get("class"):
+                    a["class"] = str(body["class"])
+                self._log("info", f"character created: {a['charName']} ({a['class']})", aid)
+            elif event == "profile_set":
+                a["note"] = f"profile: {body.get('profile')}"
+                self._log("info", f"settings profile applied: {body.get('profile')}", aid)
+            elif event == "error":
+                self._set_error(a, str(body.get("msg") or body.get("code") or "error"), body.get("code") in HARD_ERRORS)
+            elif event == "switch_failed":
+                target = self.s["accounts"].get(str(body.get("to")))
+                if target:
+                    self._set_error(target, f"switch failed: {body.get('reason') or '?'}", False)
+                else:
+                    self._log("warn", f"switch failed: {body.get('reason') or '?'}", aid)
+            cmd = self._decide(aid)
+            self._save_soon()
+            return {"cmd": cmd}
+
+    # ------------------------------------------------------------------ API used by the dashboard
+    def public_state(self) -> dict:
+        with self._lock:
+            if self._sweep_timers():
+                self._save_soon()
+            state = json.loads(json.dumps(self.s))  # deep copy
+            state["now"] = self._now()
+            state["phase"] = self._phase()
+            return state
+
+    def account_action(self, body: dict) -> dict:
+        with self._lock:
+            a = self.s["accounts"].get(str(body.get("id")))
+            if not a:
+                return {"error": "unknown account"}
+            action, now = body.get("action"), self._now()
+            if action == "mark_wait":
+                a.update(state="WAIT", waitSince=now, waitUntil=now + self.s["settings"]["waitHours"] * self._hour,
+                         activity="idle", restDone=False)
+            elif action == "mark_on":
+                a.update(state="ON", waitSince=None, waitUntil=None, activity="idle", needCreate=True)
+            elif action == "mark_banned":
+                a.update(state="BANNED", activity="idle")
+            elif action == "reset":
+                a.update(state="NEW", activity="idle", fails=0, note="", needCreate=True,
+                         waitSince=None, waitUntil=None, restDone=False)
+            elif action == "enable":
+                a["enabled"] = True
+            elif action == "disable":
+                a.update(enabled=False, activity="idle")
+            elif action == "set_proxy":
+                raw = body.get("proxyId")
+                try:
+                    a["proxyId"] = None if raw in (None, "") else int(raw)
+                except (TypeError, ValueError):
+                    return {"error": "bad proxyId"}
+            elif action == "delete":
+                del self.s["accounts"][a["id"]]
+            else:
+                return {"error": "unknown action"}
+            self._log("info", f"dashboard: {action}", a["id"])
+            self._save_soon()
+            return {"ok": True}
+
+    def update_settings(self, body: dict) -> dict:
+        with self._lock:
+            st = self.s["settings"]
+
+            def num(value, lo, hi, default):
+                try:
+                    return min(hi, max(lo, round(float(value))))
+                except (TypeError, ValueError):
+                    return default
+
+            for key, lo, hi in (("targetLevel", 2, 300), ("waitHours", 0, 1000), ("restMinMinutes", 1, 1440),
+                                ("restMaxMinutes", 1, 1440), ("maxFails", 1, 20)):
+                if key in body:
+                    st[key] = num(body[key], lo, hi, st[key])
+            if body.get("classMode") in ("random", "fixed"):
+                st["classMode"] = body["classMode"]
+            if "fixedClass" in body:
+                st["fixedClass"] = str(body["fixedClass"] or "")
+            if isinstance(body.get("excluded"), list):
+                st["excluded"] = [str(c) for c in body["excluded"]]
+            if isinstance(body.get("profileMap"), dict):
+                st["profileMap"] = {str(k): str(v) for k, v in body["profileMap"].items()}
+            if body.get("finishAction") in ("terminate", "logout", "stay"):
+                st["finishAction"] = body["finishAction"]
+            if st["restMaxMinutes"] < st["restMinMinutes"]:
+                st["restMaxMinutes"] = st["restMinMinutes"]
+            self._log("info", "settings updated")
+            self._save_soon()
+            return {"ok": True}

@@ -76,18 +76,59 @@
   .bad { color: var(--bad); background: rgba(251, 113, 133, .12); }
   .dim { color: var(--muted); }
   .empty { padding: 34px; text-align: center; color: var(--muted); }
+
+  /* ---- Farm tab ---- */
+  .farm-top { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+  .farm-pill { padding: 3px 11px; border-radius: 999px; font-size: 12px; font-weight: 700; border: 1px solid var(--line); background: var(--panel); color: var(--muted); }
+  .farm-pill.leveling { color: #60a5fa; border-color: #60a5fa; } .farm-pill.resting { color: var(--accent-2); border-color: var(--accent); }
+  .farm-pill.finished { color: var(--good); border-color: var(--good); }
+  .farm-stats { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
+  .farm-stats .stat { min-width: 96px; }
+  .farm-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; }
+  @media (max-width: 1000px) { .farm-layout { grid-template-columns: 1fr; } }
+  .farm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; align-content: start; }
+  .farm-card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
+  .farm-card.current { border-color: #60a5fa; box-shadow: 0 0 0 1px #60a5fa inset; }
+  .farm-card.off { opacity: .5; }
+  .farm-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .farm-name { font-weight: 700; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .fbadge { padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 800; letter-spacing: .4px; color: #0d0916; background: #6b6585; }
+  .fb-ON { background: var(--good); } .fb-WAIT { background: var(--warn); } .fb-ERROR { background: var(--bad); } .fb-BANNED { background: #ff3d71; }
+  .fb-leveling { background: #60a5fa; } .fb-resting { background: var(--accent-2); } .fb-stale { background: #6b3b3b; color: #ffd0d0; }
+  .fkv { color: var(--muted); font-size: 12px; } .fkv b { color: var(--text); font-weight: 600; }
+  .fbar { height: 7px; background: var(--panel-2); border-radius: 6px; overflow: hidden; }
+  .fbar > i { display: block; height: 100%; background: linear-gradient(90deg, #8b5cf6, #60a5fa); transition: width .4s; }
+  .fnote { font-size: 12px; color: var(--bad); word-break: break-word; }
+  .farm-btns { display: flex; gap: 5px; flex-wrap: wrap; }
+  .farm-btns button, .farm-card select, .farm-set select, .farm-set input {
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 9px; font: 12px/1.4 inherit; cursor: pointer; width: auto;
+  }
+  .farm-btns button:hover { border-color: var(--accent); } .farm-btns button.danger:hover { border-color: var(--bad); color: var(--bad); }
+  .farm-side { display: flex; flex-direction: column; gap: 14px; }
+  .farm-side h3 { margin: 0 0 10px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .8px; }
+  .farm-set .f { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+  .farm-set .f label { margin: 0; }
+  .farm-set input[type=number] { width: 84px; }
+  .farm-classes { display: flex; flex-wrap: wrap; gap: 5px; max-height: 170px; overflow: auto; margin: 6px 0 10px; }
+  .fchip { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 2px 9px; font-size: 12px; cursor: pointer; user-select: none; }
+  .fchip.off { opacity: .45; text-decoration: line-through; }
+  .farm-log { max-height: 340px; overflow: auto; font: 12px/1.45 ui-monospace, Consolas, monospace; }
+  .farm-log div { padding: 3px 0; border-bottom: 1px solid var(--panel-2); display: flex; gap: 8px; }
+  .farm-log time { color: var(--muted); flex: none; } .farm-log .warn { color: var(--warn); } .farm-log .error { color: var(--bad); }
+  .farm-empty { color: var(--muted); padding: 28px; text-align: center; border: 1px dashed var(--line); border-radius: 14px; grid-column: 1 / -1; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <header>
     <div class="mark" aria-hidden="true"></div>
-    <div><h1>Proxy Check</h1><small>프록시 검사 · 상품 목록 파서</small></div>
+    <div><h1>Proxy Check</h1><small>프록시 검사 · 상품 목록 파서 · 계정 파밍</small></div>
   </header>
 
   <div class="tabs" role="tablist">
     <button class="tab" role="tab" aria-selected="true" data-view="proxy">프록시 검사</button>
     <button class="tab" role="tab" aria-selected="false" data-view="parser">상품 목록 파서</button>
+    <button class="tab" role="tab" aria-selected="false" data-view="farm">계정 파밍</button>
   </div>
 
   <!-- ================= Proxy check view ================= -->
@@ -197,6 +238,22 @@
         <tbody id="p-rows"></tbody>
       </table>
       <div class="empty" id="p-empty">아직 결과가 없어.</div>
+    </div>
+  </section>
+
+  <!-- ================= Farm view ================= -->
+  <section class="view" id="view-farm" role="tabpanel" hidden>
+    <div class="farm-top">
+      <span id="farm-phase" class="farm-pill">-</span>
+      <span class="fkv" id="farm-conn">탭을 열면 서버에서 불러와. 접속 토큰은 프록시 검사 탭에 입력해.</span>
+    </div>
+    <div class="farm-stats" id="farm-stats"></div>
+    <div class="farm-layout">
+      <div class="farm-grid" id="farm-grid"></div>
+      <div class="farm-side">
+        <div class="panel farm-set" id="farm-settings"></div>
+        <div class="panel"><h3>이벤트 로그</h3><div class="farm-log" id="farm-log"></div></div>
+      </div>
     </div>
   </section>
 </div>
@@ -557,6 +614,158 @@
       $("header-message").textContent = "저장 요청에 실패했어.";
     }
   });
+
+
+  // ================= Farm (Violet account cycle) =================
+  const farm = { state: null, raw: "", skew: 0, dirty: false, timer: null };
+  const esc = (text) => String(text == null ? "" : text).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const farmNow = () => Date.now() + farm.skew;
+
+  function farmHeaders() {
+    const headers = { "Content-Type": "application/json" };
+    const token = $("token").value.trim();
+    if (token) headers["Authorization"] = "Bearer " + token;
+    return headers;
+  }
+  async function farmPost(path, body) {
+    const response = await fetch(path, { method: "POST", headers: farmHeaders(), body: JSON.stringify(body) });
+    if (!response.ok) throw new Error(response.status === 401 ? "토큰이 필요하거나 틀렸어" : "요청 실패 " + response.status);
+    return response.json();
+  }
+
+  function fmtDuration(ms) {
+    if (ms <= 0) return "0m";
+    const m = Math.floor(ms / 60000), h = Math.floor(m / 60), d = Math.floor(h / 24);
+    if (d) return d + "d " + (h % 24) + "h " + (m % 60) + "m";
+    if (h) return h + "h " + (m % 60) + "m";
+    return m + "m " + (Math.floor(ms / 1000) % 60) + "s";
+  }
+
+  async function farmRefresh() {
+    try {
+      const response = await fetch("/api/farm/state", { headers: farmHeaders(), cache: "no-store" });
+      if (response.status === 401) { $("farm-conn").textContent = "토큰이 필요하거나 틀렸어 (프록시 검사 탭에 입력)."; return; }
+      if (!response.ok) throw new Error(response.status);
+      const raw = await response.text();
+      $("farm-conn").textContent = "● live · " + new Date().toLocaleTimeString("ko-KR", { hour12: false });
+      if (raw === farm.raw) return;
+      farm.raw = raw;
+      farm.state = JSON.parse(raw);
+      farm.skew = farm.state.now - Date.now();
+      farmRender();
+    } catch (error) { $("farm-conn").textContent = "서버에 연결하지 못했어."; }
+  }
+
+  function farmAccounts() {
+    return Object.values(farm.state.accounts).sort((a, b) => String(a.id).localeCompare(String(b.id), undefined, { numeric: true }));
+  }
+
+  function farmRender() {
+    const st = farm.state, accts = farmAccounts();
+    const phaseText = { leveling: "레벨링 단계", resting: "WAIT 계정 러닝 단계", finished: "시행 종료", empty: "계정 없음" }[st.phase] || st.phase;
+    $("farm-phase").className = "farm-pill " + st.phase;
+    $("farm-phase").textContent = phaseText;
+    const count = (fn) => accts.filter(fn).length;
+    const stats = [["전체", accts.length], ["NEW", count((a) => a.state === "NEW")], ["ON", count((a) => a.state === "ON")],
+      ["WAIT", count((a) => a.state === "WAIT")], ["레벨링 중", count((a) => a.activity === "leveling")],
+      ["러닝 중", count((a) => a.activity === "resting")], ["오류/밴", count((a) => a.state === "ERROR" || a.state === "BANNED")]];
+    $("farm-stats").innerHTML = stats.map(([label, value]) => '<div class="stat"><b>' + value + "</b><span>" + label + "</span></div>").join("");
+    $("farm-grid").innerHTML = accts.length ? accts.map(farmCard).join("")
+      : '<div class="farm-empty">아직 계정이 없어. 게임에서 컨트롤러 스크립트를 한 번 실행하면 계정 목록이 자동으로 등록돼.</div>';
+    $("farm-log").innerHTML = st.events.slice(-80).reverse().map((e) =>
+      '<div class="' + esc(e.level) + '"><time>' + new Date(e.t).toLocaleTimeString("ko-KR", { hour12: false }) + "</time><span>" +
+      (e.account ? "<b>" + esc(e.account) + "</b> " : "") + esc(e.msg) + "</span></div>").join("");
+    farmTick();
+    if (!farm.dirty) farmRenderSettings();
+  }
+
+  function farmCard(a) {
+    const st = farm.state, target = st.settings.targetLevel;
+    const stale = a.activity !== "idle" && a.lastSeen && farmNow() - a.lastSeen > 90000;
+    const pct = a.state === "WAIT" ? 100 : Math.min(100, Math.round((a.level || 0) / target * 100));
+    const proxies = ['<option value="">프록시 없음</option>'].concat(st.proxies.map((p) =>
+      '<option value="' + esc(p.id) + '"' + (String(a.proxyId) === String(p.id) ? " selected" : "") + ">" + esc(p.name) + "</option>")).join("");
+    return '<div class="farm-card' + (st.currentId === a.id ? " current" : "") + (a.enabled ? "" : " off") + '" data-id="' + esc(a.id) + '">' +
+      '<div class="farm-row"><span class="farm-name" title="' + esc(a.name) + '">' + esc(a.name) + '</span>' +
+      '<span class="fbadge fb-' + a.state + '">' + a.state + "</span>" +
+      (a.activity !== "idle" ? '<span class="fbadge fb-' + a.activity + '">' + (a.activity === "leveling" ? "레벨링" : "러닝") + "</span>" : "") +
+      (stale ? '<span class="fbadge fb-stale">응답없음</span>' : "") + (st.currentId === a.id ? '<span class="fkv">● 현재</span>' : "") + "</div>" +
+      '<div class="fkv">직업 <b>' + esc(a.class || "-") + "</b> · 캐릭터 <b>" + esc(a.charName || "-") + "</b> · Lv <b>" + (a.level == null ? "-" : a.level) + "</b> / " + target + "</div>" +
+      '<div class="fbar"><i style="width:' + pct + '%"></i></div>' +
+      '<div class="fkv farm-timer" data-state="' + a.state + '" data-until="' + (a.waitUntil || "") + '" data-rest="' + (a.activity === "resting" ? a.restUntil : "") + '" data-seen="' + (a.lastSeen || "") + '"></div>' +
+      (a.note ? '<div class="fnote">' + esc(a.note) + "</div>" : "") +
+      '<div class="farm-row"><select data-farm="proxy">' + proxies + "</select></div>" +
+      '<div class="farm-btns"><button data-farm="mark_wait">WAIT</button><button data-farm="mark_on">ON</button>' +
+      '<button data-farm="reset">RESET</button><button class="danger" data-farm="mark_banned">BAN</button>' +
+      '<button data-farm="' + (a.enabled ? "disable" : "enable") + '">' + (a.enabled ? "제외" : "포함") + "</button>" +
+      '<button class="danger" data-farm="delete">삭제</button></div></div>';
+  }
+
+  function farmTick() {
+    if (!farm.state) return;
+    document.querySelectorAll(".farm-timer").forEach((el) => {
+      const until = Number(el.dataset.until), rest = Number(el.dataset.rest), seen = Number(el.dataset.seen), parts = [];
+      if (el.dataset.state === "WAIT" && until) parts.push("ON까지 <b>" + fmtDuration(until - farmNow()) + "</b>");
+      if (rest) parts.push("러닝 남은 시간 <b>" + fmtDuration(rest - farmNow()) + "</b>");
+      if (seen) parts.push("마지막 신호 " + fmtDuration(farmNow() - seen) + " 전");
+      el.innerHTML = parts.join(" · ");
+    });
+  }
+
+  function farmRenderSettings() {
+    const st = farm.state.settings, classes = farm.state.classes;
+    const chips = classes.length ? classes.map((c) => '<span class="fchip' + (st.excluded.includes(c) ? " off" : "") + '" data-class="' + esc(c) + '">' + esc(c) + "</span>").join("")
+      : '<span class="fkv">클래스 목록은 컨트롤러가 처음 접속하면 채워져.</span>';
+    const fixed = ['<option value="">-</option>'].concat(classes.map((c) => "<option" + (st.fixedClass === c ? " selected" : "") + ">" + esc(c) + "</option>")).join("");
+    const sel = (value, current) => (value === current ? " selected" : "");
+    $("farm-settings").innerHTML = '<h3>설정</h3>' +
+      '<div class="f"><label>직업 선택</label><select id="fs-mode"><option value="random"' + sel("random", st.classMode) + '>랜덤</option><option value="fixed"' + sel("fixed", st.classMode) + ">고정</option></select></div>" +
+      '<div class="f"><label>고정 직업</label><select id="fs-fixed">' + fixed + "</select></div>" +
+      '<div class="fkv">랜덤 풀 (눌러서 제외/포함)</div><div class="farm-classes" id="fs-classes">' + chips + "</div>" +
+      '<div class="f"><label>목표 레벨</label><input id="fs-target" type="number" value="' + st.targetLevel + '"></div>' +
+      '<div class="f"><label>WAIT → ON (시간)</label><input id="fs-wait" type="number" value="' + st.waitHours + '"></div>' +
+      '<div class="f"><label>WAIT 러닝 최소 (분)</label><input id="fs-rmin" type="number" value="' + st.restMinMinutes + '"></div>' +
+      '<div class="f"><label>WAIT 러닝 최대 (분)</label><input id="fs-rmax" type="number" value="' + st.restMaxMinutes + '"></div>' +
+      '<div class="f"><label>연속 실패 한도</label><input id="fs-fails" type="number" value="' + st.maxFails + '"></div>' +
+      '<div class="f"><label>종료 방식</label><select id="fs-finish"><option value="terminate"' + sel("terminate", st.finishAction) + '>게임 종료</option><option value="logout"' + sel("logout", st.finishAction) + '>로그아웃</option><option value="stay"' + sel("stay", st.finishAction) + ">그대로</option></select></div>" +
+      '<div class="actions"><button class="btn" id="fs-save">저장</button></div><div class="message" id="fs-msg"></div>';
+  }
+
+  $("farm-settings").addEventListener("input", () => { farm.dirty = true; });
+  $("farm-settings").addEventListener("click", async (event) => {
+    const chip = event.target.closest(".fchip");
+    if (chip) { chip.classList.toggle("off"); farm.dirty = true; return; }
+    if (!event.target.closest("#fs-save")) return;
+    const excluded = Array.from(document.querySelectorAll("#fs-classes .fchip.off")).map((c) => c.dataset.class);
+    try {
+      await farmPost("/api/farm/settings", {
+        classMode: $("fs-mode").value, fixedClass: $("fs-fixed").value, excluded,
+        targetLevel: $("fs-target").value, waitHours: $("fs-wait").value, restMinMinutes: $("fs-rmin").value,
+        restMaxMinutes: $("fs-rmax").value, maxFails: $("fs-fails").value, finishAction: $("fs-finish").value,
+      });
+      farm.dirty = false; farm.raw = ""; await farmRefresh();
+      $("fs-msg").textContent = "저장했어.";
+    } catch (error) { $("fs-msg").textContent = error.message; }
+  });
+
+  $("farm-grid").addEventListener("click", async (event) => {
+    const button = event.target.closest("button[data-farm]");
+    if (!button) return;
+    const id = button.closest(".farm-card").dataset.id, action = button.dataset.farm;
+    if (action === "delete" && !confirm("이 계정을 목록에서 삭제할까?")) return;
+    try { await farmPost("/api/farm/account", { id, action }); farm.raw = ""; farmRefresh(); } catch (error) { $("farm-conn").textContent = error.message; }
+  });
+  $("farm-grid").addEventListener("change", async (event) => {
+    const select = event.target.closest('select[data-farm="proxy"]');
+    if (!select) return;
+    try { await farmPost("/api/farm/account", { id: select.closest(".farm-card").dataset.id, action: "set_proxy", proxyId: select.value }); farm.raw = ""; farmRefresh(); }
+    catch (error) { $("farm-conn").textContent = error.message; }
+  });
+
+  // poll only while the farm tab is visible; the timers on the cards tick locally every second
+  setInterval(() => { if (!$("view-farm").hidden) farmRefresh(); }, 3000);
+  setInterval(() => { if (!$("view-farm").hidden) farmTick(); }, 1000);
+  tabs.forEach((tab) => tab.addEventListener("click", () => { if (tab.dataset.view === "farm") farmRefresh(); }));
 
   loadHeaders();
   renderCounts();
