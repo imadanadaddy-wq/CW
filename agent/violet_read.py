@@ -179,17 +179,18 @@ def open_computer(page, base, comp, index):
 def build_payload(dump, complete=True):
     """What goes to the dashboard: computer names + online flag, and per profile ONLY the display name (= the account login id),
     its masked e-mail (ab***@x.com, as the site shows it), whether a ban notice is shown, and its text. No full e-mails, no proxies, no passwords."""
-    seen, profiles = set(), []
-    for c in dump.get("computers", []):
-        for pr in c.get("profiles", []):
-            if c["name"] in seen:
-                break
-            profiles.append({"name": pr["name"], "email": pr.get("email", ""), "banned": pr["banned"], "ban": pr["ban"]})
-        if c.get("profiles"):
-            if c.get("expected") is not None and c["expected"] != len(c["profiles"]):
-                complete = False                    # the page says N profiles, we read fewer: never clear bans on a partial read
-            seen.add(c["name"])
-            break                                   # the profile list is the same account-wide on every computer: one page is enough
+    best = None
+    for c in dump.get("computers", []):          # the profile list is account-wide: take the computer whose read matches the tab's count, else the longest
+        ps = c.get("profiles") or []
+        if not ps:
+            continue
+        full = c.get("expected") is None or c["expected"] == len(ps)
+        if best is None or (full and not best[0]) or (full == best[0] and len(ps) > len(best[1].get("profiles", []))):
+            best = (full, c)
+    profiles = []
+    if best:
+        complete = bool(complete and best[0])
+        profiles = [{"name": pr["name"], "email": pr.get("email", ""), "banned": pr["banned"], "ban": pr["ban"]} for pr in best[1]["profiles"]]
     return {"computers": [{"name": c["name"], "online": c["online"]} for c in dump.get("computers", [])],
             "profiles": profiles, "complete": bool(complete and profiles)}
 
@@ -211,17 +212,23 @@ def settle(page):
 
 
 def read_all(page, base, include_offline=False):
+    """Online state comes from the home page. The profile list is the same account-wide on every computer, so ONE computer page is
+    enough: stop as soon as a page shows all profiles the tab says exist (a computer on which a profile is running may show one less)."""
     goto(page, base)
     settle(page)
     time.sleep(2)
     comps = read_computers(page)
     dump = {"readAt": int(time.time()), "computers": []}
+    have_full = False
     for i, c in enumerate(comps):
         item = {k: v for k, v in c.items() if k != "href"}
-        if c["online"] or include_offline:
+        if (c["online"] or include_offline) and not have_full:
             try:
                 open_computer(page, base, c, i)
                 item.update(read_profiles(page))
+                exp = item.get("expected")
+                if item.get("profiles") and (exp is None or exp == len(item["profiles"])):
+                    have_full = True
             except Exception as exc:
                 item["error"] = str(exc)[:200]
         dump["computers"].append(item)
@@ -231,6 +238,9 @@ def read_all(page, base, include_offline=False):
 def summarize(dump):
     for c in dump["computers"]:
         ps = c.get("profiles", [])
+        if "profiles" not in c and not c.get("error"):
+            print(f"컴퓨터 {c['name']}: {'온라인' if c['online'] else '오프라인'}  (프로필은 다른 컴퓨터에서 읽음 - 목록은 계정 공통)")
+            continue
         if c.get("error"):
             print(f"컴퓨터 {c['name']}: 읽기 실패 - {c['error']}")
             continue
