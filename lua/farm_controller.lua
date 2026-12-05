@@ -604,7 +604,12 @@ local function run_ops()
                 for _, sp in ipairs(core.profiles.list() or {}) do
                     if same_name(sp.name, o.settings) then found = sp.id break end
                 end
-                if not found then return finish_op(false, "settings_profile_not_found", o.settings) end
+                if not found then
+                    local names = {}
+                    for _, sp in ipairs(core.profiles.list() or {}) do names[#names + 1] = '"' .. tostring(sp.name) .. '"' end
+                    log("settings profile \"" .. tostring(o.settings) .. "\" not found; available: " .. table.concat(names, ", "))
+                    return finish_op(false, "settings_profile_not_found", o.settings)
+                end
                 opts.settings_profile_id = found
             end
             local req, why = core.game_profiles.create(opts)

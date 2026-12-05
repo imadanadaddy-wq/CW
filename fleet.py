@@ -1124,7 +1124,7 @@ class Fleet:
             self.farm._log("warn", f"PC{pc} create {login} failed: {err}" + (f" | {text}" if text else ""))
             if err in ("rate_limited", "busy"):
                 self.f["issued"].pop("c:" + login, None)
-            elif err in ("limit", "no_computer", "computer_offline"):
+            elif err in ("limit", "no_computer", "computer_offline", "settings_profile_not_found"):
                 self.f["prov"]["on"] = False
             return
         name = next((l for l, e in self.f["roster"].items() if e.get("profileId") == body.get("profile")), str(body.get("profile")))
