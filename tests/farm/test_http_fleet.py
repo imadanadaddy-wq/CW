@@ -40,6 +40,30 @@ class Http(unittest.TestCase):
         if cls.srv.poll() is None:
             cls.srv.terminate()
 
+    def test_0_pages_carry_the_security_headers_and_writes_need_the_token(self):
+        st, h, body = call("/", token="nope")
+        self.assertEqual(st, 200)
+        csp = h.get("Content-Security-Policy")
+        for part in ("frame-ancestors 'none'", "object-src 'none'", "base-uri 'none'"):
+            self.assertIn(part, csp)
+        self.assertEqual((h.get("X-Frame-Options"), h.get("X-Content-Type-Options"), h.get("Referrer-Policy")), ("DENY", "nosniff", "no-referrer"))
+        self.assertEqual(call("/api/health", token="nope")[1].get("X-Content-Type-Options"), "nosniff")
+        for path in ("/api/fleet/halt", "/api/fleet/force", "/api/fleet/web", "/api/fleet/secrets", "/api/fleet/prov", "/api/fleet/group", "/api/fleet/hello"):
+            self.assertEqual(call(path, {"action": "halt"}, token="nope")[0], 401, path)
+        self.assertEqual(json.loads(call("/api/fleet/state?v=main")[2])["halt"]["on"], False)      # the refused halt did nothing
+
+    def test_0b_halt_and_auto_refill_routes(self):
+        self.assertTrue(json.loads(call("/api/fleet/halt", {"action": "halt"})[2])["halt"]["on"])
+        st = json.loads(call("/api/fleet/state?v=main")[2])
+        self.assertEqual((st["halt"]["on"], st["halt"]["reason"], st["agent"]), (True, "수동 정지", "never"))
+        self.assertEqual(json.loads(call("/api/fleet/web", {"computers": [{"name": "1", "online": True}], "profiles": [], "complete": True})[2])["launch"], [])
+        self.assertFalse(json.loads(call("/api/fleet/halt", {"action": "resume"})[2])["halt"]["on"])
+        self.assertTrue(json.loads(call("/api/fleet/group", {"action": "auto", "on": True})[2])["autoRefill"])
+        self.assertTrue(json.loads(call("/api/fleet/state?v=manage")[2])["autoRefill"])
+        self.assertFalse(json.loads(call("/api/fleet/group", {"action": "auto", "on": False})[2])["autoRefill"])
+        st, _, body = call("/api/fleet/web", {"computers": [{"name": "01", "online": True}, "junk", {"name": None}], "profiles": ["junk", {"name": 5}], "complete": True})
+        self.assertEqual(st, 200, body)
+
     def test_1_state_needs_the_token(self):
         self.assertEqual(call("/api/fleet/state?v=main", token="nope")[0], 401)
         self.assertEqual(call("/api/fleet/export", token="nope")[0], 401)
