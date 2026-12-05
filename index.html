@@ -270,9 +270,20 @@
           <label class="filelbl" for="acct-file">TXT 열기</label><input id="acct-file" type="file" accept=".txt,text/plain" hidden>
           <button id="acct-ban" type="button" title="붙여넣은 계정을 밴으로 표시해요">밴 표시</button>
           <button id="acct-unban" type="button" title="붙여넣은 계정의 밴/오류 표시를 풀어요">밴 해제</button>
-          <span class="fkv">계정 ID만 서버로 가요. 비밀번호·이메일·프록시 입력값은 이 브라우저 밖으로 안 나가요.</span>
+          <span class="fkv">비밀번호가 있는 줄은 서버(Railway) 암호화 저장소에 저장돼요. 저장된 값은 화면/내보내기/로그에 다시 나오지 않아요.</span>
         </div>
         <div class="fkv msg" id="fleet-import-msg" role="status"></div>
+      </div>
+      <div class="panel" id="prov-panel">
+        <div class="fkv" style="margin-bottom:8px">Violet 프로필 만들기 (저장된 계정·프록시로 타워가 생성 · 시간당 25개 · 계정당 500개 한도)</div>
+        <div class="fleet-add">
+          <label class="fkv" for="prov-pc">PC</label><input id="prov-pc" class="findin" type="number" min="1" value="1" style="width:70px">
+          <label class="fkv" for="prov-count">개수</label><input id="prov-count" class="findin" type="number" min="1" max="500" value="1" style="width:80px">
+          <label class="fkv" for="prov-type">프록시 종류</label><select id="prov-type"><option value="socks5">socks5</option><option value="http">http</option></select>
+          <button id="prov-go" class="go" type="button">생성 시작</button>
+          <button id="prov-stop" type="button">중지</button>
+        </div>
+        <div class="fkv msg" id="prov-status" role="status"></div>
       </div>
       <div class="tiles" id="acct-tiles"></div>
       <div class="panel">
@@ -296,7 +307,7 @@
           <button id="pool-add" class="go" type="button">등록</button>
           <button id="proxy-ban" type="button" title="붙여넣은 프록시를 밴/오류로 표시해요. 그 프록시를 쓰는 그룹만 빠져요">밴 표시</button>
           <button id="proxy-unban" type="button">밴 해제</button>
-          <span class="fkv">서버에는 IP:PORT만 저장해요. 프록시 ID·PW는 안 보내요.</span>
+          <span class="fkv">IP:PORT는 목록에, 프록시 ID·PW는 암호화 저장소에 저장돼요.</span>
         </div>
         <div class="fkv msg" id="pool-msg" role="status"></div>
       </div>
@@ -1200,6 +1211,11 @@
       cleanBtn("not_in", "붙여넣은 목록에 없는 계정 삭제", pasted("accounts"), "c-dim") + cleanBtn("all", "전체 삭제", a.total, "c-bad"));
     put("proxy-clean", cleanBtn("bad", "밴/오류 프록시 삭제", p.bad, "c-bad") + cleanBtn("unplaced", "미사용 프록시 삭제", p.unused, "c-warn") + cleanBtn("unlinked", "Violet에 없는 프록시 삭제", p.violet ? p.unlinked : "-", "c-warn") +
       cleanBtn("not_in", "붙여넣은 목록에 없는 프록시 삭제", pasted("proxies"), "c-dim") + cleanBtn("all", "전체 삭제", p.total, "c-bad"));
+    const pv = st.prov;
+    if (pv) put("prov-status", !pv.store.ready ? "비밀 저장소 사용 불가: " + esc(pv.store.error || "?") :
+      "저장된 계정 " + pv.store.accounts + " · 프록시 " + pv.store.proxies + " · 프로필 없는 저장 계정 " + pv.waiting +
+      " · " + (pv.on ? "진행 중: PC" + pv.pc + " 남은 " + pv.left : "멈춤") + " · 완료 " + pv.done + " · 최근 1시간 " + pv.hour + "/" + pv.hourMax +
+      (pv.err ? " · 마지막 메시지: " + esc(pv.err) : ""));
     groupsRender();
     put("audit-log", (st.audit || []).length ? st.audit.slice().reverse().map((e) => "<div><time>" + hms(e.t) + "</time><span>" + esc(e.msg) + "</span></div>").join("") : '<div class="fkv">아직 기록이 없어요.</div>');
   }
@@ -1212,15 +1228,42 @@
     if (!event.target.closest("#undo-go")) return;
     try { const r = await fleetPost("/api/fleet/undo", {}); setConn(r.ok ? "되돌렸어요: " + r.label : "되돌릴 게 없어요."); } catch (e) { setConn(e.message); }
   });
+  // Lines with a password go to the encrypted store on the server (option B); plain ids use the old import.
+  const secretRows = (text) => {
+    const seen = new Set(), out = [];
+    text.split(/\r?\n/).forEach((l) => {
+      if (!l.trim()) return;
+      const r = parseLine(l).record;
+      if (!r.name || !r.qty || seen.has(r.name)) return;
+      seen.add(r.name);
+      const row = { id: r.name, pw: r.qty, og: r.stock, ogpw: r.volume };
+      if (r.etc1 && /^\d{1,5}$/.test(r.etc2)) row.proxy = { ip: r.etc1, port: r.etc2, user: r.etc3, pw: r.etc4 };
+      out.push(row);
+    });
+    return out;
+  };
   $("fleet-import").addEventListener("click", async () => {
-    const ids = idsFrom($("raw").value);
+    const ids = idsFrom($("raw").value), rows = secretRows($("raw").value);
     if (!ids.length) { $("fleet-import-msg").textContent = "계정이 없어요. 한 줄에 하나씩 붙여넣어요."; return; }
     try {
+      if (rows.length) {
+        const sres = await fleetPost("/api/fleet/secrets", { accounts: rows });
+        $("fleet-import-msg").textContent = sres.error ? "저장하지 못했어요: " + sres.error : "저장 " + sres.stored + "개 (새 계정 " + sres.added + ", 프록시 " + sres.storedProxies + "개 · 총 " + sres.total + ")";
+        if (!sres.error) { $("raw").value = ""; manageRender(); }
+        return;
+      }
       const res = await fleetPost("/api/fleet/import", { accounts: ids.map((id) => ({ id })), mode: "add" });
       $("fleet-import-msg").textContent = res.error ? "등록하지 못했어요." : "새 계정 " + res.added + "개 등록, 이미 있던 계정 " + (ids.length - res.added) + "개 (총 " + res.total + ")";
       if (!res.error) { $("raw").value = ""; manageRender(); }
     } catch (e) { $("fleet-import-msg").textContent = e.message; }
   });
+  $("prov-go").addEventListener("click", async () => {
+    try {
+      const r = await fleetPost("/api/fleet/prov", { action: "start", pc: Number($("prov-pc").value), count: Number($("prov-count").value), type: $("prov-type").value });
+      if (r.error) $("prov-status").textContent = "시작하지 못했어요: " + r.error;
+    } catch (e) { $("prov-status").textContent = e.message; }
+  });
+  $("prov-stop").addEventListener("click", async () => { try { await fleetPost("/api/fleet/prov", { action: "stop" }); } catch (e) { $("prov-status").textContent = e.message; } });
   $("acct-file").addEventListener("change", (event) => {
     const file = event.target.files[0];
     if (!file) return;

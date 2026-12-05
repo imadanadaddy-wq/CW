@@ -42,6 +42,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from farm import FarmStore
 from fleet import Fleet
+from secrets_store import SecretStore
 from proxycheck import Config, ProxyChecker, load_env_file, validate_public_ip
 
 MAX_TARGETS = 50
@@ -135,8 +136,9 @@ class HeaderStore:
 
 FARM_POST_ROUTES = {"/api/farm/hello", "/api/farm/report", "/api/farm/account", "/api/farm/settings"}
 FLEET_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/import", "/api/fleet/pc", "/api/fleet/roster", "/api/fleet/proxies",
-                     "/api/fleet/group", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/undo", "/api/fleet/layout", "/api/fleet/web"}
-LIST_POST_ROUTES = {"/api/fleet/import", "/api/fleet/proxies", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/layout", "/api/fleet/web"}
+                     "/api/fleet/group", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/undo", "/api/fleet/layout", "/api/fleet/web",
+                     "/api/fleet/secrets", "/api/fleet/prov"}
+LIST_POST_ROUTES = {"/api/fleet/import", "/api/fleet/proxies", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/layout", "/api/fleet/web", "/api/fleet/secrets"}
 
 
 def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | None, page: bytes,
@@ -312,6 +314,10 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                             return self._send(200, fleet.cleanup(payload))
                         if path == "/api/fleet/mark":
                             return self._send(200, fleet.mark(payload))
+                        if path == "/api/fleet/secrets":
+                            return self._send(200, fleet.secrets_import(payload))
+                        if path == "/api/fleet/prov":
+                            return self._send(200, fleet.prov_set(payload))
                         if path == "/api/fleet/web":
                             return self._send(200, fleet.web_sync(payload))
                         if path == "/api/fleet/undo":
@@ -416,7 +422,11 @@ def main() -> None:
     checker = ProxyChecker(Config.from_env())
     # FARM_MIN_MS exists only so tests can run the 72h / 1-3h timers fast. Leave it unset for real use.
     farm = FarmStore(os.path.join(data_dir, "farm_state.json"), minute_ms=int(os.environ.get("FARM_MIN_MS", "60000")))
-    fleet = Fleet(farm)
+    sec_key = os.environ.get("SECRETS_KEY", "").strip() or token
+    store = SecretStore(os.path.join(data_dir, "secrets.enc"), sec_key)
+    print(f"secrets: ready={store.ready} accounts={len(store.data['accounts'])} proxies={len(store.data['proxies'])}"
+          + (f" error={store.error}" if store.error else ""), flush=True)
+    fleet = Fleet(farm, store)
     print(f"state: loaded={farm.persist['loaded']} saved={not farm.persist['writeError']} "
           f"accounts={len(farm.s['accounts'])} proxies={len(farm.s['proxies'])} "
           f"roster={len(fleet.f.get('roster', []) or [])} groups={len(fleet.f.get('groups', {}) or {})}", flush=True)

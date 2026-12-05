@@ -8,9 +8,9 @@ srv = subprocess.Popen([sys.executable, "server.py"], cwd=ROOT, env=env, stdout=
 for _ in range(50):
     try: urllib.request.urlopen(BASE + "/api/health", timeout=1); break
     except Exception: time.sleep(.1)
-def line(i): return f"user{i}@mail.com:PwAcc{i}|og{i}@mail.com:PwMail{i}|10.0.0.{i}:80:pu{i}:PwProxy{i}"
+def line(i): return f"user{i}@mail.com:PwAcc{i}|og{i}@mail.com:PwMail{i}|9.9.9.{i % 4 + 1}:{[8080, 8081, 82, 83][i % 4]}:pu{i}:PwProxy{i}"
 LINES = "\n".join(line(i) for i in range(7))
-SECRETS = ("PwAcc", "PwMail", "PwProxy", "og0@mail.com", "og3@mail.com", "pu0", "pu5", "10.0.0.", "proxyuser", "proxypass")
+SECRETS = ("PwAcc", "PwMail", "PwProxy", "og0@mail.com", "og3@mail.com", "pu0", "pu5", "proxyuser", "proxypass")
 def api(path, body=None):
     req = urllib.request.Request(BASE + path, data=json.dumps(body).encode() if body is not None else None, headers={"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"})
     return json.loads(urllib.request.urlopen(req, timeout=5).read())
@@ -23,7 +23,7 @@ try:
     with sync_playwright() as p:
         b = p.chromium.launch(); pg = b.new_context(viewport={"width": 1900, "height": 1000}, accept_downloads=True).new_page(); errs, dialogs = [], []
         pg.on("pageerror", lambda e: errs.append(str(e)))
-        pg.on("request", lambda r: (urls.append(r.url), sent.append(r.post_data or "") if r.method == "POST" else None))
+        pg.on("request", lambda r: (urls.append(r.url), sent.append((r.url, r.post_data or "")) if r.method == "POST" else None))
         pg.on("response", lambda r: statuses.append(r.status) if "/api/fleet/state" in r.url else None)
         pg.on("dialog", lambda d: (dialogs.append(d.message), d.accept()))
         pg.add_init_script(f"localStorage.setItem('proxycheck-token','{TOKEN}')")
@@ -156,9 +156,16 @@ try:
         pg.unroute("**/api/fleet/state*")
         pg.wait_for_selector("#fleet-conn:has-text('live')", timeout=25000); check(True, "server back: polling recovers by itself")
 
-        blob = "".join(sent) + "".join(urls)
-        check(len(sent) > 15 and all(x not in blob for x in SECRETS), "no password / OG email / proxy login / typed proxy ever left the browser")
-        check('"id":"user0@mail.com"' in blob.replace(" ", "") and "9.9.9.1:8080" in blob, "only account ids and proxy IP:PORT were sent")
+        # option B: passwords go to the server ONLY through POST /api/fleet/secrets; nowhere else, never in a URL, never back out
+        outside = "".join(b for u, b in sent if not u.endswith("/api/fleet/secrets")) + "".join(urls)
+        secret_posts = [b for u, b in sent if u.endswith("/api/fleet/secrets")]
+        check(len(sent) > 15 and all(x not in outside for x in SECRETS), "passwords / OG email / proxy login are sent only to /api/fleet/secrets")
+        check(secret_posts and any("PwAcc" in b for b in secret_posts), "the pasted records reached the secrets endpoint")
+        back = ""
+        for v in ("main", "part", "manage"):
+            back += json.dumps(api(f"/api/fleet/state?v={v}"))
+        check(not any(x in back for x in ("PwAcc", "PwMail", "PwProxy", "pu0", "pu5")), "no password ever comes back out of any state view")
+        check('"id":"user0@mail.com"' in "".join(b for u, b in sent).replace(" ", "") and "9.9.9.1:8080" in outside, "account ids and proxy IP:PORT were sent")
         check(not errs, f"js errors: {errs}")
         b.close()
 finally:

@@ -551,6 +551,82 @@ class WebSync(unittest.TestCase):
         self.assertFalse(fl._acct_bad("user0@mail.com"))
 
 
+class Provisioning(unittest.TestCase):
+    def _fl(self, accounts=3):
+        import tempfile
+        from secrets_store import SecretStore
+        clock = Clock()
+        farm = FarmStore(None, clock=clock)
+        self.dir = tempfile.mkdtemp()
+        store = SecretStore(os.path.join(self.dir, "secrets.enc"), "tok")
+        fl = Fleet(farm, store)
+        fl.set_pc({"pc": 1, "sessions": 2})
+        rows = [{"id": f"acc{i}", "pw": f"PW{i}", "og": f"og{i}@x.com", "ogpw": f"OGPW{i}",
+                 "proxy": {"ip": f"10.0.0.{i}", "port": "80", "user": f"pu{i}", "pw": f"PXPW{i}"}} for i in range(accounts)]
+        return farm, fl, clock, store, rows
+
+    def test_secrets_never_reach_state_logs_or_snapshots(self):
+        farm, fl, clock, store, rows = self._fl()
+        r = fl.secrets_import({"accounts": rows})
+        self.assertEqual((r["stored"], r["storedProxies"], r["total"]), (3, 3, 3))
+        fl.cleanup({"target": "accounts", "what": "all"})                 # takes an undo snapshot
+        blob = json.dumps(farm.s) + json.dumps(fl.export_layout()) + json.dumps(fl.public_state("manage"))
+        for x in ("PW0", "OGPW1", "og2@x.com", "pu0", "PXPW1"):
+            self.assertNotIn(x, blob)
+        with open(os.path.join(self.dir, "secrets.enc"), "rb") as fh:
+            raw = fh.read()
+        self.assertNotIn(b"PW0", raw)                                      # encrypted on disk
+        self.assertEqual(store.counts()["accounts"], 0)                    # dropped accounts forget their passwords
+
+    def test_create_op_carries_credentials_once_and_respects_limits(self):
+        farm, fl, clock, store, rows = self._fl(accounts=3)
+        fl.secrets_import({"accounts": rows})
+        self.assertEqual(fl._create_ops(1), [])                            # not started
+        self.assertIn("error", fl.prov_set({"action": "start", "pc": 1, "count": 1, "type": "ftp"}))
+        fl.prov_set({"action": "start", "pc": 1, "count": 2, "type": "socks5"})
+        self.assertEqual(fl._create_ops(2), [])                            # other PC gets nothing
+        op = fl._create_ops(1)[0]
+        self.assertEqual((op["op"], op["login"], op["email"], op["password"], op["name"]), ("create", "acc0", "acc0", "PW0", "acc0"))
+        self.assertEqual(op["proxy"], {"ip": "10.0.0.0", "port": 80, "type": "socks5", "user": "pu0", "pw": "PXPW0"})
+        op2 = fl._create_ops(1)[0]
+        self.assertEqual(op2["login"], "acc1")                             # acc0 is in flight, next one
+        self.assertEqual(fl._create_ops(1), [])                            # count of 2 used up
+        self.assertFalse(fl.f["prov"]["on"])
+
+    def test_hourly_cap_and_existing_profile(self):
+        farm, fl, clock, store, rows = self._fl(accounts=3)
+        fl.secrets_import({"accounts": rows})
+        fl.prov_set({"action": "start", "pc": 1, "count": 3, "type": "http"})
+        fl.f["prov"]["times"] = [clock.t - 1000] * fl_prov_cap()
+        self.assertEqual(fl._create_ops(1), [])                            # 25 creates in the last hour: wait
+        clock.t += 3_700_000
+        self.assertEqual(len(fl._create_ops(1)), 1)
+        fl.hello({"pc": 1, "profiles": [{"id": 5, "name": "acc1", "running": False}, {"id": 6, "name": "acc2", "running": False}], "proxies": [], "classes": [], "stage": "FIELD"})
+        clock.t += 200_000
+        fl.f["prov"].update(on=True, left=3)
+        self.assertEqual([o["login"] for o in fl._create_ops(1)], ["acc0"])  # acc1/acc2 already have a profile: only acc0 (retry window over)
+
+    def test_failed_create_reports_without_password(self):
+        farm, fl, clock, store, rows = self._fl(accounts=1)
+        fl.secrets_import({"accounts": rows})
+        fl.prov_set({"action": "start", "pc": 1, "count": 1, "type": "socks5"})
+        fl._create_ops(1)
+        fl.report({"pc": 1, "event": "op_result", "op": "create", "login": "acc0", "ok": False, "error": "limit", "message": "too many"})
+        self.assertFalse(fl.f["prov"]["on"])
+        self.assertIn("limit", fl._prov_status()["err"])
+        self.assertNotIn("PW0", json.dumps(farm.s))
+
+    def test_store_fails_closed_without_key(self):
+        from secrets_store import SecretStore
+        fl = Fleet(FarmStore(None, clock=Clock()), SecretStore("/tmp/none.enc", None))
+        self.assertIn("error", fl.secrets_import({"accounts": [{"id": "a", "pw": "p"}]}))
+        self.assertEqual(fl.f["roster"], {})
+
+
+def fl_prov_cap():
+    return fleet.PROV_PER_HOUR
+
+
 class Views(unittest.TestCase):
     def test_views_send_only_their_slice(self):
         farm, fl, _ = make(sessions=2, accounts=6)

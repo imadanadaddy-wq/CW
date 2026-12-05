@@ -17,7 +17,7 @@ local RETRY_MS      = 10000
 -- ================================================================
 -- Data sent to your own CW dashboard (user-approved workflow): account id/name, run state, level, char name,
 -- class/profile/proxy NAMES. Fleet mode (PC_ID >= 1) also sends the game profile list (id, name, running, proxy id) and the
--- proxy list (id, name, host, port). Never e-mail, password, proxy login or session id: Violet never exposes them.
+-- proxy list (id, name, host, port). Never e-mail, password, proxy login or session id: Violet never exposes them. (The server may send passwords DOWN in a `create` op; they go only to core.game_profiles.create.)
 local FLEET = PC_ID >= 1
 local API   = FLEET and "/api/fleet" or "/api/farm"
 
@@ -187,7 +187,19 @@ end
 
 ---------------------------------------------------------------- network
 local function queue_op(op)
-    if type(op) ~= "table" or op.op ~= "launch" or not op.profile then return end
+    if type(op) ~= "table" then return end
+    if op.op == "create" then          -- server-issued profile creation; the password is only ever passed to core.game_profiles
+        if type(op.login) ~= "string" or type(op.email) ~= "string" or type(op.password) ~= "string" then return end
+        if st.op_cur and st.op_cur.login == op.login then return end
+        for _, q in ipairs(st.ops) do
+            if q.login == op.login then return end
+        end
+        if #st.ops < 20 then
+            st.ops[#st.ops + 1] = { op = "create", login = op.login, email = op.email, password = op.password, name = op.name, proxy = op.proxy }
+        end
+        return
+    end
+    if op.op ~= "launch" or not op.profile then return end
     if st.op_cur and st.op_cur.profile == op.profile then return end
     for _, q in ipairs(st.ops) do
         if q.profile == op.profile then return end
@@ -304,6 +316,14 @@ end
 local function finish_op(ok, err, msg)
     local o = st.op_cur
     st.op_cur = nil
+    if o and o.op == "create" then
+        local text = msg and tostring(msg):sub(1, 200) or nil
+        if not ok then log_once("op", "create " .. tostring(o.login) .. " failed: " .. tostring(err), 5000) end
+        o.password = nil
+        st.outbox[#st.outbox + 1] = { event = "op_result", op = "create", login = o.login, ok = ok and true or false,
+                                      error = (not ok) and tostring(err) or nil, message = (not ok) and text or nil }
+        return
+    end
     if o and not ok then
         -- result.message is Violet's user-safe text (for a banned profile it may carry the reason); keep it short
         local text = msg and tostring(msg):sub(1, 300) or nil
@@ -316,6 +336,14 @@ function on_game_profile_result(request_id, result)
     local o = st.op_cur
     if o and request_id == o.req then
         if not result.ok then return finish_op(false, result.error, result.message) end
+        if o.op == "create" then
+            if o.stage == "mkproxy" then
+                o.stage, o.req, o.proxy_id = "mkprofile", nil, result.proxy_id   -- proxy exists now, create the profile with it
+            else
+                finish_op(true)
+            end
+            return
+        end
         if o.stage == "proxy" then
             o.stage, o.req, o.proxy_done = "start", nil, true      -- proxy is set, now launch
         else
@@ -540,6 +568,35 @@ local function run_ops()
     end
     local o = st.op_cur
     if now_ms() - o.t > 45000 then return finish_op(false, "controller_timeout") end
+    if o.op == "create" then
+        if o.stage == "start" then
+            for _, p in ipairs(core.game_profiles.list() or {}) do        -- already there (e.g. an earlier timeout that went through)
+                if same_name(p.name, o.name or o.login) then return finish_op(true) end
+            end
+            o.stage = "mkprofile"
+            local px = o.proxy
+            if px then
+                for _, x in ipairs(core.game_profiles.proxies() or {}) do
+                    if x.ip == px.ip and x.port == px.port then o.proxy_id = x.id break end
+                end
+                if not o.proxy_id then
+                    local opts = { name = px.ip .. ":" .. tostring(px.port), type = px.type or "socks5", ip = px.ip, port = px.port }
+                    if px.user and px.user ~= "" then opts.username, opts.password = px.user, px.pw or "" end
+                    local req, why = core.game_profiles.create_proxy(opts)
+                    if not req then return finish_op(false, why) end
+                    o.stage, o.req = "mkproxy", req
+                    return
+                end
+            end
+        end
+        if o.stage == "mkprofile" then
+            local req, why = core.game_profiles.create({ email = o.email, password = o.password, name = o.name or o.login,
+                                                         proxy_id = o.proxy_id or 0 })
+            if not req then return finish_op(false, why) end
+            o.stage, o.req = "creating", req
+        end
+        return
+    end
     if o.stage ~= "start" then return end
     local prof = core.game_profiles.get(o.profile)
     if prof and prof.running then return finish_op(true) end

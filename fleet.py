@@ -7,8 +7,8 @@ Model
             (about 8 h on average, 5.5 h .. 10.5 h), but every account's weekly total is exactly 56 h and
             its start time stays near the same hour of the day. Small random gaps (0..15 min) at both ends
             of a block make the log-in / log-out times look less machine-made.
-  roster    imported accounts. ONLY the login id and the proxy host:port are kept; passwords never reach
-            this server (the dashboard strips them in the browser, and this code ignores them anyway).
+  roster    imported accounts. only the login id and the proxy host:port are kept here; passwords live only in secrets_store.py (encrypted,
+            write-only) and are never part of this state, exports, undo snapshots or logs.
 
 The per-account life cycle (NEW -> leveling -> WAIT -> ON ...) stays in farm.FarmStore; this layer decides
 WHEN an account runs and tells a client on the right PC to launch it (core.game_profiles.launch).
@@ -34,6 +34,8 @@ GAP_MAX_MS = 15 * 60_000
 WEB_ALIVE_MS = 180_000           # the browser agent reports about once a minute
 ALIVE_MS = 30_000                # a client counts as alive if it reported within this time
 LAUNCH_RETRY_MS = 120_000
+PROV_PER_HOUR = 25               # Violet: >30 profile creates (or >30 proxy creates) per account per hour -> rate_limited
+PROV_MAX_PROFILES = 495          # Violet: 500 profiles per account
 MAX_OPS = 5                      # Violet allows 5 requests at once, then 1 per second
 MAX_PROFILES = 600
 MAX_ROSTER = 5000
@@ -114,8 +116,9 @@ def mask_match(profile_name: str, login: str) -> bool:
 
 # ---------------------------------------------------------------------------- store layer
 class Fleet:
-    def __init__(self, farm) -> None:
+    def __init__(self, farm, store=None) -> None:
         self.farm = farm
+        self.sec = store              # SecretStore | None: passwords live there only, never in self.f
         f = farm.s.setdefault("fleet", {})
         f.setdefault("seed", secrets.token_hex(8))
         f.setdefault("defaultSessions", 10)
@@ -132,6 +135,7 @@ class Fleet:
         f.setdefault("profiles", [])     # last list reported by Violet: {"id","name","running","proxyId"}
         f.setdefault("proxies", [])      # {"id","name","ip","port"}
         f.setdefault("issued", {})       # profile id -> {"t": ms}
+        f.setdefault("prov", {"on": False, "pc": 1, "type": "socks5", "left": 0, "done": 0, "times": [], "err": ""})
         self.f = f
         count = {}
         for g in f["groups"]:            # groups saved before they had a number inside their bundle
@@ -482,6 +486,8 @@ class Fleet:
                     self.f["groups"].remove(g)
         for login in gone:
             self.f["roster"].pop(login, None)
+        if self.sec:
+            self.sec.forget(logins=gone)
         self.f["order"] = [x for x in self.f["order"] if x not in gone]
         return hit
 
@@ -796,7 +802,7 @@ class Fleet:
         for e in entries[:MAX_ROSTER]:
             if not isinstance(e, dict):
                 continue
-            login = str(e.get("id") or "").strip()[:120]     # nothing else is read: passwords are never accepted
+            login = str(e.get("id") or "").strip()[:120]     # passwords arrive only through secrets_import()
             if not login or login in incoming:
                 continue
             incoming.append(login)
@@ -850,6 +856,112 @@ class Fleet:
         self.assign()
         self._save()
         return {"ok": True, "added": max(0, len(pool) - before), "total": len(pool)}
+
+    # -------- credentials (option B): stored encrypted, write-only, used to create Violet profiles
+    def secrets_import(self, body: dict) -> dict:
+        """Records [{id, pw, og, ogpw, proxy: {ip, port, user, pw}}]. Registers the account and the proxy label
+        in the roster/pool exactly like the plain import does, and keeps the passwords in the secret store only."""
+        if not self.sec or not self.sec.ready:
+            return {"error": "secret store unavailable: " + ((self.sec.error if self.sec else None) or "not configured")}
+        entries = body.get("accounts")
+        if not isinstance(entries, list):
+            return {"error": "accounts must be a list"}
+        accts, proxies, roster_in, labels = [], [], [], []
+        for e in entries[:MAX_ROSTER]:
+            if not isinstance(e, dict):
+                continue
+            login = str(e.get("id") or "").strip()[:120]
+            if not login:
+                continue
+            px = e.get("proxy") if isinstance(e.get("proxy"), dict) else {}
+            label = clean_proxy(f"{str(px.get('ip') or '').strip()}:{str(px.get('port') or '').strip()}") if px.get("ip") else ""
+            accts.append({"id": login, "pw": e.get("pw"), "og": e.get("og"), "ogpw": e.get("ogpw")})
+            item = {"id": login}
+            if label:
+                item["proxy"] = label
+                labels.append(label)
+                proxies.append({"label": label, "user": px.get("user"), "pw": px.get("pw")})
+            roster_in.append(item)
+        for px in (body.get("proxies") if isinstance(body.get("proxies"), list) else [])[:2000]:
+            if isinstance(px, dict):
+                label = clean_proxy(f"{str(px.get('ip') or '').strip()}:{str(px.get('port') or '').strip()}")
+                if label:
+                    labels.append(label)
+                    proxies.append({"label": label, "user": px.get("user"), "pw": px.get("pw")})
+        res = self.sec.put(accts, proxies)
+        if "error" in res:
+            return res
+        r1 = self.import_roster({"accounts": roster_in, "mode": "add"})
+        r2 = self.set_proxy_pool({"proxies": labels, "mode": "add"}) if labels else {"added": 0}
+        self._audit(f"비밀번호 저장: 계정 {res['accounts']} · 프록시 {res['proxies']}")
+        return {"ok": True, "stored": res["accounts"], "storedProxies": res["proxies"],
+                "added": r1.get("added", 0), "proxiesAdded": r2.get("added", 0), "total": r1.get("total", 0)}
+
+    def prov_set(self, body: dict) -> dict:
+        p = self.f["prov"]
+        if body.get("action") == "stop":
+            p["on"], p["left"] = False, 0
+            self._audit("프로필 생성 중지")
+        elif body.get("action") == "start":
+            try:
+                pc, count = int(body.get("pc")), int(body.get("count"))
+            except (TypeError, ValueError):
+                return {"error": "bad pc/count"}
+            kind = body.get("type")
+            if pc < 1 or not 1 <= count <= 500 or kind not in ("socks5", "http"):
+                return {"error": "pc >= 1, count 1..500, type socks5|http"}
+            if not self.sec or not self.sec.ready:
+                return {"error": "secret store unavailable"}
+            p.update(on=True, pc=pc, type=kind, left=count, err="")
+            self._audit(f"프로필 생성 시작: PC{pc} · {count}개 · {kind}")
+        else:
+            return {"error": "unknown action"}
+        self._save()
+        return {"ok": True}
+
+    def _prov_status(self) -> dict:
+        p, now = self.f["prov"], self._now()
+        recent = [t for t in p["times"] if now - t < 3_600_000]
+        waiting = sum(1 for l, e in self.f["roster"].items()
+                      if e.get("profileId") is None and self.sec and self.sec.account_credentials(l))
+        return {"on": p["on"], "pc": p["pc"], "type": p["type"], "left": p["left"], "done": p["done"],
+                "hour": len(recent), "hourMax": PROV_PER_HOUR, "waiting": waiting, "err": p["err"],
+                "store": self.sec.counts() if self.sec else {"ready": False, "error": "not configured", "accounts": 0, "proxies": 0}}
+
+    def _create_ops(self, pc: int) -> list:
+        """At most one profile creation per call, only for accounts that have stored credentials and no Violet profile yet.
+        Violet allows 30 profile creates per hour and 500 profiles per account; we hand out PROV_PER_HOUR."""
+        p, now = self.f["prov"], self._now()
+        if not p["on"] or p["pc"] != pc or p["left"] <= 0 or not self.sec or not self.sec.ready:
+            return []
+        p["times"] = [t for t in p["times"] if now - t < 3_600_000]
+        if len(p["times"]) >= PROV_PER_HOUR:
+            return []
+        if len(self.f["profiles"]) >= PROV_MAX_PROFILES:
+            p["on"], p["err"] = False, f"프로필 {len(self.f['profiles'])}개: 계정당 500개 한도 근처라 중지"
+            return []
+        for login in self.f["order"]:
+            ent = self.f["roster"].get(login)
+            cred = self.sec.account_credentials(login) if ent else None
+            if not ent or ent.get("profileId") is not None or not cred:
+                continue
+            rec = self.f["issued"].get("c:" + login)
+            if rec and now - rec["t"] < LAUNCH_RETRY_MS:
+                continue
+            op = {"op": "create", "login": login, "email": login, "password": cred["pw"], "name": login}
+            label = ent.get("proxy")
+            if label:
+                host, _, port = label.rpartition(":")
+                pc_cred = self.sec.proxy_credentials(label) or {}
+                op["proxy"] = {"ip": host, "port": int(port), "type": p["type"], "user": pc_cred.get("user", ""), "pw": pc_cred.get("pw", "")}
+            self.f["issued"]["c:" + login] = {"t": now}
+            p["times"].append(now)
+            p["left"] -= 1
+            if p["left"] <= 0:
+                p["on"] = False
+            return [op]
+        p["on"], p["err"] = False, "생성할 계정 없음 (비밀번호가 저장된 미연결 계정이 없음)"
+        return []
 
     def roster_action(self, body: dict) -> dict:
         login = str(body.get("login") or "")
@@ -960,6 +1072,19 @@ class Fleet:
 
     def _op_result(self, pc: int, body: dict) -> None:
         ok = bool(body.get("ok"))
+        if body.get("op") == "create":
+            login = str(body.get("login") or "")
+            if ok:
+                self.f["prov"]["done"] += 1
+                return
+            err, text = str(body.get("error") or "?")[:40], str(body.get("message") or "")[:200]
+            self.f["prov"]["err"] = f"{login}: {err}" + (f" | {text}" if text else "")
+            self.farm._log("warn", f"PC{pc} create {login} failed: {err}" + (f" | {text}" if text else ""))
+            if err in ("rate_limited", "busy"):
+                self.f["issued"].pop("c:" + login, None)
+            elif err in ("limit", "no_computer", "computer_offline"):
+                self.f["prov"]["on"] = False
+            return
         name = next((l for l, e in self.f["roster"].items() if e.get("profileId") == body.get("profile")), str(body.get("profile")))
         ent = self.f["roster"].get(name)
         if ok:
@@ -1064,6 +1189,8 @@ class Fleet:
             self.f["issued"][str(pid)] = {"t": now}
             if len(ops) >= MAX_OPS:
                 break
+        if len(ops) < MAX_OPS:
+            ops.extend(self._create_ops(pc))
         return ops
 
     # -------- dashboard
@@ -1193,6 +1320,7 @@ class Fleet:
                 out["groups"] = [[g["id"], g["bundle"], g["n"], self._group_state(g), seat.get(g["id"])]
                                  for g in sorted(self.f["groups"], key=lambda g: (g["bundle"], g["n"]))]
                 out["groupTally"] = self._group_tally()
+                out["prov"] = self._prov_status()
                 out["groupMode"] = self.f["groupMode"]
                 u = self._undo_live()
                 out["undo"] = {"label": u["label"], "t": u["t"], "until": u["t"] + UNDO_MS} if u else None
