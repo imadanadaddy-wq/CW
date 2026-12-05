@@ -57,7 +57,7 @@ class ServerTest(unittest.TestCase):
         status, body = self.call("/")
         self.assertEqual(status, 200)
         self.assertIn("logo", body)
-        self.assertNotIn("Proxy Check", body)       # the dashboard markup is not public
+        self.assertNotIn("DASH", body)       # the dashboard markup is not public
         self.assertNotIn(self.TOKEN, body)
         self.assertEqual(self.call("/api/app")[0], 401)
         self.assertEqual(self.call("/api/farm/state")[0], 401)
@@ -71,7 +71,7 @@ class ServerTest(unittest.TestCase):
         self.assertEqual(token, self.TOKEN)
         status, page = self.call("/api/app", token=token)
         self.assertEqual(status, 200)
-        self.assertIn("Proxy Check", page)
+        self.assertIn("DASH", page)
         for _ in range(5):
             self.call("/api/unlock", {"pattern": "11111"})
         self.assertEqual(self.call("/api/unlock", {"pattern": self.PATTERN})[0], 429)

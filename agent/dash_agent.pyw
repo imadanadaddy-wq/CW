@@ -38,6 +38,10 @@ class App:
         root.configure(bg=BG)
         root.geometry("760x640")
         root.minsize(640, 520)
+        try:
+            root.iconbitmap(os.path.join(HERE, "violet.ico"))
+        except Exception:
+            pass
         cfg = {"server": "https://hcw.up.railway.app", "token": "", "launch": True, "hide": True, "loop": 60}
         try:
             cfg.update(json.load(open(SETTINGS, encoding="utf-8")))
@@ -45,8 +49,13 @@ class App:
             pass
         self.cfg = cfg
         head = tk.Frame(root, bg=BG); head.pack(fill="x", padx=22, pady=(20, 6))
-        tk.Label(head, text="DASH", bg=BG, fg=ACC, font=(FONT, 20, "bold")).pack(side="left")
-        tk.Label(head, text=" 에이전트", bg=BG, fg=TEXT, font=(FONT, 20)).pack(side="left")
+        try:
+            self.logo = tk.PhotoImage(file=os.path.join(HERE, "logo.png"))
+            tk.Label(head, image=self.logo, bg=BG).pack(side="left", padx=(0, 10))
+        except Exception:
+            pass
+        tk.Label(head, text="DASH", bg=BG, fg=ACC, font=("Georgia", 22, "bold")).pack(side="left")
+        tk.Label(head, text=" 에이전트", bg=BG, fg=TEXT, font=("Georgia", 20)).pack(side="left")
         self.dot = tk.Label(head, text="● 멈춤", bg=BG, fg=DIM, font=(FONT, 11)); self.dot.pack(side="right")
 
         form = tk.Frame(root, bg=CARD, highlightbackground=EDGE, highlightthickness=1); form.pack(fill="x", padx=22, pady=8)

@@ -2,8 +2,10 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
+<link rel="icon" type="image/png" href="/favicon.png">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Proxy Check</title>
+<title>DASH</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <style>
   :root {
     --bg: #0d0916; --panel: #171028; --panel-2: #1f1637; --line: #2e2150;
@@ -13,7 +15,7 @@
   * { box-sizing: border-box; }
   body {
     margin: 0; min-height: 100vh; color: var(--text);
-    font: 14px/1.5 "Pretendard", "Noto Sans KR", system-ui, -apple-system, "Segoe UI", sans-serif;
+    font: 14px/1.5 "Pretendard Variable", "Pretendard", "Noto Sans KR", system-ui, -apple-system, "Segoe UI", sans-serif;
     background: radial-gradient(900px 500px at 85% -10%, rgba(139, 92, 246, .22), transparent 60%), var(--bg);
   }
   .wrap { max-width: 2400px; margin: 0 auto; padding: 20px 14px 48px; }
@@ -23,7 +25,7 @@
   .tokenbtn { text-decoration: none; background: var(--panel-2); color: var(--accent-2); border: 1px solid var(--line);
     border-radius: 8px; padding: 5px 11px; font: 12px/1.4 inherit; cursor: pointer; }
   .tokenbtn:hover { border-color: var(--accent); }
-  h1 { font-size: 20px; margin: 0; letter-spacing: -.01em; }
+  h1 { font: 600 23px/1.2 ui-serif, "Iowan Old Style", "Palatino Linotype", Georgia, "Noto Serif KR", serif; margin: 0; letter-spacing: -.01em; }
   header small { color: var(--muted); display: block; font-size: 12px; }
   .tabs { display: flex; gap: 6px; margin-bottom: 18px; border-bottom: 1px solid var(--line); }
   .tab {
@@ -240,7 +242,7 @@
 <div class="wrap">
   <header>
     <img class="mark" src="/logo.png" alt="" draggable="false">
-    <div><h1>Proxy Check</h1><small>DASH</small></div>
+    <div><h1>DASH</h1><small>Violet 계정 파밍 대시보드</small></div>
     <input id="token" class="tokenin" type="password" autocomplete="off" placeholder="토큰">
     <button class="tokenbtn" id="copy-token" type="button">토큰 복사</button>
     <a class="tokenbtn" href="/setup.cmd" download="setup.cmd" title="VC++, Nexon Launcher, Jump Desktop, FixPing, Discord 설치">PC 초기 세팅</a>
