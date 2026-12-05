@@ -9,6 +9,9 @@ GET  /api/ip-api?ip=1.2.3.4          ip-api.com lookup, passed = proxy is false
 GET  /api/scamalytics?ip=1.2.3.4     Scamalytics fraud score
 GET  /api/proxy-check?ip=1.2.3.4     both
 POST /api/proxy-check                {"targets": ["1.2.3.4", "host:port:user:pass", ...]}
+GET  /                               with FARM_UNLOCK_PATTERN set: only the logo shell; the dashboard is served by /api/app
+GET  /api/app                        the dashboard page itself (token)
+POST /api/unlock                     {"pattern": "30112"} -> {"token": ...}; 5 wrong tries lock it for 15 minutes
 GET  /api/farm/state                 farm dashboard state (token)
 POST /api/farm/hello|report          Violet controller (lua/farm_controller.lua) reports, gets the next command (token)
 POST /api/farm/account|settings      farm dashboard actions (token)
@@ -39,6 +42,34 @@ PAGE_SECURITY_POLICY = "default-src 'self'; style-src 'unsafe-inline'; script-sr
 DEFAULT_HEADERS = ["상품명", "수량", "재고", "용적", "기타1", "기타2", "기타3", "기타4"]
 HEADER_COUNT = len(DEFAULT_HEADERS)
 HEADER_MAX_LEN = 40
+
+
+class Unlocker:
+    """Hidden unlock: the page only shows the logo until the right click pattern is posted, then the
+    server hands out the access token. Failures are counted globally (not per IP, which a proxy header
+    could spoof): MAX_FAILS wrong tries lock every attempt for WINDOW seconds."""
+
+    MAX_FAILS = 5
+    WINDOW = 15 * 60
+
+    def __init__(self, pattern: str, clock=None) -> None:
+        self._pattern = pattern.encode("utf-8")
+        self._clock = clock or __import__("time").time
+        self._lock = threading.Lock()
+        self._fails: list = []
+
+    def attempt(self, supplied) -> str:
+        """Return "ok", "bad" or "locked"."""
+        with self._lock:
+            now = self._clock()
+            self._fails = [t for t in self._fails if now - t < self.WINDOW]
+            if len(self._fails) >= self.MAX_FAILS:
+                return "locked"
+            if isinstance(supplied, str) and supplied.isdigit() and hmac.compare_digest(supplied.encode("utf-8"), self._pattern):
+                self._fails.clear()
+                return "ok"
+            self._fails.append(now)
+            return "bad"
 
 
 class HeaderStore:
@@ -92,7 +123,8 @@ FARM_POST_ROUTES = {"/api/farm/hello", "/api/farm/report", "/api/farm/account", 
 
 
 def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | None, page: bytes,
-                 setup_script: bytes | None, headers_store: HeaderStore, farm: FarmStore | None = None):
+                 setup_script: bytes | None, headers_store: HeaderStore, farm: FarmStore | None = None,
+                 unlock: Unlocker | None = None, shell: bytes | None = None, logo: bytes | None = None):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
             pass  # request lines would otherwise be written to stderr
@@ -143,6 +175,16 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
         def do_GET(self):
             parsed = urllib.parse.urlsplit(self.path)
             if parsed.path == "/":
+                # With an unlock pattern configured the public page is just the logo; the dashboard
+                # itself is only served to a caller that already holds the token (/api/app).
+                body = shell if unlock is not None and shell is not None else page
+                return self._send_bytes(200, "text/html; charset=utf-8", body,
+                                        {"Content-Security-Policy": PAGE_SECURITY_POLICY})
+            if parsed.path == "/logo.png" and logo is not None:
+                return self._send_bytes(200, "image/png", logo)
+            if parsed.path == "/api/app":
+                if not self._authorized():
+                    return self._send(401, {"error": "unauthorized"})
                 return self._send_bytes(200, "text/html; charset=utf-8", page,
                                         {"Content-Security-Policy": PAGE_SECURITY_POLICY})
             if parsed.path == "/setup.cmd" and setup_script is not None:
@@ -178,6 +220,14 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
 
         def do_POST(self):
             path = urllib.parse.urlsplit(self.path).path
+            if path == "/api/unlock" and unlock is not None:
+                payload = self._read_json_body()
+                if payload is None:
+                    return
+                outcome = unlock.attempt(payload.get("pattern") if isinstance(payload, dict) else None)
+                if outcome == "ok":
+                    return self._send(200, {"token": token or ""})
+                return self._send(429 if outcome == "locked" else 403, {"error": outcome})
             if path not in ("/api/proxy-check", "/api/headers") and not (farm is not None and path in FARM_POST_ROUTES):
                 return self._send(404, {"error": "not_found"})
             if not self._authorized():
@@ -255,11 +305,24 @@ def main() -> None:
     if os.path.isfile(setup_path):
         with open(setup_path, "rb") as handle:
             setup_script = handle.read()
+    shell = logo = unlock = None
+    pattern = os.environ.get("FARM_UNLOCK_PATTERN", "").strip()
+    if pattern.isdigit() and 3 <= len(pattern) <= 16:
+        unlock = Unlocker(pattern)
+    for name in ("shell.html", "logo.png"):
+        path_ = os.path.join(PROJECT_DIR, name)
+        if os.path.isfile(path_):
+            with open(path_, "rb") as handle:
+                if name == "shell.html":
+                    shell = handle.read()
+                else:
+                    logo = handle.read()
     checker = ProxyChecker(Config.from_env())
     # FARM_MIN_MS exists only so tests can run the 72h / 1-3h timers fast. Leave it unset for real use.
     farm = FarmStore(os.path.join(data_dir, "farm_state.json"), minute_ms=int(os.environ.get("FARM_MIN_MS", "60000")))
     server = ThreadingHTTPServer((host, port),
-                                 make_handler(checker, allow_origin, token, page, setup_script, headers_store, farm))
+                                 make_handler(checker, allow_origin, token, page, setup_script, headers_store, farm,
+                                              unlock, shell, logo))
     print(f"proxycheck listening on http://{host}:{port}", flush=True)
     try:
         server.serve_forever()

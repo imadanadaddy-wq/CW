@@ -63,6 +63,17 @@ POST /api/proxy-check     {"targets": ["1.2.3.4", "host:port:user:pass"]}
 - 밴 자동 감지는 없다(공식 근거 없음). 탭의 BAN 버튼, 또는 연속 실패 한도 초과 시 `ERROR` 로 격리한다.
 - 테스트: `python tests/farm/test_farm.py` (단위), `pip install lupa && python tests/farm/run_integration.py` (서버 + 컨트롤러 + 가짜 Violet 전체 사이클).
 
+### 숨김 잠금 (로고 클릭)
+
+`FARM_UNLOCK_PATTERN` 환경 변수(숫자 3~16자리)를 설정하면 `/` 는 로고만 있는 빈 화면이 되고 대시보드 HTML·토큰은 어디에도 노출되지 않는다.
+
+- 로고를 클릭하면 위치별 숫자가 쌓인다: 0 좌상, 1 우상, 2 좌하, 3 우하 (이미지를 4등분). 클릭 간격 2.5초 이내로 패턴 길이만큼 누르면 열린다.
+- 맞으면 서버가 토큰을 돌려주고 브라우저 localStorage(`proxycheck-token`)에 저장한다. 이후 그 브라우저는 바로 열린다. 틀리면 아무 반응이 없다.
+- 전체 5회 실패 시 15분간 잠금(429). 대시보드 본문은 `/api/app`(토큰 필요)에서 내려간다.
+- 헤더의 **토큰 복사** 버튼으로 `lua/farm_controller.lua` 의 `TOKEN` 에 붙여 넣을 값을 얻는다.
+- 작은 비밀번호 수준이다(은폐 + 시도 제한). 패턴을 바꾸려면 변수를 바꾸고 재배포한다. 변수를 비우면 잠금 없이 원래 화면으로 돌아간다.
+- 테스트: `python tests/farm/test_unlock.py`
+
 ## PC 초기 세팅 스크립트
 
 `setup.cmd`는 대시보드의 `/setup.cmd`에서 토큰 없이 내려받을 수 있다. 더블클릭하면 설치 파일 6개를 받아
