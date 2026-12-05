@@ -169,6 +169,15 @@ def logged_in(page):
         return False
 
 
+ALWAYS_VISIBLE = """(() => {
+  try {
+    Object.defineProperty(document, 'hidden', { get: () => false });
+    Object.defineProperty(document, 'visibilityState', { get: () => 'visible' });
+    document.addEventListener('visibilitychange', (e) => e.stopImmediatePropagation(), true);
+  } catch (e) {}
+})()"""
+
+
 def wait_login(page, minutes=10):
     print("Firefox가 열렸습니다. Violet에 로그인해 주세요 (비밀번호는 이 프로그램이 다루지 않습니다)...")
     end = time.time() + minutes * 60
@@ -325,6 +334,7 @@ def main():
     ap.add_argument("--out", default="violet_dump.json")
     ap.add_argument("--server", default="", help="dashboard address, e.g. https://hcw.up.railway.app (token: --token or env DASH_TOKEN)")
     ap.add_argument("--token", default="")
+    ap.add_argument("--headless", action="store_true", help="no visible window (never throttled, nothing to minimize); log in once without it first")
     ap.add_argument("--launch", action="store_true", help="really press Launch for what the dashboard asks (without it: dry run, only prints)")
     ap.add_argument("--loop", type=int, default=0, help="repeat every N seconds (needs --server); Ctrl+C to stop")
     a = ap.parse_args()
@@ -333,10 +343,17 @@ def main():
         print("--server에는 토큰이 필요합니다 (--token 값 또는 환경변수 DASH_TOKEN)."); return 2
     from playwright.sync_api import sync_playwright
     with sync_playwright() as p:
-        ctx = p.firefox.launch_persistent_context("firefox-profile", headless=False, viewport={"width": 1500, "height": 950})
+        # background throttling off (best effort); a minimized window is "hidden" to the site, so the page also always reports itself visible
+        prefs = {"dom.min_background_timeout_value": 0, "dom.timeout.enable_budget_timer_throttling": False,
+                 "dom.timeout.background_throttling_max_budget": -1, "widget.windows.window_occlusion_tracking.enabled": False}
+        ctx = p.firefox.launch_persistent_context("firefox-profile", headless=a.headless, viewport={"width": 1500, "height": 950},
+                                                  firefox_user_prefs=prefs)
+        ctx.add_init_script(ALWAYS_VISIBLE)
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
         goto(page, a.url)
         print("현재 주소:", page.url)
+        if a.headless and not logged_in(page):
+            print("헤드리스는 로그인 창이 없어요. --headless 없이 한 번 켜서 로그인한 뒤 다시 시도하세요."); ctx.close(); return 1
         if not wait_login(page):
             print("로그인이 확인되지 않아 종료합니다."); ctx.close(); return 1
         try:
