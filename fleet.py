@@ -712,7 +712,12 @@ class Fleet:
                     names.setdefault(bare_login(str(p["name"])), []).append(p)
         self._ban_watch(profs, now, bool(body.get("complete")))
         if body.get("complete"):
-            self.f["webRun"] = {str(p["name"]): True for p in profs[:2000] if isinstance(p, dict) and p.get("name") and p.get("pcBadge")}
+            run = {}
+            for p in profs[:2000]:
+                if isinstance(p, dict) and p.get("name") and p.get("pcBadge"):
+                    m = re.search(r"\d+", str(p["pcBadge"]))
+                    run[str(p["name"])] = int(m.group(0)) if m else 0
+            self.f["webRun"], self.f["webRunAt"] = run, now
         marked = cleared = ambiguous = 0
         roster = self.f["roster"]
         def mask_of(p):
@@ -774,7 +779,7 @@ class Fleet:
                 skipped.append(login)
                 continue
             name = ent.get("profName") or login
-            if run.get(name):
+            if name in run:
                 running.append(login)
                 continue
             if any(x["login"] == login for x in self.f["forceLaunch"]):
@@ -808,7 +813,7 @@ class Fleet:
                 if not ent or ent.get("bad") or (a is not None and not self._runnable(a)):     # no farm record yet = never started = NEW
                     continue
                 name = ent.get("profName") or login
-                if run.get(name):
+                if name in run:
                     continue
                 rec = self.f["issued"].get("w:" + login)
                 if rec and now - rec["t"] < LAUNCH_RETRY_MS:
@@ -1325,6 +1330,12 @@ class Fleet:
             return farm._rest_cmd(a)
         return {"action": "idle", "reason": "waiting"}
 
+    def _web_running(self, login, now=None) -> bool:
+        """The Violet site shows this profile as "Active on N" (read by the browser agent a moment ago)."""
+        now = now if now is not None else self._now()
+        ent = self.f["roster"].get(login) or {}
+        return bool(login and now - (self.f.get("webRunAt") or 0) < WEB_ALIVE_MS and (self.f.get("webRun") or {}).get(ent.get("profName") or login) is not None)
+
     def _alive(self, b: dict, pc: int) -> bool:
         return b.get("pc") == pc and bool(b.get("lastSeen")) and self._now() - b["lastSeen"] < ALIVE_MS
 
@@ -1417,7 +1428,7 @@ class Fleet:
         ent = self.f["roster"].get(login, {})
         a = self._acct(login) or {}
         m = {"login": login, "match": ent.get("match", "none"), "state": a.get("state"), "activity": a.get("activity"), "level": a.get("level"),
-             "online": bool(a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS)}
+             "online": bool(a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS) or self._web_running(login, now)}
         if ent.get("bad"):
             m["bad"] = True
         return m
@@ -1441,6 +1452,12 @@ class Fleet:
         for b in self.farm.s["accounts"].values():
             if b.get("pc") and b.get("lastSeen") and now - b["lastSeen"] < ALIVE_MS:
                 live[b["pc"]] = live.get(b["pc"], 0) + 1
+        if now - (self.f.get("webRunAt") or 0) < WEB_ALIVE_MS:       # profiles the site shows as "Active on N" count as running there
+            seen = {}
+            for pcn in (self.f.get("webRun") or {}).values():
+                seen[pcn] = seen.get(pcn, 0) + 1
+            for pcn, c in seen.items():
+                live[pcn] = max(live.get(pcn, 0), c)
         out = []
         for key in sorted(self.f["pcs"], key=int):
             info, n = self.f["pcs"][key], live.get(int(key), 0)
@@ -1547,7 +1564,7 @@ class Fleet:
                         loc = self._locate(s, now)
                         login = s["members"][loc["cur"]["idx"]] if loc["cur"] else None
                         a = self._acct(login) if login else None
-                        kind = "on" if a and a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS else "part" if login else "empty"
+                        kind = "on" if (a and a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS) or self._web_running(login, now) else "part" if login else "empty"
                         sq.append(kind)
                         sess["total"] += 1
                         sess["on" if kind == "on" else "waiting" if kind == "part" else "empty"] += 1
