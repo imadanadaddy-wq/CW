@@ -111,6 +111,8 @@ class Fleet:
         f.setdefault("defaultSessions", 10)
         f.setdefault("pcs", {})          # "1" -> {"sessions": 10, "lastSeen": ms}
         f.setdefault("proxyPool", [])    # "ip:port" labels the dashboard may hand to profiles (never logins or passwords)
+        f.setdefault("groups", [])       # {"id","bundle","accounts":[3 logins],"proxy":"ip:port"}: one session = 3 accounts + 1 proxy
+        f.setdefault("groupMode", False)
         f.setdefault("roster", {})       # login -> {"login", "proxy", "profileId", "match"}
         f.setdefault("order", [])
         f.setdefault("slots", {})        # "1-1" -> {"pc": 1, "n": 1, "offset": ms, "members": [login|None] * 3}
@@ -173,6 +175,8 @@ class Fleet:
 
     def assign(self) -> None:
         """Keep existing seats, free seats of removed/banned accounts, fill empty seats from the queue."""
+        if self.f["groupMode"]:
+            return self._assign_groups()
         roster = self.f["roster"]
         for slot in self.f["slots"].values():
             for i, login in enumerate(slot["members"]):
@@ -194,6 +198,84 @@ class Fleet:
             for i in range(PER_SLOT):
                 if slot["members"][i] is None and queue:
                     slot["members"][i] = queue.pop(0)
+
+    def _group_dead(self, g: dict) -> bool:
+        """One banned/errored/removed account takes its whole trio (and the proxy) out."""
+        for login in g["accounts"]:
+            if login not in self.f["roster"]:
+                return True
+            a = self._acct(login)
+            if a and a["state"] in ("BANNED", "ERROR"):
+                return True
+        return False
+
+    def _assign_groups(self) -> None:
+        groups = {g["id"]: g for g in self.f["groups"]}
+        used = set()
+        for slot in self._ordered_slots():
+            g = groups.get(slot.get("group"))
+            if g and not self._group_dead(g) and g["id"] not in used:
+                slot["members"] = list(g["accounts"]); used.add(g["id"])
+            else:
+                slot["group"], slot["members"] = None, [None] * PER_SLOT
+        free = [g for g in self.f["groups"] if g["id"] not in used and not self._group_dead(g)]
+        for slot in self._ordered_slots():
+            if slot.get("group") is None and free:
+                g = free.pop(0)
+                slot["group"], slot["members"] = g["id"], list(g["accounts"])
+
+    def auto_group(self, body: dict) -> dict:
+        """Chop unassigned accounts and proxies into complete blocks of `unit` sessions (3 accounts + 1 proxy each)."""
+        try:
+            unit = int(body.get("unit"))
+        except (TypeError, ValueError):
+            return {"error": "bad unit"}
+        if unit not in (1, 3, 5, 10):
+            return {"error": "unit must be 1, 3, 5 or 10"}
+        grouped = {a for g in self.f["groups"] for a in g["accounts"]}
+        taken = {g["proxy"] for g in self.f["groups"]}
+        accts = [x for x in self.f["order"] if x in self.f["roster"] and x not in grouped]
+        proxies = [p for p in self.f["proxyPool"] if p not in taken]
+        trios = min(len(accts) // PER_SLOT, len(proxies)) // unit * unit
+        nxt = max([g["id"] for g in self.f["groups"]] + [0]) + 1
+        bundle = max([g["bundle"] for g in self.f["groups"]] + [0]) + 1
+        for k in range(trios):
+            g = {"id": nxt + k, "bundle": bundle + k // unit, "accounts": accts[k * PER_SLOT:(k + 1) * PER_SLOT], "proxy": proxies[k]}
+            self.f["groups"].append(g)
+            for login in g["accounts"]:
+                self.f["roster"][login]["proxy"] = g["proxy"]
+        if trios:
+            self.f["groupMode"] = True
+        self.assign()
+        self.farm._log("info", f"groups: {trios} sessions in blocks of {unit}")
+        self._save()
+        return {"ok": True, "created": trios, "unit": unit, "leftAccounts": len(accts) - trios * PER_SLOT,
+                "leftProxies": len(proxies) - trios, "needAccounts": max(0, unit * PER_SLOT - (len(accts) - trios * PER_SLOT)) if len(accts) - trios * PER_SLOT or trios == 0 else 0}
+
+    def group_action(self, body: dict) -> dict:
+        gs = self.f["groups"]
+        if body.get("action") == "clear":
+            for g in gs:
+                for login in g["accounts"]:
+                    if login in self.f["roster"]:
+                        self.f["roster"][login]["proxy"] = ""
+            gs.clear()
+            self.f["groupMode"] = False
+        elif body.get("action") == "remove_bundle":
+            try:
+                b = int(body.get("bundle"))
+            except (TypeError, ValueError):
+                return {"error": "bad bundle"}
+            for g in [g for g in gs if g["bundle"] == b]:
+                for login in g["accounts"]:
+                    if login in self.f["roster"]:
+                        self.f["roster"][login]["proxy"] = ""
+                gs.remove(g)
+        else:
+            return {"error": "unknown action"}
+        self.assign()
+        self._save()
+        return {"ok": True, "groups": len(gs)}
 
     def set_pc(self, body: dict) -> dict:
         try:
@@ -284,6 +366,8 @@ class Fleet:
             del self.f["roster"][login]
             self.f["order"] = [x for x in self.f["order"] if x != login]
         elif body.get("action") == "set_proxy":
+            if self.f["groupMode"] and any(login in g["accounts"] for g in self.f["groups"]):
+                return {"error": "proxy comes from the group"}
             label = clean_proxy(body.get("proxy"))
             if label and label not in self.f["proxyPool"]:
                 return {"error": "proxy is not in the list"}
@@ -479,7 +563,7 @@ class Fleet:
         return ops
 
     # -------- dashboard
-    def public_state(self) -> dict:
+    def public_state(self, view: str = "all", pc_sel=None) -> dict:
         with self.farm._lock:
             now = self._now()
             roster, accounts = self.f["roster"], self.farm.s["accounts"]
@@ -495,14 +579,17 @@ class Fleet:
                         "enabled": a.get("enabled", True), "note": a.get("note", "")}
 
             slots = []
-            for slot in self._ordered_slots():
-                key = f"{slot['pc']}-{slot['n']}"
-                seed = self._slot_seed(key)
-                loc = locate(seed, slot["offset"], now)
-                day = [{"idx": i, "start": s, "end": e} for i, s, e in sorted(windows(seed, slot["offset"], now - 6 * HOUR, now + 18 * HOUR), key=lambda w: w[1])]
-                span = [{"idx": i, "start": s, "end": e} for i, s, e in sorted(windows(seed, slot["offset"], now - 30 * HOUR, now + 30 * HOUR), key=lambda w: w[1])]
-                slots.append({"key": key, "pc": slot["pc"], "n": slot["n"], "members": [member(m) for m in slot["members"]],
-                              "cur": loc["cur"], "next": loc["next"], "windows": day, "span": span})
+            if view in ("all", "part"):
+                for slot in self._ordered_slots():
+                    key = f"{slot['pc']}-{slot['n']}"
+                    seed = self._slot_seed(key)
+                    loc = locate(seed, slot["offset"], now)
+                    day = [{"idx": i, "start": s, "end": e} for i, s, e in sorted(windows(seed, slot["offset"], now - 6 * HOUR, now + 18 * HOUR), key=lambda w: w[1])]
+                    item = {"key": key, "pc": slot["pc"], "n": slot["n"], "members": [member(m) for m in slot["members"]],
+                            "cur": loc["cur"], "next": loc["next"], "windows": day}
+                    if view == "all" or pc_sel == slot["pc"]:
+                        item["span"] = [{"idx": i, "start": s, "end": e} for i, s, e in sorted(windows(seed, slot["offset"], now - 30 * HOUR, now + 30 * HOUR), key=lambda w: w[1])]
+                    slots.append(item)
             seated = {m for s in self.f["slots"].values() for m in s["members"] if m}
             queue = [member(x) for x in self.f["order"] if x in roster and x not in seated]
             pcs = []
@@ -512,6 +599,37 @@ class Fleet:
                 pcs.append({"pc": int(key), "sessions": info["sessions"], "lastSeen": info.get("lastSeen"), "clients": live})
             counts = {"total": len(roster), "matched": sum(1 for e in roster.values() if e.get("match") == "ok"),
                       "seated": len(seated), "queued": len(queue)}
-            roster_list = [member(x) for x in self.f["order"] if x in roster]
-            return {"now": now, "pcs": pcs, "slots": slots, "queue": queue, "counts": counts,
-                    "roster": roster_list, "proxyPool": list(self.f["proxyPool"])}
+            out = {"now": now, "pcs": pcs, "slots": slots, "counts": counts, "view": view}
+            if view in ("all", "part"):
+                out["queue"] = queue[:40]
+            if view in ("all", "manage"):
+                out["roster"] = [member(x) for x in self.f["order"] if x in roster]
+                out["proxyPool"] = list(self.f["proxyPool"])
+                seat = {s["group"]: f"{s['pc']}-{s['n']}" for s in self.f["slots"].values() if s.get("group") is not None}
+                out["groups"] = [{"id": g["id"], "bundle": g["bundle"], "accounts": g["accounts"], "proxy": g["proxy"],
+                                  "dead": self._group_dead(g), "seat": seat.get(g["id"])} for g in self.f["groups"]]
+                out["groupMode"] = self.f["groupMode"]
+            if view in ("all", "main"):
+                allm = [member(x) for x in self.f["order"] if x in roster]
+                def cnt(lst):
+                    c = {"NEW": 0, "lv": 0, "WAIT": 0, "ON": 0, "ERR": 0}
+                    for m in lst:
+                        if not m:
+                            continue
+                        a = m["state"]
+                        c["ERR" if a in ("ERROR", "BANNED") else "lv" if m["activity"] == "leveling" else a if a in ("WAIT", "ON") else "NEW"] += 1
+                    return c
+                out["summary"] = {"accounts": cnt(allm), "queued": len(queue)}
+                cards = []
+                for p in pcs:
+                    sl = [s for s in self._ordered_slots() if s["pc"] == p["pc"]]
+                    sq, mem = [], []
+                    for s in sl:
+                        mm = [member(m) for m in s["members"]]
+                        mem += mm
+                        loc = locate(self._slot_seed(f"{s['pc']}-{s['n']}"), s["offset"], now)
+                        cm = mm[loc["cur"]["idx"]] if loc["cur"] else None
+                        sq.append("on" if cm and cm["online"] else "part" if loc["cur"] and cm else "empty")
+                    cards.append({"pc": p["pc"], "sq": sq, "counts": cnt(mem), "accounts": sum(1 for m in mem if m)})
+                out["pcCards"] = cards
+            return out

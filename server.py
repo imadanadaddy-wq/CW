@@ -127,7 +127,7 @@ class HeaderStore:
 
 
 FARM_POST_ROUTES = {"/api/farm/hello", "/api/farm/report", "/api/farm/account", "/api/farm/settings"}
-FLEET_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/import", "/api/fleet/pc", "/api/fleet/roster", "/api/fleet/proxies"}
+FLEET_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/import", "/api/fleet/pc", "/api/fleet/roster", "/api/fleet/proxies", "/api/fleet/group"}
 
 
 def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | None, page: bytes,
@@ -213,7 +213,12 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
             if parsed.path == "/api/fleet/state" and fleet is not None:
                 if not self._authorized():
                     return self._send(401, {"error": "unauthorized"})
-                return self._send(200, fleet.public_state())
+                q = urllib.parse.parse_qs(parsed.query)
+                try:
+                    pc_sel = int(q.get("pc", [""])[0])
+                except ValueError:
+                    pc_sel = None
+                return self._send(200, fleet.public_state((q.get("v") or ["all"])[0], pc_sel))
             if parsed.path not in ("/api/ip-api", "/api/scamalytics", "/api/proxy-check"):
                 return self._send(404, {"error": "not_found"})
             if not self._authorized():
@@ -264,6 +269,8 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                             return self._send(200, fleet.set_pc(payload))
                         if path == "/api/fleet/proxies":
                             return self._send(200, fleet.set_proxy_pool(payload))
+                        if path == "/api/fleet/group":
+                            return self._send(200, fleet.auto_group(payload) if payload.get("action") == "auto" else fleet.group_action(payload))
                         return self._send(200, fleet.roster_action(payload))
                 except (KeyError, TypeError, ValueError) as error:
                     return self._send(400, {"error": f"bad fleet request: {error}"})
