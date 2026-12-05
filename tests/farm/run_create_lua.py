@@ -1,0 +1,87 @@
+"""Profile creation (option B): real lua/farm_controller.lua (PC_ID=1) + real fleet.py + secret store + a small fake Violet.
+Needs `pip install lupa cryptography`. Run: python tests/farm/run_create_lua.py"""
+import json, os, sys, tempfile
+from lupa.lua51 import LuaRuntime
+HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.path.dirname(HERE))
+sys.path.insert(0, ROOT)
+from farm import FarmStore
+from fleet import Fleet
+from secrets_store import SecretStore
+
+src = open(os.path.join(ROOT, "lua", "farm_controller.lua"), encoding="utf-8").read().replace("local PC_ID         = 0", "local PC_ID         = 1", 1).replace("PASTE_PROXYCHECK_TOKEN", "tok")
+T = [1_700_000_000_000]
+farm = FarmStore(None, clock=lambda: T[0]); d = tempfile.mkdtemp()
+fl = Fleet(farm, SecretStore(os.path.join(d, "s.enc"), "tok")); fl.set_pc({"pc": 1, "sessions": 1})
+rows = [{"id": f"new{i}", "pw": f"PW{i}", "og": "o@x.com", "ogpw": "OG", "proxy": {"ip": "7.7.7.7" if i < 2 else "8.8.8.8", "port": "1080", "user": "pu", "pw": "pp"}} for i in range(3)]
+fl.secrets_import({"accounts": rows}); fl.prov_set({"action": "start", "pc": 1, "count": 3, "type": "socks5"})
+
+def py_post(url, body, auth):
+    assert auth == "Bearer tok", auth
+    data = json.loads(body)
+    if url.endswith("/api/fleet/hello"): return 200, json.dumps(fl.hello(data))
+    if url.endswith("/api/fleet/report"): return 200, json.dumps(fl.report(data))
+    return 404, "{}"
+
+lua = LuaRuntime(unpack_returned_tuples=True)
+lua.execute("""
+function setup(src)
+  W = { clock = 0, logs = {}, profs = { {id=100,name="tower"} }, proxies = {}, pending = {}, created = {}, cproxies = {}, nid = 200, terminated = false }
+  local core = { stage = { LOGIN = 1, FIELD = 2 } }
+  function core.get_update_time() return W.clock end
+  function core.log(m) W.logs[#W.logs+1] = m end
+  function core.log_error(m) W.logs[#W.logs+1] = "ERR " .. m end
+  function core.terminate() W.terminated = true end
+  function core.logout() end
+  core.http = { post = function(url, body, ct, headers, cb) W.q = { url=url, body=body, headers=headers, cb=cb } end }
+  core.login = { get_step = function() return 2 end, get_accounts = function() return {} end }
+  core.autochar = { get_classes = function() return {"Hero"} end, get_status = function() return {request="none"} end, create = function() return true end, cancel = function() end }
+  core.profiles = { list = function() return {{id=1,name="Hero"}} end, get_active = function() return nil end, switch = function() return true end }
+  core.object_manager = { get_local_player = function() return nil end }
+  core.game_profiles = {
+    get_current = function() return { id = 100, name = "tower" } end,
+    list = function() local o = {} for _, p in ipairs(W.profs) do o[#o+1] = { id=p.id, name=p.name, running = p.id == 100 } end return o end,
+    proxies = function() return W.proxies end,
+    get = function(id) return { id = id, running = id == 100 } end,
+    update = function() return nil, "invalid" end,
+    create_proxy = function(o) W.cproxies[#W.cproxies+1] = o; W.nid = W.nid + 1; W.pending[#W.pending+1] = { rid = W.nid, kind = "proxy", o = o }; return W.nid end,
+    create = function(o) W.created[#W.created+1] = o; W.nid = W.nid + 1; W.pending[#W.pending+1] = { rid = W.nid, kind = "profile", o = o }; return W.nid end,
+  }
+  local env = setmetatable({ core = core }, { __index = _G })
+  local f = assert(loadstring(src, "farm_controller")); setfenv(f, env); f(); W.env = env
+end
+function step(post)
+  W.clock = W.clock + 600
+  if W.q then local q = W.q; W.q = nil; local status, body = post(q.url, q.body, q.headers["Authorization"]); q.cb({ status = status, body = body }) end
+  W.env.on_tick(1)
+  local p = table.remove(W.pending, 1)
+  if p then
+    if p.kind == "proxy" then
+      local id = 50 + #W.proxies
+      W.proxies[#W.proxies+1] = { id = id, name = p.o.name, ip = p.o.ip, port = p.o.port }
+      W.env.on_game_profile_result(p.rid, { ok = true, proxy_id = id })
+    else
+      W.profs[#W.profs+1] = { id = 300 + #W.profs, name = p.o.name }
+      W.env.on_game_profile_result(p.rid, { ok = true, profile_id = 300 + #W.profs })
+    end
+  end
+end
+""")
+lua.eval("setup")(src); W = lua.eval("W"); step = lua.eval("step")
+for _ in range(400):
+    T[0] += 600; step(py_post)
+fails = []
+def check(c, m):
+    print(("PASS " if c else "FAIL ") + m)
+    if not c: fails.append(m)
+created = [dict(W.created[i]) for i in range(1, len(W.created) + 1)]
+proxies = [dict(W.cproxies[i]) for i in range(1, len(W.cproxies) + 1)]
+check([c["name"] for c in created] == ["new0", "new1", "new2"], f"3 profiles created, named by login: {[c['name'] for c in created]}")
+check(all(c["email"] == c["name"] and c["password"] == "PW" + c["name"][-1] for c in created), "email = login, stored password passed to core.game_profiles.create")
+check(len(proxies) == 2 and proxies[0]["username"] == "pu" and proxies[0]["type"] == "socks5", f"one proxy per distinct ip:port, with login ({len(proxies)})")
+check(created[0]["proxy_id"] == created[1]["proxy_id"] != created[2]["proxy_id"], "profiles 0 and 1 share their proxy, profile 2 uses the other")
+check(fl.f["prov"]["done"] == 3 and not fl.f["prov"]["on"], f"server saw 3 successes and stopped ({fl.f['prov']['done']})")
+logs = " ".join(str(W.logs[i]) for i in range(1, len(W.logs) + 1))
+check("PW0" not in logs and "pp" not in logs.split(), "no password in the controller log")
+check(all(fl.f["roster"][f"new{i}"]["profileId"] is not None for i in range(3)), "hello list links the new profiles to the roster")
+check(not any(str(W.logs[i]).startswith("ERR") and "launch of profile" not in str(W.logs[i]) for i in range(1, len(W.logs) + 1)), "no controller errors (the fake Violet cannot launch)")
+sys.exit(1 if fails else 0)
