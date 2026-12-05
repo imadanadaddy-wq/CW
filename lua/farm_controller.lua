@@ -320,7 +320,8 @@ local function finish_op(ok, err, msg)
         local text = msg and tostring(msg):sub(1, 200) or nil
         if not ok then log_once("op", "create " .. tostring(o.login) .. " failed: " .. tostring(err), 5000) end
         o.password = nil
-        st.outbox[#st.outbox + 1] = { event = "op_result", op = "create", login = o.login, ok = ok and true or false,
+        if ok then log("created profile " .. tostring(o.name or o.login) .. " id=" .. tostring(o.new_id) .. " proxy_id=" .. tostring(o.proxy_id) .. " settings=" .. tostring(o.settings)) end
+        st.outbox[#st.outbox + 1] = { event = "op_result", op = "create", login = o.login, ok = ok and true or false, profileId = o.new_id,
                                       error = (not ok) and tostring(err) or nil, message = (not ok) and text or nil }
         return
     end
@@ -339,7 +340,9 @@ function on_game_profile_result(request_id, result)
         if o.op == "create" then
             if o.stage == "mkproxy" then
                 o.stage, o.req, o.proxy_id = "mkprofile", nil, result.proxy_id   -- proxy exists now, create the profile with it
+                log("created proxy " .. tostring(o.proxy and o.proxy.ip) .. ":" .. tostring(o.proxy and o.proxy.port) .. " id=" .. tostring(result.proxy_id))
             else
+                o.new_id = result.profile_id
                 finish_op(true)
             end
             return
@@ -570,8 +573,13 @@ local function run_ops()
     if now_ms() - o.t > 45000 then return finish_op(false, "controller_timeout") end
     if o.op == "create" then
         if o.stage == "start" then
+            log("create op: " .. tostring(o.name or o.login))
             for _, p in ipairs(core.game_profiles.list() or {}) do        -- already there (e.g. an earlier timeout that went through)
-                if same_name(p.name, o.name or o.login) then return finish_op(true) end
+                if same_name(p.name, o.name or o.login) then
+                    o.new_id = p.id
+                    log("profile already exists: " .. tostring(p.name) .. " id=" .. tostring(p.id) .. " (skipped)")
+                    return finish_op(true)
+                end
             end
             o.stage = "mkprofile"
             local px = o.proxy
