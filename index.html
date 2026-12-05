@@ -1351,6 +1351,7 @@
       '<button type="button" class="mini" data-act="close" style="margin-left:auto" aria-label="닫기">✕</button></div>' +
       '<div class="row"><span>자리</span>' + (g.seat ? "PC" + g.seat.split("-")[0] + " · 세션 " + g.seat : g.state === "ok" ? "없음 (세션이 모자라요 · PART에서 세션 추가)" : "없음 (빠짐)") + "</div>" +
       '<div class="row"><span>계정</span><span style="display:inline-block;vertical-align:top">' + (accts || "-") + (short ? '<br><span class="c-warn">' + (3 - g.accounts.length) + "자리 비었어요</span>" : "") + "</span></div>" +
+      g.accounts.filter((m) => m.launchMsg).map((m) => '<div class="row"><span>실행 실패</span>' + esc(m.login) + ' <span class="fkv">' + hhmm(m.launchMsg.t) + " · " + esc(m.launchMsg.error) + '</span><br><span class="c-warn" style="word-break:break-word">' + esc(m.launchMsg.msg || "(Violet이 보낸 문구 없음)") + "</span></div>").join("") +
       '<div class="row"><span>프록시</span>' + (g.proxy ? '<span class="mono' + (g.proxyBad ? " c-bad" : "") + '">' + esc(g.proxy) + "</span>" + (g.proxyBad ? ' <span class="c-bad">(밴)</span>' : "") + (g.proxyLinked ? "" : ' <span class="c-warn" title="Violet 프록시 목록에 같은 IP:PORT가 없어요">⚠</span>') +
         '<button type="button" class="mini" data-act="' + (g.proxyBad ? "punban" : "pban") + '">' + (g.proxyBad ? "밴 해제" : "밴") + "</button>" : '<span class="c-bad">없음</span>') + "</div>" +
       '<div class="acts"><button type="button" data-act="release">이 그룹 해제</button>' +
