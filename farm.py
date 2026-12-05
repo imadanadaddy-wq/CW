@@ -60,7 +60,30 @@ class FarmStore:
         self._io_lock = threading.Lock()      # file writes happen outside the state lock
         self._seq = 0
         self._written = 0
+        self.persist = {"loaded": False, "writeError": None, "writtenAt": None}
         self.s = self._load()
+        self.probe()
+
+    def probe(self) -> None:
+        # Try one real write at start-up so an unwritable volume shows in the log and in /api/health at once.
+        if self._path:
+            self._write_text(json.dumps(self.s, ensure_ascii=False))
+
+    def _write_text(self, text: str) -> bool:
+        try:
+            os.makedirs(os.path.dirname(self._path) or ".", exist_ok=True)
+            tmp = self._path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as handle:
+                handle.write(text)
+            os.replace(tmp, self._path)      # atomic: a crash mid-write never corrupts the file
+            self.persist["writeError"], self.persist["writtenAt"] = None, self._clock()
+            return True
+        except OSError as exc:
+            msg = f"{type(exc).__name__}: {exc}"
+            if msg != self.persist["writeError"]:
+                print(f"farm state NOT saved: {msg}", flush=True)
+            self.persist["writeError"] = msg
+            return False
 
     # ------------------------------------------------------------------ persistence
     def _load(self) -> dict:
@@ -69,6 +92,7 @@ class FarmStore:
             try:
                 with open(self._path, encoding="utf-8") as handle:
                     data = json.load(handle)
+                self.persist["loaded"] = True
             except (OSError, json.JSONDecodeError):
                 data = {}
         if not isinstance(data, dict):
@@ -103,15 +127,8 @@ class FarmStore:
         with self._io_lock:
             if seq < self._written:
                 return                       # a newer snapshot is already on disk
-            try:
-                os.makedirs(os.path.dirname(self._path) or ".", exist_ok=True)
-                tmp = self._path + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as handle:
-                    handle.write(text)
-                os.replace(tmp, self._path)  # atomic: a crash mid-write never corrupts the file
+            if self._write_text(text):
                 self._written = seq
-            except OSError:
-                pass
 
     def flush_now(self) -> None:
         with self._lock:
