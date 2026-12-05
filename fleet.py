@@ -321,12 +321,19 @@ class Fleet:
 
     def _free_accounts(self) -> list:
         grouped = self._grouped()
-        return [x for x in self.f["order"] if x in self.f["roster"] and x not in grouped and not self._acct_bad(x)]
+        free = [x for x in self.f["order"] if x in self.f["roster"] and x not in grouped and not self._acct_bad(x)]
+        if self.sec and self.sec.ready:      # new groups should be made of accounts that can actually be created: stored password, no Violet profile yet
+            free.sort(key=lambda x: 0 if self.sec.account_credentials(x) and self.f["roster"][x].get("profileId") is None
+                      else 1 if self.sec.account_credentials(x) else 2)
+        return free
 
     def _free_proxies(self) -> list:
         taken = {g["proxy"] for g in self.f["groups"]}
         bad = self.f["proxyBad"]
-        return [p for p in self.f["proxyPool"] if p not in taken and p not in bad]
+        free = [p for p in self.f["proxyPool"] if p not in taken and p not in bad]
+        if self.sec and self.sec.ready:      # prefer proxies whose login is stored
+            free.sort(key=lambda p: 0 if self.sec.proxy_credentials(p) else 1)
+        return free
 
     def _set_group_proxy(self, g: dict, label: str) -> None:
         g["proxy"] = label
