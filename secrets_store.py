@@ -31,7 +31,8 @@ class SecretStore:
         self.path = path
         self._lock = threading.Lock()
         self.data = {"accounts": {}, "proxies": {}}
-        self.error: str | None = None
+        self.error: str | None = None          # fatal: no key, no library, or a file that cannot be decrypted (never overwritten)
+        self.write_error: str | None = None    # the last write failed (full / read-only volume); cleared by the next good write
         self._fernet = None
         if not secret:
             self.error = "no SECRETS_KEY / PROXYCHECK_TOKEN"
@@ -71,9 +72,10 @@ class SecretStore:
                 fh.write(self._fernet.encrypt(json.dumps(self.data).encode()))
             os.chmod(tmp, 0o600)
             os.replace(tmp, self.path)
+            self.write_error = None
             return True
         except OSError as exc:
-            self.error = f"write failed: {exc.__class__.__name__}"
+            self.write_error = f"write failed: {exc.__class__.__name__}"      # not fatal: the next write may work again
             return False
 
     # ---- write
@@ -92,10 +94,12 @@ class SecretStore:
                 label = _s(p.get("label"))
                 if not label:
                     continue
+                if label in self.data["proxies"] and not _s(p.get("user")) and not _s(p.get("pw")):
+                    continue                 # a bare IP:PORT line must not wipe a stored proxy login
                 self.data["proxies"][label] = {"user": _s(p.get("user")), "pw": _s(p.get("pw"))}
                 npx += 1
             if not self._save():
-                return {"error": "secret store write failed: " + (self.error or "?")}
+                return {"error": "secret store write failed: " + (self.write_error or "?")}
         return {"ok": True, "accounts": na, "proxies": npx}
 
     def forget(self, logins=None, labels=None) -> None:
@@ -114,5 +118,5 @@ class SecretStore:
         return self.data["proxies"].get(label)
 
     def counts(self) -> dict:
-        return {"ready": self.ready, "error": self.error, "accounts": len(self.data["accounts"]),
+        return {"ready": self.ready, "error": self.error or self.write_error, "accounts": len(self.data["accounts"]),
                 "proxies": len(self.data["proxies"])}

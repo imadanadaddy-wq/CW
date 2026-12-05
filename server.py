@@ -50,7 +50,11 @@ MAX_POST_BYTES = 64 * 1024
 MAX_LIST_POST_BYTES = 2 * 1024 * 1024      # pasted account / proxy lists (ids and host:port only) can be long
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 PAGE_SECURITY_POLICY = ("default-src 'self'; style-src 'unsafe-inline' https://cdn.jsdelivr.net; font-src https://cdn.jsdelivr.net; "
-                        "script-src 'unsafe-inline'")          # jsdelivr: only the Pretendard font stylesheet and its font files
+                        "script-src 'unsafe-inline'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'")
+# jsdelivr: only the Pretendard font stylesheet and its font files. frame-ancestors / X-Frame-Options: the dashboard has buttons that
+# stop or start the whole fleet, so it must never be drawn inside another site's frame.
+PAGE_HEADERS = {"Content-Security-Policy": PAGE_SECURITY_POLICY, "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer"}
+REQUEST_TIMEOUT_S = 30                     # a client that opens a connection and then sends nothing does not keep a thread for ever
 
 OLD_DEFAULT_HEADERS = ["상품명", "수량", "재고", "용적", "기타1", "기타2", "기타3", "기타4"]
 DEFAULT_HEADERS = ["계정 ID", "계정 PW", "이메일 ID", "이메일 PW", "프록시 IP", "프록시 PORT", "프록시 ID", "프록시 PW"]
@@ -161,6 +165,8 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                  unlock: Unlocker | None = None, shell: bytes | None = None, logo: bytes | None = None,
                  fleet: Fleet | None = None):
     class Handler(BaseHTTPRequestHandler):
+        timeout = REQUEST_TIMEOUT_S
+
         def log_message(self, format, *args):
             pass  # request lines would otherwise be written to stderr
 
@@ -169,6 +175,7 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", cache)
+            self.send_header("X-Content-Type-Options", "nosniff")
             for name, value in (extra or {}).items():
                 self.send_header(name, value)
             if allow_origin:
@@ -231,8 +238,7 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 # With an unlock pattern configured the public page is just the logo; the dashboard
                 # itself is only served to a caller that already holds the token (/api/app).
                 body = shell if unlock is not None and shell is not None else page
-                return self._send_bytes(200, "text/html; charset=utf-8", body,
-                                        {"Content-Security-Policy": PAGE_SECURITY_POLICY})
+                return self._send_bytes(200, "text/html; charset=utf-8", body, PAGE_HEADERS)
             if parsed.path in ("/favicon.png", "/favicon.ico"):
                 icon = _asset("favicon.png")
                 if icon:
@@ -242,8 +248,7 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
             if parsed.path == "/api/app":
                 if not self._authorized():
                     return self._send(401, {"error": "unauthorized"})
-                return self._send_bytes(200, "text/html; charset=utf-8", page,
-                                        {"Content-Security-Policy": PAGE_SECURITY_POLICY})
+                return self._send_bytes(200, "text/html; charset=utf-8", page, PAGE_HEADERS)
             if parsed.path == "/setup.cmd" and setup_script is not None:
                 # Public on purpose: the script holds no secrets and is fetched on a fresh PC.
                 return self._send_bytes(200, "application/octet-stream", setup_script,
