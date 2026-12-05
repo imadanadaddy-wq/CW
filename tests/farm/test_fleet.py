@@ -585,7 +585,7 @@ class Provisioning(unittest.TestCase):
         g1 = sorted(fl.f["groups"], key=lambda g: (g["bundle"], g["n"]))[0]
         ops = [fl._create_ops(1)[0] for _ in range(3)]
         self.assertEqual([o["login"] for o in ops], g1["accounts"])        # the whole first group, nothing from the second
-        self.assertEqual([o["name"] for o in ops], [f"{fl._gname(g1)}_{l}" for l in g1["accounts"]])
+        self.assertEqual([o["name"] for o in ops], [f"{fl._gname(g1)}-{c}" for c in "ABC"])
         host, _, port = g1["proxy"].rpartition(":")
         self.assertEqual(ops[0]["proxy"]["ip"], host)
         self.assertTrue(ops[0]["proxy"]["user"].startswith("pu") and ops[0]["password"].startswith("PW"))
@@ -593,17 +593,25 @@ class Provisioning(unittest.TestCase):
         self.assertFalse(fl.f["prov"]["on"])
         self.assertEqual(fl.f["prov"]["left"], 0)
 
-    def test_hourly_cap_and_names_with_group_prefix_link_back(self):
+    def test_hourly_cap_and_profile_is_linked_by_reported_id_or_remembered_name(self):
         farm, fl, clock, store = self._fl()
         fl.prov_set({"action": "start", "pc": 1, "count": 2, "type": "http"})
         fl.f["prov"]["times"] = [clock.t - 1000] * fl_prov_cap()
         self.assertEqual(fl._create_ops(1), [])                            # 25 creates in the last hour: wait
         clock.t += 3_700_000
         op = fl._create_ops(1)[0]
-        fl.hello({"pc": 1, "profiles": [{"id": 5, "name": op["name"], "running": False}], "proxies": [], "classes": [], "stage": "FIELD"})
-        self.assertEqual(fl.f["roster"][op["login"]]["profileId"], 5)      # "1-1_acc0" is recognised as acc0
-        clock.t += 200_000
-        self.assertNotIn(op["login"], [o["login"] for o in (fl._create_ops(1) for _ in range(5)) for o in o])
+        self.assertTrue(op["name"].endswith("-A"))
+        fl.report({"pc": 1, "event": "op_result", "op": "create", "login": op["login"], "ok": True, "profileId": 5})
+        self.assertEqual(fl.f["roster"][op["login"]]["profileId"], 5)      # linked straight from the reported id
+        self.assertEqual(fl.f["roster"][op["login"]]["profName"], op["name"])
+        fl.f["roster"][op["login"]]["profileId"] = None                     # e.g. the id was lost: the remembered name finds it again
+        fl.hello({"pc": 1, "profiles": [{"id": 9, "name": op["name"], "running": False}], "proxies": [], "classes": [], "stage": "FIELD"})
+        self.assertEqual(fl.f["roster"][op["login"]]["profileId"], 9)
+
+    def test_settings_profiles_read_by_the_tower_are_offered(self):
+        farm, fl, clock, store = self._fl()
+        fl.hello({"pc": 1, "profiles": [], "proxies": [], "classes": [], "stage": "FIELD", "settingsProfiles": ["Classic A", "Classic B"]})
+        self.assertEqual(fl._prov_status()["settingsList"], ["Classic A", "Classic B"])
 
     def test_new_groups_prefer_accounts_and_proxies_with_stored_credentials(self):
         import tempfile

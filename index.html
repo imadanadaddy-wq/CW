@@ -275,12 +275,12 @@
         <div class="fkv msg" id="fleet-import-msg" role="status"></div>
       </div>
       <div class="panel" id="prov-panel">
-        <div class="fkv" style="margin-bottom:8px">Violet 프로필 만들기 (그룹 단위 · 이름 \"묶음-세션_계정ID\" · 그룹의 프록시 사용 · 시간당 25개 · 계정당 500개 한도)</div>
+        <div class="fkv" style="margin-bottom:8px">Violet 프로필 만들기 (그룹 단위 · 이름 묶음-세션-A/B/C 예: 1-1-A · 그룹의 프록시 사용 · 시간당 25개 · 계정당 500개 한도)</div>
         <div class="fleet-add">
           <label class="fkv" for="prov-pc">PC</label><input id="prov-pc" class="findin" type="number" min="1" value="1" style="width:70px">
           <label class="fkv" for="prov-count">그룹 수</label><input id="prov-count" class="findin" type="number" min="1" max="500" value="1" style="width:80px">
           <label class="fkv" for="prov-type">프록시 종류</label><select id="prov-type"><option value="socks5">socks5</option><option value="http">http</option></select>
-          <label class="fkv" for="prov-settings">설정 프로필 이름</label><input id="prov-settings" class="findin" type="text" placeholder="예: Classic 기본" style="width:150px">
+          <label class="fkv" for="prov-settings">설정 프로필 (타워가 읽은 목록)</label><select id="prov-settings" style="max-width:200px"><option value="">(지정 안 함)</option></select>
           <button id="prov-go" class="go" type="button">생성 시작</button>
           <button id="prov-stop" type="button">중지</button>
         </div>
@@ -1213,6 +1213,15 @@
     put("proxy-clean", cleanBtn("bad", "밴/오류 프록시 삭제", p.bad, "c-bad") + cleanBtn("unplaced", "미사용 프록시 삭제", p.unused, "c-warn") + cleanBtn("unlinked", "Violet에 없는 프록시 삭제", p.violet ? p.unlinked : "-", "c-warn") +
       cleanBtn("not_in", "붙여넣은 목록에 없는 프록시 삭제", pasted("proxies"), "c-dim") + cleanBtn("all", "전체 삭제", p.total, "c-bad"));
     const pv = st.prov;
+    if (pv) {                       // settings profiles the tower reported: rebuild the dropdown only when the list changed
+      const sel = $("prov-settings"), key = (pv.settingsList || []).join("\u0001");
+      if (sel.dataset.key !== key) {
+        const keep = sel.value;
+        sel.innerHTML = '<option value="">(지정 안 함)</option>' + (pv.settingsList || []).map((n) => '<option value="' + esc(n) + '">' + esc(n) + "</option>").join("");
+        sel.dataset.key = key;
+        if ((pv.settingsList || []).includes(keep)) sel.value = keep;
+      }
+    }
     if (pv) put("prov-status", !pv.store.ready ? "비밀 저장소 사용 불가: " + esc(pv.store.error || "?") :
       "저장된 계정 " + pv.store.accounts + " · 프록시 " + pv.store.proxies + " · 그룹 " + pv.groups + "개 · 그룹 안 프로필 없는 저장 계정 " + pv.waiting +
       " · " + (pv.on ? "진행 중: PC" + pv.pc + " 남은 그룹 " + pv.left + (pv.settings ? " · 설정 프로필 " + esc(pv.settings) : "") : "멈춤") + " · 완료 " + pv.done + " · 최근 1시간 " + pv.hour + "/" + pv.hourMax +
