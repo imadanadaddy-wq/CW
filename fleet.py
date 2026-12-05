@@ -664,8 +664,18 @@ class Fleet:
                     names.setdefault(bare_login(str(p["name"])), []).append(p)
         marked = cleared = ambiguous = 0
         roster = self.f["roster"]
+        def mask_of(p):
+            nm = str(p.get("name") or "")
+            return str(p.get("email") or "") or (nm if "***" in nm else "")
+        masked = [p for p in profs[:2000] if isinstance(p, dict) and mask_of(p)]
         for login, ent in roster.items():
             cards = names.get(ent.get("profName") or login)
+            if not cards and masked and "@" in login:
+                # unnamed / differently named profiles carry only a masked e-mail ("ab***@example.com"): usable only when it fits exactly one
+                # roster login AND exactly one card
+                cand = [p for p in masked if mask_match(mask_of(p), login)]
+                if len(cand) == 1 and sum(1 for l in roster if mask_match(mask_of(cand[0]), l)) == 1:
+                    cards = cand
             if not cards:
                 continue
             if len(cards) > 1:

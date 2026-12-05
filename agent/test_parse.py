@@ -35,7 +35,9 @@ def profiles_page(t):
     return ("<body><h2>2</h2><span>" + t["online"] + "</span><p>" + t["slots"] + "</p><div>Profiles 32</div><div>" + t["warn"] + "</div><div class=grid>"
             + card(t, "타워", "kin***@yahoo.com", f'<span>{t["stable"]}</span><span>200.203.5.165:5432</span>')
             + card(t, "2", "koc***@outlook.kr", f'<span>{t["stable"]}</span><span>Auto</span><span>{t["pc"]}</span><span>200.203.7.194:5432</span>')
-            + card(t, "2-1", "eun***@naver.com", ban + f'<span>{t["stable"]}</span>') + "</div></body>")
+            + card(t, "2-1", "eun***@naver.com", ban + f'<span>{t["stable"]}</span>')
+            + f'<div class=card><div>실행중</div><small>run***@x.com</small><div><button>Edit</button><button>Delete</button><button>Stop</button></div></div>'
+            + "</div></body>")
 
 
 with sync_playwright() as p:
@@ -50,7 +52,8 @@ with sync_playwright() as p:
         r = v.read_profiles(pg)
         assert r["slots"] == {"total": 207, "used": 0}, (lang, r["slots"])
         ps = r["profiles"]
-        assert [x["name"] for x in ps] == ["타워", "2", "2-1"], (lang, ps)
+        assert [x["name"] for x in ps] == ["타워", "2", "2-1", "실행중"], (lang, ps)       # the card with no Launch button is read too
+        assert r["expected"] == 32, (lang, r["expected"])
         assert ps[0]["email"] == "kin***@yahoo.com" and ps[0]["proxy"] == "200.203.5.165:5432" and not ps[0]["banned"], (lang, ps[0])
         assert ps[1]["auto"] and ps[1]["pcBadge"] == t["pc"] and not ps[1]["banned"], (lang, ps[1])
         assert ps[2]["banned"] and "blocked" in ps[2]["ban"] and "2026-12-03 21:27:52" in ps[2]["ban"], (lang, ps[2])
@@ -64,6 +67,8 @@ dump = {"computers": [{"name": "1", "online": True, "profiles": [
     {"name": "2", "online": False}]}
 pl = v.build_payload(dump)
 assert pl == {"computers": [{"name": "1", "online": True}, {"name": "2", "online": False}],
-              "profiles": [{"name": "a1", "banned": False, "ban": ""}, {"name": "a2", "banned": True, "ban": "blocked"}], "complete": True}, pl
-assert "x***" not in str(pl) and "1.2.3.4" not in str(pl)
+              "profiles": [{"name": "a1", "email": "x***@y.com", "banned": False, "ban": ""}, {"name": "a2", "email": "z***@y.com", "banned": True, "ban": "blocked"}], "complete": True}, pl
+assert "1.2.3.4" not in str(pl)       # proxies are not sent; the masked e-mail is (ab***@x.com), as the site shows it
+dump["computers"][0]["expected"] = 3                    # the page says 3 profiles, we read 2
+assert v.build_payload(dump)["complete"] is False
 print("OK: English and Korean pages -> computers (with links), slots, profiles, proxy, Auto, on-PC badge, ban text, login check")
