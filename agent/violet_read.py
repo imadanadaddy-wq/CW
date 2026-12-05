@@ -17,19 +17,33 @@ import time
 
 EMAIL = re.compile(r"[A-Za-z0-9._-]+\*{2,}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 PROXY = re.compile(r"(?<![\d.])\d{1,3}(?:\.\d{1,3}){3}:\d{2,5}(?!\d)")
-SLOTS = re.compile(r"세션 슬롯\s*(\d+)개\s*중\s*(\d+)개")
+# The site is English by default and can be switched to Korean: every word we look for is listed in both.
+SLOTS_EN = re.compile(r"(\d+)\s+of\s+(\d+)\s+session slots", re.I)
+SLOTS_KO = re.compile(r"세션 슬롯\s*(\d+)개\s*중\s*(\d+)개")
+OPEN = ["Open", "열기"]
+LAUNCH = ["Launch", "실행"]
+ONLINE, OFFLINE = ["Online", "온라인"], ["Offline", "오프라인"]
+LAST_SEEN = ("Last seen", "마지막 접속")
+BAN_START = ("Reported suspension", "보고된 정지")
+BAN_END = ("Reported:", "보고 시각")
+HOME_MARKS = ["My computers", "My Computers", "내 컴퓨터"]
+ACTION_WORDS = {"Launch", "실행", "Edit", "수정", "Delete", "삭제"}
 
-# Find the "card" of every button whose text is `label`: climb to the biggest ancestor that still contains
+# Find the "card" of every button/link whose text is one of `labels`: climb to the biggest ancestor that still contains
 # exactly one such button. Text-based on purpose: layouts may differ per computer, the words do not.
-JS_CARDS = """(label) => {
-  const isBtn = (x) => (x.innerText || '').trim() === label;
-  const all = [...document.querySelectorAll('button, a, [role=button]')].filter(isBtn);
-  return all.map((b) => {
+# Also returns the card's link to a computer page (…/?computer=ID) when it has one.
+JS_CARDS = """(labels) => {
+  const sel = 'button, a, [role=button]';
+  // a link wrapping a button counts once: only the innermost element carrying the label is a "button"
+  const isBtn = (x) => labels.includes((x.innerText || '').trim()) && ![...x.querySelectorAll(sel)].some((y) => labels.includes((y.innerText || '').trim()));
+  return [...document.querySelectorAll(sel)].filter(isBtn).map((b) => {
     let el = b;
-    while (el.parentElement && [...el.parentElement.querySelectorAll('button, a, [role=button]')].filter(isBtn).length === 1) el = el.parentElement;
-    return el.innerText;
+    while (el.parentElement && [...el.parentElement.querySelectorAll(sel)].filter(isBtn).length === 1) el = el.parentElement;
+    const a = b.closest('a[href*="computer="]') || el.querySelector('a[href*="computer="]');
+    return { text: el.innerText, href: a ? a.href : '' };
   });
 }"""
+JS_HAS_COMPUTER_LINK = "() => document.querySelectorAll('a[href*=\"computer=\"]').length"
 
 
 def lines(text):
@@ -39,8 +53,8 @@ def lines(text):
 def parse_computer(text):
     ls = lines(text)
     name = ls[0] if ls else ""
-    online = any(l == "온라인" for l in ls) and not any(l == "오프라인" for l in ls)
-    last = next((l for l in ls if l.startswith("마지막 접속")), "")
+    online = any(l in ONLINE for l in ls) and not any(l in OFFLINE for l in ls)
+    last = next((l for l in ls if l.startswith(LAST_SEEN)), "")
     return {"name": name, "online": online, "lastSeen": last}
 
 
@@ -53,44 +67,67 @@ def parse_profile(text):
         ls = [ls[0]] + [l.replace(email, " ") for l in ls[1:]]
     ban, in_ban = [], False
     for l in ls:
-        if l.startswith("보고된 정지") or ("blocked" in l.lower() and not ban):
+        if l.startswith(BAN_START) or ("blocked" in l.lower() and not ban):
             in_ban = True
         if in_ban:
             ban.append(l)
-            if l.startswith("보고 시각"):
+            if l.startswith(BAN_END):
                 in_ban = False
-    skip = {name, "실행", "수정", "삭제", "수정삭제실행"} | set(ban)
-    rest = " ".join(l for l in ls if l not in skip)        # chips may arrive as separate lines or on one line
+    skip = {name} | ACTION_WORDS | set(ban)
+    rest = " ".join(l for l in ls if l not in skip)
+    for w in sorted(ACTION_WORDS, key=len, reverse=True):      # action buttons glued onto one line ("EditDeleteLaunch")
+        rest = rest.replace(w, " ")
+    rest = " ".join(rest.split())
     m = PROXY.search(rest)
-    badges = [t for t in re.split(r"\s+", PROXY.sub(" ", rest)) if t]
     return {"name": name, "email": email, "banned": bool(ban), "ban": " ".join(ban),
-            "auto": "Auto" in rest, "pcBadge": (re.search(r"\d+에서", rest) or [""])[0],
-            "proxy": m.group(0) if m else "", "badges": badges}
+            "auto": "Auto" in rest, "pcBadge": (re.search(r"\bon \d+\b|\d+에서", rest) or [""])[0],
+            "proxy": m.group(0) if m else "", "rest": rest}
 
 
 def read_computers(page):
-    return [parse_computer(t) for t in page.evaluate(JS_CARDS, "열기")]
+    out = []
+    for c in page.evaluate(JS_CARDS, OPEN):
+        item = parse_computer(c["text"]); item["href"] = c["href"]
+        out.append(item)
+    return out
 
 
 def read_profiles(page):
     body = page.inner_text("body")
-    m = SLOTS.search(body)
-    notes = [l for l in lines(body) if "설정되지 않았" in l or "오프라인" in l and "컴퓨터" in l]
-    return {"slots": {"total": int(m.group(1)), "used": int(m.group(2))} if m else None, "notes": notes,
-            "profiles": [parse_profile(t) for t in page.evaluate(JS_CARDS, "실행")]}
+    m, k = SLOTS_EN.search(body), SLOTS_KO.search(body)
+    slots = {"total": int(m.group(2)), "used": int(m.group(1))} if m else {"total": int(k.group(1)), "used": int(k.group(2))} if k else None
+    notes = [l for l in lines(body) if "game path" in l.lower() or "설정되지 않았" in l]
+    return {"slots": slots, "notes": notes, "profiles": [parse_profile(c["text"]) for c in page.evaluate(JS_CARDS, LAUNCH)]}
+
+
+def logged_in(page):
+    try:
+        if page.evaluate(JS_HAS_COMPUTER_LINK) > 0:
+            return True
+        body = page.inner_text("body")
+        return any(mark in body for mark in HOME_MARKS)
+    except Exception:
+        return False
 
 
 def wait_login(page, minutes=10):
     print("Firefox가 열렸습니다. Violet에 로그인해 주세요 (비밀번호는 이 프로그램이 다루지 않습니다)...")
     end = time.time() + minutes * 60
     while time.time() < end:
-        try:
-            if "내 컴퓨터" in page.inner_text("body"):
-                return True
-        except Exception:
-            pass
+        if logged_in(page):
+            return True
         time.sleep(1.5)
     return False
+
+
+def open_computer(page, base, comp, index):
+    if comp.get("href"):
+        page.goto(comp["href"])
+    else:
+        page.goto(base); time.sleep(2)
+        page.locator(", ".join(f"button:text-is('{w}'), a:text-is('{w}')" for w in OPEN)).nth(index).click()
+    page.wait_for_selector(", ".join(f"button:text-is('{w}'), a:text-is('{w}')" for w in LAUNCH), timeout=25000)
+    time.sleep(2)
 
 
 def main():
@@ -106,22 +143,27 @@ def main():
         page.goto(a.url)
         if not wait_login(page):
             print("로그인이 확인되지 않아 종료합니다."); ctx.close(); return 1
-        time.sleep(2)
+        time.sleep(3)
         comps = read_computers(page)
+        print(f"컴퓨터 {len(comps)}대 발견:", ", ".join(c["name"] + ("(온라인)" if c["online"] else "(오프라인)") for c in comps))
         dump = {"readAt": int(time.time()), "computers": []}
         for i, c in enumerate(comps):
-            item = dict(c)
+            item = {k: v for k, v in c.items() if k != "href"}
             if c["online"] or a.all:
-                page.goto(a.url); page.wait_for_selector("text=내 컴퓨터"); time.sleep(1)
-                page.locator("button:text-is('열기'), a:text-is('열기')").nth(i).click()
-                page.wait_for_selector("text=프로필", timeout=20000); time.sleep(2)
-                item.update(read_profiles(page))
+                try:
+                    open_computer(page, a.url, c, i)
+                    item.update(read_profiles(page))
+                except Exception as exc:
+                    item["error"] = str(exc)[:200]
             dump["computers"].append(item)
         ctx.close()
     with open(a.out, "w", encoding="utf-8") as f:
         json.dump(dump, f, ensure_ascii=False, indent=1)
     for c in dump["computers"]:
         ps = c.get("profiles", [])
+        if c.get("error"):
+            print(f"컴퓨터 {c['name']}: 읽기 실패 - {c['error']}")
+            continue
         print(f"컴퓨터 {c['name']}: {'온라인' if c['online'] else '오프라인'}  프로필 {len(ps)}개  밴 {sum(1 for x in ps if x['banned'])}개")
     print("저장:", a.out, "(마스킹된 이메일과 프로필 이름만 들어 있습니다)")
     return 0
