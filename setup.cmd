@@ -31,6 +31,11 @@ $ErrorActionPreference = 'Stop'
 # vendor changes its certificate and you have checked the new one yourself.
 $RequireValidSignature = $true
 
+# Programs to open when the installs are done. Each entry is matched against the names
+# of Start Menu and desktop shortcuts, so no install path is assumed. Whether these
+# installers create a shortcut in silent mode is NOT confirmed; the log says if none is found.
+$LaunchAfterInstall = @('FixPing', 'Nexon Launcher')
+
 # Order here is the install order. Edit Url to change a download source.
 #
 # Url         where the installer is downloaded from. '' means unset: the file must
@@ -228,6 +233,31 @@ foreach ($package in $Packages) {
     }
     Write-Log ("{0}  {1}  {2}" -f $status, $package.Name, $detail)
     $results += [pscustomobject]@{ Name = $package.Name; Status = $status; Detail = $detail }
+}
+
+# Open the listed programs through their shortcuts. explorer.exe hands the shortcut to the
+# signed-in user's desktop shell, so the program does not inherit this script's
+# administrator rights.
+$shortcutFolders = @(
+    [Environment]::GetFolderPath('CommonPrograms'),
+    [Environment]::GetFolderPath('Programs'),
+    [Environment]::GetFolderPath('CommonDesktopDirectory'),
+    [Environment]::GetFolderPath('DesktopDirectory')
+) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+foreach ($name in $LaunchAfterInstall) {
+    $shortcut = Get-ChildItem -LiteralPath $shortcutFolders -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue |
+        Where-Object { $_.BaseName -like "*$name*" -and $_.BaseName -notlike '*uninstall*' } |
+        Select-Object -First 1
+    if ($null -eq $shortcut) {
+        Write-Log ("LAUNCH  {0}  no shortcut found, open it from the Start Menu" -f $name)
+        continue
+    }
+    try {
+        Start-Process -FilePath 'explorer.exe' -ArgumentList ('"{0}"' -f $shortcut.FullName)
+        Write-Log ("LAUNCH  {0}  opened {1}" -f $name, $shortcut.FullName)
+    } catch {
+        Write-Log ("LAUNCH  {0}  failed: {1}" -f $name, $_.Exception.Message)
+    }
 }
 
 Write-Log '--- Summary ---'
