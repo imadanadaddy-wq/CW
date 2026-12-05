@@ -1116,6 +1116,8 @@ class Fleet:
             login = str(body.get("login") or "")
             if ok:
                 self.f["prov"]["done"] += 1
+                pid = body.get("profileId")
+                self.f["prov"]["err"] = f"{login}: 프로필 id {pid if isinstance(pid, (int, float)) else '?'} 생성 보고"
                 return
             err, text = str(body.get("error") or "?")[:40], str(body.get("message") or "")[:200]
             self.f["prov"]["err"] = f"{login}: {err}" + (f" | {text}" if text else "")
