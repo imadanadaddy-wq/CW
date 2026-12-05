@@ -190,18 +190,17 @@ class ProxyPool(unittest.TestCase):
         self.assertEqual(r["total"], 2)
         self.assertIn("error", fl.roster_action({"login": "user0@mail.com", "action": "set_proxy", "proxy": "1.1.1.1:1"}))
         self.assertTrue(fl.roster_action({"login": "user0@mail.com", "action": "set_proxy", "proxy": "9.9.9.1:8080"})["ok"])
-        self.assertEqual(fl.public_state()["roster"][0]["proxy"], "9.9.9.1:8080")
+        self.assertEqual(fl.f["roster"]["user0@mail.com"]["proxy"], "9.9.9.1:8080")
         fl.set_proxy_pool({"proxies": ["9.9.9.1:8080"], "mode": "remove"})
-        st = fl.public_state()
-        self.assertEqual(st["proxyPool"], ["9.9.9.2:81"])
-        self.assertEqual(st["roster"][0]["proxy"], "")            # removed from the pool -> cleared from the account
+        self.assertEqual(fl.f["proxyPool"], ["9.9.9.2:81"])
+        self.assertEqual(fl.f["roster"]["user0@mail.com"]["proxy"], "")            # removed from the pool -> cleared from the account
 
     def test_import_without_proxy_keeps_the_chosen_one(self):
         farm, fl, _ = make()
         fl.set_proxy_pool({"proxies": ["9.9.9.1:8080"]})
         fl.roster_action({"login": "user0@mail.com", "action": "set_proxy", "proxy": "9.9.9.1:8080"})
         fl.import_roster({"accounts": [{"id": "user0@mail.com"}]})
-        self.assertEqual(fl.public_state()["roster"][0]["proxy"], "9.9.9.1:8080")
+        self.assertEqual(fl.f["roster"]["user0@mail.com"]["proxy"], "9.9.9.1:8080")
 
     def test_span_covers_the_day(self):
         farm, fl, _ = make()
@@ -215,46 +214,335 @@ class Groups(unittest.TestCase):
         fl.set_proxy_pool({"proxies": [f"9.9.9.{i}:80" for i in range(proxies)]})
         return farm, fl
 
-    def test_auto_group_blocks_and_proxy_follow(self):
-        farm, fl = self.setup(accounts=10, proxies=5)
-        self.assertIn("error", fl.auto_group({"unit": 2}))
-        r = fl.auto_group({"unit": 3})
-        self.assertEqual(r["created"], 3)                       # 10 accounts -> 3 trios, 5 proxies -> block of 3
-        self.assertEqual((r["leftAccounts"], r["leftProxies"]), (1, 2))
-        st = fl.public_state("manage")
-        self.assertEqual({g["bundle"] for g in st["groups"]}, {1})
-        self.assertTrue(all(m["proxy"] for m in st["roster"][:9]))
-        self.assertNotIn(st["roster"][9]["proxy"], st["proxyPool"])
-        self.assertIn("error", fl.roster_action({"login": "user0@mail.com", "action": "set_proxy", "proxy": "9.9.9.4:80"}))
+    def create(self, fl, **counts):
+        return fl.group_action({"action": "create", **counts})
+
+    def names(self, fl):
+        return [f"{g['bundle']}-{g['n']}" for g in fl.f["groups"]]
+
+    def test_create_makes_only_what_was_asked(self):
+        farm, fl = self.setup(accounts=20, proxies=6, sessions=6)
+        r = self.create(fl, b3=1, b1=1)
+        self.assertEqual((r["ok"], r["created"], r["bundles"]), (True, 4, 2))
+        self.assertEqual(self.names(fl), ["1-1", "1-2", "1-3", "2-1"])            # "<bundle>-<session>"
+        self.assertEqual(len(fl._free_accounts()), 20 - 12)                        # the rest stays where it was
+        self.assertEqual(len(fl._free_proxies()), 2)
+        self.assertEqual(self.create(fl, b1=2)["created"], 2)
+        self.assertEqual(self.names(fl)[-2:], ["3-1", "4-1"])
+        g = fl.f["groups"][0]
+        self.assertTrue(all(fl.f["roster"][x]["proxy"] == g["proxy"] for x in g["accounts"]))   # the proxy follows the group
+        self.assertIn("error", fl.roster_action({"login": g["accounts"][0], "action": "set_proxy", "proxy": "9.9.9.5:80"}))
+
+    def test_create_is_blocked_and_says_how_much_is_missing(self):
+        farm, fl = self.setup(accounts=10, proxies=2)
+        r = self.create(fl, b10=1, b3=1, b1=2)                                      # 15 sessions: 45 accounts, 15 proxies
+        self.assertFalse(r.get("ok"))
+        self.assertEqual(r["need"], {"sessions": 15, "accounts": 45, "proxies": 15})
+        self.assertEqual(r["have"], {"accounts": 10, "proxies": 2})
+        self.assertEqual(r["short"], {"accounts": 35, "proxies": 13})
+        self.assertEqual(fl.f["groups"], [])                                        # nothing is created when short
+        self.assertFalse(fl.f["groupMode"])
+        self.assertEqual(self.create(fl, b1=3)["short"], {"accounts": 0, "proxies": 1})
+        self.assertIn("error", self.create(fl))
+        self.assertIn("error", self.create(fl, b1=-1))
+        self.assertIn("error", self.create(fl, b1="x"))
+
+    def test_banned_accounts_and_proxies_are_not_used_for_new_groups(self):
+        farm, fl = self.setup(accounts=6, proxies=2)
+        fl.mark({"target": "accounts", "items": ["user0@mail.com"], "bad": True})
+        fl.mark({"target": "proxies", "items": ["9.9.9.0:80"], "bad": True})
+        self.assertEqual(self.create(fl, b1=2)["short"], {"accounts": 1, "proxies": 1})
+        self.assertTrue(self.create(fl, b1=1)["ok"])
+        g = fl.f["groups"][0]
+        self.assertNotIn("user0@mail.com", g["accounts"]); self.assertEqual(g["proxy"], "9.9.9.1:80")
 
     def test_group_mode_seats_only_groups(self):
         farm, fl = self.setup(accounts=10, proxies=3)
-        fl.auto_group({"unit": 1})
+        self.create(fl, b1=3)
         seated = {m for s in fl.f["slots"].values() for m in s["members"] if m}
         self.assertEqual(len(seated), 9)
         self.assertNotIn("user9@mail.com", seated)
 
-    def test_one_ban_retires_the_whole_session(self):
+    def test_one_banned_account_takes_out_only_its_own_group(self):
         farm, fl = self.setup(accounts=9, proxies=3)
-        fl.auto_group({"unit": 1})
+        self.create(fl, b3=1)
         hello(fl)
         farm.account_action({"id": "100", "action": "mark_banned"})
         fl.assign()
         st = fl.public_state("manage")
-        dead = [g for g in st["groups"] if g["dead"]]
-        self.assertEqual(len(dead), 1)
-        self.assertIsNone(dead[0]["seat"])
+        self.assertEqual([g[3] for g in st["groups"]], ["ban", "ok", "ok"])           # same bundle, the other two keep running
+        self.assertIsNone(st["groups"][0][4])
         self.assertEqual(sum(1 for s in fl.f["slots"].values() if s["members"][0]), 2)
+        self.assertEqual(st["groupTally"]["ban"], 1)
+        self.assertEqual(fl.public_state("main")["alerts"]["ban"], 1)
 
-    def test_clear_and_views(self):
+    def test_one_banned_proxy_takes_out_only_its_own_group(self):
+        farm, fl = self.setup(accounts=9, proxies=4)
+        self.create(fl, b3=1)
+        bad = fl.f["groups"][1]["proxy"]
+        r = fl.mark({"target": "proxies", "items": [bad, "8.8.8.8:1"], "bad": True})
+        self.assertEqual((r["changed"], r["unknown"]), (1, 1))
+        st = fl.public_state("manage")
+        self.assertEqual([g[3] for g in st["groups"]], ["ok", "proxy", "ok"])
+        self.assertEqual(sum(1 for s in fl.f["slots"].values() if s["members"][0]), 2)
+        self.assertEqual(st["proxies"]["bad"], 1)
+        d = fl.public_state("group", gid=fl.f["groups"][1]["id"])["group"]
+        self.assertTrue(d["proxyBad"]); self.assertEqual(d["freeProxies"], ["9.9.9.3:80"]); self.assertIsNone(d["seat"])
+        # replace it with an unused proxy from the pool: the group comes back and its accounts follow the new proxy
+        gid = fl.f["groups"][1]["id"]
+        self.assertIn("error", fl.group_action({"action": "replace_proxy", "id": gid, "proxy": fl.f["groups"][0]["proxy"]}))
+        r = fl.group_action({"action": "replace_proxy", "id": gid})
+        self.assertEqual((r["proxy"], r["old"]), ("9.9.9.3:80", bad))
+        self.assertEqual([g[3] for g in fl.public_state("manage")["groups"]], ["ok", "ok", "ok"])
+        self.assertTrue(all(fl.f["roster"][x]["proxy"] == "9.9.9.3:80" for x in fl.f["groups"][1]["accounts"]))
+        self.assertIn(bad, fl.f["proxyPool"]); self.assertIn(bad, fl.f["proxyBad"])     # the old one stays listed as banned
+        self.assertIn("error", fl.group_action({"action": "replace_proxy", "id": gid}))  # nothing unused left
+        fl.mark({"target": "proxies", "items": [bad], "bad": False})
+        self.assertEqual(fl._free_proxies(), [bad])
+
+    def test_marked_account_drops_its_group_and_unmark_brings_it_back(self):
+        farm, fl = self.setup(accounts=6, proxies=2, sessions=2)
+        self.create(fl, b1=2)
+        login = fl.f["groups"][0]["accounts"][1]
+        fl.mark({"target": "accounts", "items": [login], "bad": True})
+        self.assertEqual(fl._group_state(fl.f["groups"][0]), "ban")
+        self.assertIsNone(fl._find_member(login)[0])
+        fl.mark({"target": "accounts", "items": [login], "bad": False})
+        self.assertEqual(fl._group_state(fl.f["groups"][0]), "ok")
+        self.assertIsNotNone(fl._find_member(login)[0])
+
+    def test_delete_banned_then_fill(self):
+        farm, fl = self.setup(accounts=7, proxies=2, sessions=2)
+        self.create(fl, b1=2)
+        g = fl.f["groups"][0]
+        self.assertIn("error", fl.group_action({"action": "delete_bad", "id": g["id"]}))
+        fl.mark({"target": "accounts", "items": [g["accounts"][0]], "bad": True})
+        self.assertEqual(fl.group_action({"action": "delete_bad", "id": g["id"]})["removed"], 1)
+        self.assertNotIn("user0@mail.com", fl.f["roster"])
+        self.assertEqual(fl._group_state(g), "short")
+        self.assertEqual(fl.group_action({"action": "fill", "id": g["id"]})["filled"], 1)
+        self.assertEqual(g["accounts"][-1], "user6@mail.com")
+        self.assertEqual(fl.f["roster"]["user6@mail.com"]["proxy"], g["proxy"])
+        self.assertEqual(fl._group_state(g), "ok")
+        self.assertIn("error", fl.group_action({"action": "fill", "id": g["id"]}))
+
+    def test_release_bundle_clear_and_renumber(self):
+        farm, fl = self.setup(accounts=18, proxies=6, sessions=6)
+        self.create(fl, b3=1, b1=3)
+        fl.group_action({"action": "release", "id": fl.f["groups"][1]["id"]})
+        self.assertEqual(self.names(fl), ["1-1", "1-3", "2-1", "3-1", "4-1"])
+        self.assertEqual(fl.f["roster"]["user3@mail.com"]["proxy"], "")
+        fl.group_action({"action": "remove_bundle", "bundle": 2})
+        fl.group_action({"action": "renumber"})
+        self.assertEqual(self.names(fl), ["1-1", "1-2", "2-1", "3-1"])
+        self.assertIn("error", fl.group_action({"action": "release", "id": 999}))
+        fl.group_action({"action": "clear"})
+        self.assertFalse(fl.f["groupMode"]); self.assertEqual(fl.f["groups"], [])
+        self.assertTrue(all(e["proxy"] == "" for e in fl.f["roster"].values()))
+        self.assertEqual(sum(1 for s in fl.f["slots"].values() for m in s["members"] if m), 18)   # back to plain queue seating
+
+    def test_removed_sessions_reseat_waiting_groups(self):
+        farm, fl = self.setup(accounts=12, proxies=4, sessions=2)
+        self.create(fl, b1=4)
+        t = fl.public_state("manage")["groupTally"]
+        self.assertEqual((t["seated"], t["noSeat"]), (2, 2))
+        self.assertEqual(fl.public_state("main")["alerts"]["noSeat"], 2)
+        fl.mark({"target": "proxies", "items": [fl.f["groups"][0]["proxy"]], "bad": True})      # a seat frees up -> next group takes it
+        self.assertEqual(fl.f["slots"]["1-1"]["group"], fl.f["groups"][2]["id"])
+        fl.set_pc({"pc": 1, "sessions": 1})                                                    # a session is removed
+        fl.set_pc({"pc": 2, "sessions": 2})                                                    # seats come back on another PC
+        seat = {s["group"] for s in fl.f["slots"].values()}
+        self.assertEqual(seat, {g["id"] for g in fl.f["groups"][1:]})
+
+    def test_old_groups_without_a_number_get_one(self):
         farm, fl = self.setup()
-        fl.auto_group({"unit": 1}); fl.group_action({"action": "clear"})
-        self.assertFalse(fl.f["groupMode"])
-        self.assertEqual(fl.public_state("manage")["roster"][0]["proxy"], "")
+        farm.s["fleet"]["groups"] = [{"id": 5, "bundle": 2, "accounts": ["user0@mail.com"], "proxy": ""}, {"id": 6, "bundle": 2, "accounts": ["user1@mail.com"], "proxy": ""}]
+        self.assertEqual(self.names(Fleet(farm)), ["2-1", "2-2"])
+
+
+class Cleanup(unittest.TestCase):
+    def setup(self):
+        farm, fl, clock = make(sessions=3, accounts=10)
+        fl.set_proxy_pool({"proxies": [f"9.9.9.{i}:80" for i in range(5)]})
+        fl.group_action({"action": "create", "b1": 2})
+        return farm, fl, clock
+
+    def test_summary_counts(self):
+        farm, fl, _ = self.setup()
+        hello(fl, proxies=[{"id": 1, "name": "p", "ip": "9.9.9.0", "port": 80}])     # 6 Violet profiles, 1 Violet proxy
+        fl.mark({"target": "accounts", "items": ["user9@mail.com"], "bad": True})
+        fl.mark({"target": "proxies", "items": ["9.9.9.4:80"], "bad": True})
+        st = fl.public_state("manage")
+        self.assertEqual({k: st["accounts"][k] for k in ("total", "grouped", "unplaced", "bad", "linked", "unlinked")},
+                         {"total": 10, "grouped": 6, "unplaced": 4, "bad": 1, "linked": 6, "unlinked": 4})
+        self.assertEqual({k: st["proxies"][k] for k in ("total", "grouped", "unused", "bad", "linked", "unlinked")},
+                         {"total": 5, "grouped": 2, "unused": 3, "bad": 1, "linked": 1, "unlinked": 4})
+        self.assertNotIn("roster", st); self.assertNotIn("proxyPool", st)              # counts only, no per-item lists
+
+    def test_dry_run_counts_without_deleting(self):
+        farm, fl, _ = self.setup()
+        r = fl.cleanup({"target": "accounts", "what": "all", "dry": True})
+        self.assertEqual((r["count"], r["groups"]), (10, 2))
+        self.assertEqual(len(fl.f["roster"]), 10); self.assertEqual(fl.f["undo"]["label"], "그룹 만들기 (세션 2개)")
+
+    def test_delete_bad_accounts(self):
+        farm, fl, _ = self.setup()
+        hello(fl)
+        farm.account_action({"id": "100", "action": "mark_banned"})                    # user0, in group 1-1
+        fl.mark({"target": "accounts", "items": ["user8@mail.com"], "bad": True})      # unplaced
+        r = fl.cleanup({"target": "accounts", "what": "bad"})
+        self.assertEqual((r["removed"], r["groups"]), (2, 1))
+        self.assertNotIn("user0@mail.com", fl.f["roster"]); self.assertNotIn("user8@mail.com", fl.f["order"])
+        self.assertEqual(fl._group_state(fl.f["groups"][0]), "short")
+        self.assertEqual(fl.group_action({"action": "fill_all"})["filled"], 1)
+
+    def test_delete_unplaced_unlinked_not_in_all(self):
+        farm, fl, _ = self.setup()
+        self.assertEqual(fl.cleanup({"target": "accounts", "what": "unlinked"})["error"], "no_violet")   # Violet never reported: refuse
+        hello(fl)                                                                      # profiles for user0..5
+        self.assertEqual(fl.cleanup({"target": "accounts", "what": "unlinked"})["removed"], 4)
+        self.assertEqual(sorted(fl.f["roster"]), [f"user{i}@mail.com" for i in range(6)])
+        fl.import_roster({"accounts": [{"id": "extra1"}, {"id": "extra2"}]})
+        self.assertEqual(fl.cleanup({"target": "accounts", "what": "unplaced"})["removed"], 2)
+        self.assertIn("error", fl.cleanup({"target": "accounts", "what": "not_in", "keep": []}))
+        r = fl.cleanup({"target": "accounts", "what": "not_in", "keep": ["user0@mail.com", "user1@mail.com", "user2@mail.com", "zzz"]})
+        self.assertEqual(r["removed"], 3)
+        self.assertEqual(len(fl.f["groups"]), 1)                                       # a group with no account left is gone
+        self.assertEqual(fl.cleanup({"target": "accounts", "what": "all"})["removed"], 3)
+        self.assertEqual((fl.f["roster"], fl.f["groups"], fl.f["groupMode"]), ({}, [], False))
+        self.assertIn("error", fl.cleanup({"target": "accounts", "what": "nope"}))
+        self.assertIn("error", fl.cleanup({"target": "x", "what": "all"}))
+
+    def test_proxy_cleanup(self):
+        farm, fl, _ = self.setup()
+        self.assertEqual(fl.cleanup({"target": "proxies", "what": "unlinked"})["error"], "no_violet")
+        hello(fl, proxies=[{"id": 1, "name": "p", "ip": "9.9.9.0", "port": 80}, {"id": 2, "name": "q", "ip": "9.9.9.1", "port": 80}, {"id": 3, "name": "r", "ip": "9.9.9.2", "port": 80}])
+        self.assertEqual(fl.cleanup({"target": "proxies", "what": "unlinked"})["removed"], 2)        # .3 and .4
+        fl.mark({"target": "proxies", "items": ["9.9.9.1:80"], "bad": True})
+        r = fl.cleanup({"target": "proxies", "what": "bad"})
+        self.assertEqual((r["removed"], r["groups"]), (1, 1))
+        self.assertEqual(fl.f["proxyBad"], {})
+        self.assertEqual(fl._group_state(fl.f["groups"][1]), "noproxy")                # the group lost its proxy
+        self.assertEqual(fl.f["roster"][fl.f["groups"][1]["accounts"][0]]["proxy"], "")
+        self.assertEqual(fl.cleanup({"target": "proxies", "what": "unplaced"})["removed"], 1)       # .2 is unused
+        self.assertEqual(fl.cleanup({"target": "proxies", "what": "not_in", "keep": ["9.9.9.0:80", "1.1.1.1:1"]})["removed"], 0)
+        self.assertIn("error", fl.cleanup({"target": "proxies", "what": "not_in", "keep": ["9.9.9.0:80:user:pw"]}))     # credentials are never accepted
+        self.assertEqual(fl.cleanup({"target": "proxies", "what": "all"})["removed"], 1)
+        self.assertEqual(fl.f["proxyPool"], [])
+
+    def test_undo_restores_accounts_groups_and_seats(self):
+        farm, fl, clock = self.setup()
+        before = json.dumps([fl.f["roster"], fl.f["order"], fl.f["groups"], fl.f["proxyPool"], {k: s["members"] for k, s in fl.f["slots"].items()}], sort_keys=True)
+        fl.cleanup({"target": "accounts", "what": "all"})
+        self.assertEqual(fl.public_state("manage")["undo"]["label"], "전체 계정 삭제 10개")
+        self.assertTrue(fl.undo()["ok"])
+        after = json.dumps([fl.f["roster"], fl.f["order"], fl.f["groups"], fl.f["proxyPool"], {k: s["members"] for k, s in fl.f["slots"].items()}], sort_keys=True)
+        self.assertEqual(before, after)
+        self.assertTrue(fl.f["groupMode"])
+        self.assertIn("error", fl.undo())                                              # one step only
+        fl.cleanup({"target": "proxies", "what": "all"})
+        clock.t += fleet.UNDO_MS + 1
+        self.assertIsNone(fl.public_state("manage")["undo"])                           # expires
+        self.assertIn("error", fl.undo())
+
+    def test_audit_log_and_secrets(self):
+        farm, fl, _ = self.setup()
+        fl.cleanup({"target": "proxies", "what": "unplaced"})
+        msgs = [e["msg"] for e in fl.public_state("manage")["audit"]]
+        self.assertTrue(any("그룹 만들기" in m for m in msgs)); self.assertTrue(any("미사용 프록시 삭제 3개" in m for m in msgs))
+        for _ in range(fleet.MAX_AUDIT + 50):
+            fl._audit("x")
+        self.assertEqual(len(fl.f["audit"]), fleet.MAX_AUDIT)
+        self.assertNotIn("SECRET", json.dumps(farm.s))
+
+
+class Layout(unittest.TestCase):
+    def test_export_import_roundtrip(self):
+        farm, fl, _ = make(sessions=3, accounts=9)
+        fl.set_proxy_pool({"proxies": [f"9.9.9.{i}:80" for i in range(4)]})
+        fl.group_action({"action": "create", "b3": 1})
+        fl.mark({"target": "proxies", "items": ["9.9.9.3:80"], "bad": True})
+        lay = fl.export_layout()
+        self.assertEqual(set(lay), {"v", "exportedAt", "accounts", "accountBad", "proxies", "proxyBad", "groups"})   # ids and host:port only
+        self.assertNotIn("SECRET", json.dumps(lay))
+        farm2, fl2, _ = make(sessions=3, accounts=2)
+        r = fl2.import_layout({"layout": json.loads(json.dumps(lay))})
+        self.assertEqual((r["accounts"], r["proxies"], r["groups"]), (9, 4, 3))
+        self.assertEqual(fl2.export_layout()["groups"], lay["groups"])
+        self.assertEqual(fl2.f["proxyBad"].keys(), {"9.9.9.3:80"})
+        self.assertEqual(sum(1 for s in fl2.f["slots"].values() if s.get("group")), 3)
+        self.assertTrue(fl2.undo()["ok"]); self.assertEqual(len(fl2.f["roster"]), 2)
+
+    def test_import_rejects_broken_files(self):
+        farm, fl, _ = make()
+        ok = {"v": 1, "accounts": ["a", "b", "c"], "proxies": ["1.1.1.1:1"], "groups": [{"bundle": 1, "n": 1, "accounts": ["a", "b", "c"], "proxy": "1.1.1.1:1"}]}
+        for bad in ({}, {**ok, "v": 2}, {**ok, "groups": [{"bundle": 1, "n": 1, "accounts": ["a", "zz"], "proxy": ""}]},
+                    {**ok, "groups": ok["groups"] * 2}, {**ok, "groups": [{"bundle": 1, "n": 1, "accounts": ["a"], "proxy": "2.2.2.2:2"}]}, {**ok, "groups": [{"x": 1}]}):
+            self.assertIn("error", fl.import_layout({"layout": bad}))
+        self.assertEqual(len(fl.f["roster"]), 6)                                       # nothing was changed by the rejected files
+        self.assertTrue(fl.import_layout({"layout": ok})["ok"])
+
+
+class Views(unittest.TestCase):
+    def test_views_send_only_their_slice(self):
+        farm, fl, _ = make(sessions=2, accounts=6)
+        fl.set_pc({"pc": 2, "sessions": 2})
         main = fl.public_state("main")
-        self.assertNotIn("roster", main); self.assertIn("pcCards", main)
-        part = fl.public_state("part", 1)
+        self.assertNotIn("slots", main); self.assertNotIn("groups", main)
+        self.assertEqual([c["sq"] for c in main["pcCards"]], ["pp", "ee"])
+        self.assertEqual(main["summary"]["sessions"], {"total": 4, "on": 0, "waiting": 2, "empty": 2})
+        self.assertEqual(main["summary"]["accounts"]["NEW"], 6)
+        part = fl.public_state("part", 2)
+        self.assertEqual([s["key"] for s in part["slots"]], ["2-1", "2-2"])            # only the chosen PC
         self.assertIn("span", part["slots"][0])
+        self.assertEqual(fl.public_state("part", 77)["sel"], 1)                        # unknown PC -> the first one
+        self.assertIsNone(fl.public_state("group", gid=1)["group"])
+
+    def test_main_lists_leveling_and_soon_on(self):
+        farm, fl, clock = make(sessions=1, accounts=3)
+        hello(fl)
+        farm.s["accounts"]["100"].update(activity="leveling", level=7)
+        farm.s["accounts"]["101"].update(state="WAIT", waitUntil=clock.t + 5 * HOUR)
+        main = fl.public_state("main")
+        self.assertEqual(main["leveling"]["top"], [{"login": "user0@mail.com", "seat": "1-1", "level": 7}])
+        self.assertEqual(main["soonOn"]["top"], [{"login": "user1@mail.com", "until": clock.t + 5 * HOUR}])
+        self.assertEqual(main["summary"]["accounts"], {"NEW": 1, "lv": 1, "WAIT": 1, "ON": 0, "ERR": 0})
+
+    def test_state_response_etag_ignores_the_clock_and_cache_follows_actions(self):
+        farm, fl, clock = make()
+        e1, body1, _ = fl.state_response("main")
+        clock.t += 3000; fl._cache.clear()
+        e2, body2, _ = fl.state_response("main")
+        self.assertEqual(e1, e2)                                                       # nothing changed -> same etag -> 304
+        self.assertEqual(json.loads(body2)["view"], "main")
+        fl.set_pc({"pc": 3, "sessions": 1})
+        self.assertEqual(fl.state_response("main")[0], e2)                             # within the TTL the cached view is served
+        fl.touch()                                                                     # a dashboard action invalidates it at once
+        e3, body3, _ = fl.state_response("main")
+        self.assertNotEqual(e3, e2); self.assertEqual(len(json.loads(body3)["pcs"]), 2)
+
+    def test_big_bodies_come_gzipped(self):
+        import gzip
+        farm, fl, _ = make(sessions=40, accounts=120)
+        etag, body, packed = fl.state_response("part", 1)
+        self.assertEqual(gzip.decompress(packed), body)
+        self.assertLess(len(packed), len(body) // 3)
+
+    def test_locate_cache_matches_locate(self):
+        farm, fl, clock = make(sessions=3, accounts=9)
+        for step in (0, 7 * 60_000, 3 * HOUR, 5 * HOUR, 26 * HOUR, -9 * HOUR, 8 * DAY):
+            clock.t += step
+            for slot in fl._ordered_slots():
+                key = f"{slot['pc']}-{slot['n']}"
+                self.assertEqual(fl._locate(slot, clock.t), locate(fl._slot_seed(key), slot["offset"], clock.t))
+
+    def test_member_index_follows_reassignment(self):
+        farm, fl, _ = make(sessions=1, accounts=4)
+        self.assertEqual(fl._find_member("user1@mail.com")[1], 1)
+        self.assertIsNone(fl._find_member("user3@mail.com")[0])
+        fl.roster_action({"login": "user1@mail.com", "action": "remove"})
+        self.assertIsNone(fl._find_member("user1@mail.com")[0])
+        self.assertEqual(fl._find_member("user3@mail.com")[1], 1)
 
 
 if __name__ == "__main__":
