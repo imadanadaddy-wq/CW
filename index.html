@@ -16,7 +16,7 @@
     font: 14px/1.5 "Pretendard", "Noto Sans KR", system-ui, -apple-system, "Segoe UI", sans-serif;
     background: radial-gradient(900px 500px at 85% -10%, rgba(139, 92, 246, .22), transparent 60%), var(--bg);
   }
-  .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 20px 60px; }
+  .wrap { max-width: 2400px; margin: 0 auto; padding: 20px 14px 48px; }
   header { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
   .mark { width: 44px; height: 44px; filter: drop-shadow(0 0 12px rgba(139, 92, 246, .55)); }
   .tokenbtn { margin-left: auto; background: var(--panel-2); color: var(--accent-2); border: 1px solid var(--line);
@@ -32,8 +32,7 @@
   .tab[aria-selected="true"] { color: var(--accent-2); border-bottom-color: var(--accent); }
   .view[hidden] { display: none; }
   .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px; }
-  .grid { display: grid; grid-template-columns: 1fr 260px; gap: 16px; }
-  @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
+  .grid { display: grid; grid-template-columns: 1fr; gap: 16px; }
   label { display: block; color: var(--muted); font-size: 12px; margin-bottom: 6px; }
   textarea, input {
     width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line);
@@ -86,8 +85,7 @@
   .farm-pill.finished { color: var(--good); border-color: var(--good); }
   .farm-stats { display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; }
   .farm-stats .stat { min-width: 96px; }
-  .farm-layout { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 16px; }
-  @media (max-width: 1000px) { .farm-layout { grid-template-columns: 1fr; } }
+  .farm-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .farm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); gap: 12px; align-content: start; }
   .farm-card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px; display: flex; flex-direction: column; gap: 8px; }
   .farm-card.current { border-color: #60a5fa; box-shadow: 0 0 0 1px #60a5fa inset; }
@@ -106,7 +104,8 @@
     background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 9px; font: 12px/1.4 inherit; cursor: pointer; width: auto;
   }
   .farm-btns button:hover { border-color: var(--accent); } .farm-btns button.danger:hover { border-color: var(--bad); color: var(--bad); }
-  .farm-side { display: flex; flex-direction: column; gap: 14px; }
+  .farm-side { display: flex; flex-direction: row; flex-wrap: wrap; gap: 14px; align-items: flex-start; }
+  .farm-side > .panel { flex: 1 1 380px; min-width: 0; }
   .farm-side h3 { margin: 0 0 10px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .8px; }
   .farm-set .f { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
   .farm-set .f label { margin: 0; }
@@ -138,14 +137,14 @@
 <div class="wrap">
   <header>
     <img class="mark" src="/logo.png" alt="" draggable="false">
-    <div><h1>Proxy Check</h1><small>DASH · 프록시 검사 · 상품 목록 파서</small></div>
+    <div><h1>Proxy Check</h1><small>DASH · 프록시 검사 · 계정 파서</small></div>
     <button class="tokenbtn" id="copy-token" type="button">토큰 복사</button>
   </header>
 
   <div class="tabs" role="tablist">
     <button class="tab" role="tab" aria-selected="true" data-view="farm">DASH</button>
     <button class="tab" role="tab" aria-selected="false" data-view="proxy">프록시 검사</button>
-    <button class="tab" role="tab" aria-selected="false" data-view="parser">상품 목록 파서</button>
+    <button class="tab" role="tab" aria-selected="false" data-view="parser">계정 파서</button>
   </div>
 
   <!-- ================= Proxy check view ================= -->
@@ -195,8 +194,8 @@
   <section class="view" id="view-parser" role="tabpanel" hidden>
     <div class="grid">
       <div class="panel">
-        <label for="raw">상품 목록 (한 줄에 하나: 상품명:수량|재고:용적|기타1:기타2:기타3:기타4)</label>
-        <textarea id="raw" spellcheck="false" placeholder="사과:10|120:0.5|A1:창고2:신선:2026-12-31&#10;바나나:5|80:0.3|B2:창고1:냉장:2026-11-30"></textarea>
+        <label for="raw">계정 목록 (한 줄에 하나: ID:PW|OG이메일ID:PW|IP:PORT:ID:PW)</label>
+        <textarea id="raw" spellcheck="false" placeholder="user1@mail.com:pw1|og1@mail.com:pw2|203.0.113.10:8080:proxyuser:proxypw&#10;user2@mail.com:pw3|og2@mail.com:pw4|203.0.113.11:8080:proxyuser:proxypw"></textarea>
         <div class="actions">
           <button class="btn" id="parse">파싱</button>
           <label class="filebtn" for="file">TXT 파일 열기</label>
@@ -210,9 +209,9 @@
         <label>입력 형식</label>
         <p class="dim" style="font-size:12px;margin:0 0 10px">
           <code>|</code> 로 세 칸을 나눠.<br>
-          1칸 <b>상품명:수량</b><br>
-          2칸 <b>재고:용적</b><br>
-          3칸 <b>기타1:기타2:기타3:기타4</b> (콜론 4개 값)
+          1칸 <b>계정 ID:PW</b><br>
+          2칸 <b>OG 이메일 ID:PW</b><br>
+          3칸 <b>프록시 IP:PORT:ID:PW</b>
         </p>
         <p class="dim" style="font-size:12px;margin:0">형식이 안 맞는 줄은 붉게 표시하고 이유를 적어. 빈 줄과 앞뒤 공백은 무시해.</p>
       </div>
@@ -222,7 +221,7 @@
       <div class="stat"><b id="p-total">0</b><span>전체 줄</span></div>
       <div class="stat"><b id="p-ok">0</b><span>정상</span></div>
       <div class="stat"><b id="p-bad">0</b><span>형식 오류</span></div>
-      <div class="stat"><b id="p-qty">0</b><span>수량 합계</span></div>
+      <div class="stat"><b id="p-qty">0</b><span>프록시 있음</span></div>
     </div>
 
     <div class="panel" style="margin-bottom:16px">
@@ -230,7 +229,7 @@
         <label style="margin:0">정리된 형식 (보기 쉽게)</label>
         <button class="btn ghost" id="copy-pretty" style="padding:6px 12px">이 형식 복사</button>
       </div>
-      <textarea id="pretty" readonly spellcheck="false" placeholder="파싱하면 한 줄씩 상품명 : 수량 | 재고 : 용적 | 기타1 : 기타2 : 기타3 : 기타4 형식으로 정리돼."></textarea>
+      <textarea id="pretty" readonly spellcheck="false" placeholder="파싱하면 한 줄씩 ID : PW | 이메일 ID : PW | IP : PORT : ID : PW 형식으로 정리돼."></textarea>
     </div>
 
     <div class="actions" style="margin-bottom:10px">
@@ -242,14 +241,14 @@
       <table>
         <thead><tr>
           <th>#</th>
-          <th><input class="th-input" id="header-0" value="상품명" maxlength="40"></th>
-          <th><input class="th-input" id="header-1" value="수량" maxlength="40"></th>
-          <th><input class="th-input" id="header-2" value="재고" maxlength="40"></th>
-          <th><input class="th-input" id="header-3" value="용적" maxlength="40"></th>
-          <th><input class="th-input" id="header-4" value="기타1" maxlength="40"></th>
-          <th><input class="th-input" id="header-5" value="기타2" maxlength="40"></th>
-          <th><input class="th-input" id="header-6" value="기타3" maxlength="40"></th>
-          <th><input class="th-input" id="header-7" value="기타4" maxlength="40"></th>
+          <th><input class="th-input" id="header-0" value="계정 ID" maxlength="40"></th>
+          <th><input class="th-input" id="header-1" value="계정 PW" maxlength="40"></th>
+          <th><input class="th-input" id="header-2" value="이메일 ID" maxlength="40"></th>
+          <th><input class="th-input" id="header-3" value="이메일 PW" maxlength="40"></th>
+          <th><input class="th-input" id="header-4" value="프록시 IP" maxlength="40"></th>
+          <th><input class="th-input" id="header-5" value="프록시 PORT" maxlength="40"></th>
+          <th><input class="th-input" id="header-6" value="프록시 ID" maxlength="40"></th>
+          <th><input class="th-input" id="header-7" value="프록시 PW" maxlength="40"></th>
           <th>상태</th>
         </tr></thead>
         <tbody id="p-rows"></tbody>
@@ -270,7 +269,7 @@
         <span class="fkv">컨트롤러 파일의 PC_ID 를 같은 번호로 맞추면 그 PC가 자동으로 나타나.</span>
       </div>
       <div class="fleet-add">
-        <button id="fleet-import" type="button">상품 목록 파서에서 가져오기</button>
+        <button id="fleet-import" type="button">계정 파서에서 가져오기</button>
         <label class="fkv"><input id="fleet-replace" type="checkbox"> 목록에 없는 계정은 제거</label>
         <span class="fkv" id="fleet-import-msg"></span>
       </div>
@@ -478,7 +477,7 @@
   });
 
   // ================= Product list parser =================
-  // One line: 상품명:수량 | 재고:용적 | 기타1:기타2:기타3:기타4
+  // One line: 계정ID:PW | OG이메일ID:PW | 프록시IP:PORT:ID:PW   (record fields keep their old internal names)
   // Pure function so the shape of the output is easy to reason about and test.
   function parseLine(rawLine) {
     const line = rawLine.trim();
@@ -499,22 +498,22 @@
     };
     const problems = [];
     if (groups.length !== 3) problems.push("칸 " + groups.length + "개 (| 로 3칸 필요)");
-    if (group1.length !== 2) problems.push("1칸은 상품명:수량");
-    if (group2.length !== 2) problems.push("2칸은 재고:용적");
-    if (group3.length !== 4) problems.push("3칸은 기타 4개");
+    if (group1.length !== 2) problems.push("1칸은 계정 ID:PW");
+    if (group2.length !== 2) problems.push("2칸은 OG 이메일 ID:PW");
+    if (group3.length !== 4) problems.push("3칸은 프록시 IP:PORT:ID:PW");
     return { record, problems };
   }
 
   function parseText(text) {
     const rows = [];
-    let okCount = 0, badCount = 0, qtySum = 0;
+    let okCount = 0, badCount = 0, qtySum = 0;   // qtySum now counts rows that carry a proxy
     text.split("\n").forEach((rawLine) => {
       if (rawLine.trim() === "") return;              // blank lines are ignored
       const { record, problems } = parseLine(rawLine);
       const ok = problems.length === 0;
       if (ok) okCount++; else badCount++;
       const quantity = Number(record.qty);
-      if (ok && Number.isFinite(quantity)) qtySum += quantity;
+      if (ok && record.etc1 && record.etc2) qtySum += 1;
       rows.push({ record, problems, ok });
     });
     return { rows, okCount, badCount, qtySum };
@@ -522,7 +521,7 @@
 
   let parsed = { rows: [], okCount: 0, badCount: 0, qtySum: 0 };
 
-  // Readable, spaced form of one record: 상품명 : 수량 | 재고 : 용적 | 기타1 : 기타2 : 기타3 : 기타4
+  // Readable, spaced form of one record: ID : PW | 이메일 ID : PW | IP : PORT : ID : PW
   function formatRecord(r) {
     return r.name + " : " + r.qty + "  |  " + r.stock + " : " + r.volume +
       "  |  " + r.etc1 + " : " + r.etc2 + " : " + r.etc3 + " : " + r.etc4;
