@@ -924,7 +924,7 @@ class Fleet:
                 return {"error": "secret store unavailable"}
             if not self.f["groups"]:
                 return {"error": "no groups: make groups first (profiles are created per group)"}
-            p.update(on=True, pc=pc, type=kind, left=count, cur=None, err="")
+            p.update(on=True, pc=pc, type=kind, left=count, cur=None, err="", settings=str(body.get("settings") or "").strip()[:100])
             self._audit(f"프로필 생성 시작: PC{pc} · 그룹 {count}개 · {kind}")
         else:
             return {"error": "unknown action"}
@@ -936,7 +936,7 @@ class Fleet:
         recent = [t for t in p["times"] if now - t < 3_600_000]
         waiting = sum(1 for g in self.f["groups"] for l in g["accounts"]
                       if self.f["roster"].get(l, {}).get("profileId") is None and self.sec and self.sec.account_credentials(l))
-        return {"on": p["on"], "pc": p["pc"], "type": p["type"], "left": p["left"], "done": p["done"],
+        return {"on": p["on"], "pc": p["pc"], "type": p["type"], "settings": p.get("settings", ""), "left": p["left"], "done": p["done"],
                 "hour": len(recent), "hourMax": PROV_PER_HOUR, "waiting": waiting, "groups": len(self.f["groups"]), "err": p["err"],
                 "store": self.sec.counts() if self.sec else {"ready": False, "error": "not configured", "accounts": 0, "proxies": 0}}
 
@@ -983,6 +983,8 @@ class Fleet:
         login = pending(target)[0]
         ent, cred = self.f["roster"][login], self.sec.account_credentials(login)
         op = {"op": "create", "login": login, "email": login, "password": cred["pw"], "name": f"{self._gname(target)}_{login}"}
+        if p.get("settings"):
+            op["settings"] = p["settings"]          # settings profile NAME; the controller looks its id up (core.profiles.list)
         label = target.get("proxy") or ent.get("proxy")
         if label:
             host, _, port = label.rpartition(":")

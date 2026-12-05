@@ -280,6 +280,7 @@
           <label class="fkv" for="prov-pc">PC</label><input id="prov-pc" class="findin" type="number" min="1" value="1" style="width:70px">
           <label class="fkv" for="prov-count">그룹 수</label><input id="prov-count" class="findin" type="number" min="1" max="500" value="1" style="width:80px">
           <label class="fkv" for="prov-type">프록시 종류</label><select id="prov-type"><option value="socks5">socks5</option><option value="http">http</option></select>
+          <label class="fkv" for="prov-settings">설정 프로필 이름</label><input id="prov-settings" class="findin" type="text" placeholder="예: Classic 기본" style="width:150px">
           <button id="prov-go" class="go" type="button">생성 시작</button>
           <button id="prov-stop" type="button">중지</button>
         </div>
@@ -1214,7 +1215,7 @@
     const pv = st.prov;
     if (pv) put("prov-status", !pv.store.ready ? "비밀 저장소 사용 불가: " + esc(pv.store.error || "?") :
       "저장된 계정 " + pv.store.accounts + " · 프록시 " + pv.store.proxies + " · 그룹 " + pv.groups + "개 · 그룹 안 프로필 없는 저장 계정 " + pv.waiting +
-      " · " + (pv.on ? "진행 중: PC" + pv.pc + " 남은 그룹 " + pv.left : "멈춤") + " · 완료 " + pv.done + " · 최근 1시간 " + pv.hour + "/" + pv.hourMax +
+      " · " + (pv.on ? "진행 중: PC" + pv.pc + " 남은 그룹 " + pv.left + (pv.settings ? " · 설정 프로필 " + esc(pv.settings) : "") : "멈춤") + " · 완료 " + pv.done + " · 최근 1시간 " + pv.hour + "/" + pv.hourMax +
       (pv.err ? " · 마지막 메시지: " + esc(pv.err) : ""));
     groupsRender();
     put("audit-log", (st.audit || []).length ? st.audit.slice().reverse().map((e) => "<div><time>" + hms(e.t) + "</time><span>" + esc(e.msg) + "</span></div>").join("") : '<div class="fkv">아직 기록이 없어요.</div>');
@@ -1257,7 +1258,7 @@
   });
   $("prov-go").addEventListener("click", async () => {
     try {
-      const r = await fleetPost("/api/fleet/prov", { action: "start", pc: Number($("prov-pc").value), count: Number($("prov-count").value), type: $("prov-type").value });
+      const r = await fleetPost("/api/fleet/prov", { action: "start", pc: Number($("prov-pc").value), count: Number($("prov-count").value), type: $("prov-type").value, settings: $("prov-settings").value.trim() });
       if (r.error) $("prov-status").textContent = "시작하지 못했어요: " + r.error;
     } catch (e) { $("prov-status").textContent = e.message; }
   });
