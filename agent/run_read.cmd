@@ -13,5 +13,7 @@ if "%TOKEN%"=="" (
   exit /b 1
 )
 python -c "import playwright" >nul 2>&1 || (pip install playwright && python -m playwright install firefox)
-python violet_read.py --server https://hcw.up.railway.app --token %TOKEN% --all --launch --loop 20
+rem the token is handed over in the environment (DASH_TOKEN), not on the command line
+set "DASH_TOKEN=%TOKEN%"
+python violet_read.py --server https://hcw.up.railway.app --all --launch --loop 20
 pause
