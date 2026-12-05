@@ -99,6 +99,7 @@
         <div class="actions">
           <button class="btn" id="run">검사 시작</button>
           <button class="btn ghost" id="stop" disabled>중지</button>
+          <button class="btn ghost" id="export">결과 TXT 저장</button>
           <button class="btn ghost" id="clear">결과 지우기</button>
         </div>
         <div class="message" id="message" role="status"></div>
@@ -216,6 +217,7 @@
 
   // ================= Proxy check =================
   const counts = { total: 0, pass: 0, fail: 0, error: 0 };
+  const proxyRows = [];   // each tested { target, result }, kept for TXT export
   let stopRequested = false;
 
   try { $("token").value = sessionStorage.getItem("proxycheck-token") || ""; } catch (error) {}
@@ -258,6 +260,7 @@
   }
 
   function addRow(target, result) {
+    proxyRows.push({ target: target, result: result });
     const ipApi = result.ip_api || {};
     const scam = result.scamalytics || {};
     const row = document.createElement("tr");
@@ -325,9 +328,54 @@
   $("stop").addEventListener("click", () => { stopRequested = true; });
   $("clear").addEventListener("click", () => {
     $("rows").replaceChildren();
+    proxyRows.length = 0;
     counts.total = counts.pass = counts.fail = counts.error = 0;
     $("message").textContent = "";
     renderCounts();
+  });
+
+  function verdictText(result) {
+    if (result.passed === true) return "통과";
+    if (result.passed === false) return "실패";
+    return "확인불가";
+  }
+
+  function downloadText(filename, text) {
+    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    URL.revokeObjectURL(url);
+  }
+
+  $("export").addEventListener("click", () => {
+    if (!proxyRows.length) { $("message").textContent = "저장할 결과가 없어. 먼저 검사해."; return; }
+    // The full proxy string (credentials included) is kept so the list can be reused.
+    const header = ["프록시", "판정", "출구IP", "국가", "proxy", "hosting", "fraud_score", "risk", "오류"];
+    const lines = [header.join("\t")];
+    proxyRows.forEach(({ target, result }) => {
+      const ipApi = result.ip_api || {};
+      const scam = result.scamalytics || {};
+      const errors = [ipApi.error, scam.error, result.error].filter(Boolean).join("; ");
+      lines.push([
+        target.trim(),
+        verdictText(result),
+        result.ip || "",
+        ipApi.country_code || "",
+        typeof ipApi.proxy === "boolean" ? ipApi.proxy : "",
+        typeof ipApi.hosting === "boolean" ? ipApi.hosting : "",
+        scam.ok ? scam.fraud_score : "",
+        scam.ok ? (scam.risk || "") : "",
+        errors,
+      ].join("\t"));
+    });
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+    downloadText("proxy-check-" + stamp + ".txt", lines.join("\n") + "\n");
+    $("message").textContent = "결과 " + proxyRows.length + "건을 TXT로 저장했어.";
   });
 
   // ================= Product list parser =================
