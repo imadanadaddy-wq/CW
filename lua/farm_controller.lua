@@ -204,7 +204,10 @@ local function queue_op(op)
     for _, q in ipairs(st.ops) do
         if q.profile == op.profile then return end
     end
-    if #st.ops < 20 then st.ops[#st.ops + 1] = { op = op.op, profile = op.profile, proxyId = op.proxyId } end
+    if #st.ops < 20 then
+        st.ops[#st.ops + 1] = { op = op.op, profile = op.profile, proxyId = op.proxyId }
+        log("launch op received: profile " .. tostring(op.profile))
+    end
 end
 
 local function post(path, body)
@@ -325,6 +328,7 @@ local function finish_op(ok, err, msg)
                                       error = (not ok) and tostring(err) or nil, message = (not ok) and text or nil }
         return
     end
+    if o and ok then log("launch ok: profile " .. tostring(o.profile)) end
     if o and not ok then
         -- result.message is Violet's user-safe text (for a banned profile it may carry the reason); keep it short
         local text = msg and tostring(msg):sub(1, 300) or nil
@@ -627,6 +631,7 @@ local function run_ops()
         o.stage, o.req = "proxy", req
         return
     end
+    log("launching profile " .. tostring(o.profile) .. (prof and (" (" .. tostring(prof.name) .. ")") or " (not in Violet's list)"))
     local req, why = core.game_profiles.launch(o.profile)
     if not req then return finish_op(false, why) end
     o.stage, o.req = "launch", req
