@@ -206,9 +206,42 @@ def build_payload(dump, complete=True):
     profiles = []
     if best:
         complete = bool(complete and best[0])
-        profiles = [{"name": pr["name"], "email": pr.get("email", ""), "banned": pr["banned"], "ban": pr["ban"]} for pr in best[1]["profiles"]]
+        profiles = [{"name": pr["name"], "email": pr.get("email", ""), "banned": pr["banned"], "ban": pr["ban"], "pcBadge": pr.get("pcBadge", "")} for pr in best[1]["profiles"]]
     return {"computers": [{"name": c["name"], "online": c["online"]} for c in dump.get("computers", [])],
             "profiles": profiles, "complete": bool(complete and profiles)}
+
+
+JS_CLICK_LAUNCH = """([labels, name]) => {
+  const sel = 'button, a, [role=button]';
+  const isBtn = (x) => labels.includes((x.innerText || '').trim()) && ![...x.querySelectorAll(sel)].some((y) => labels.includes((y.innerText || '').trim()));
+  for (const b of [...document.querySelectorAll(sel)].filter(isBtn)) {
+    let el = b;
+    while (el.parentElement && [...el.parentElement.querySelectorAll(sel)].filter(isBtn).length === 1) el = el.parentElement;
+    const first = (el.innerText || '').split('\\n').map((x) => x.trim()).filter(Boolean)[0] || '';
+    if (first === name) { b.click(); return true; }
+  }
+  return false;
+}"""
+
+
+def do_launches(page, base, items, real):
+    """items: [{"pc": 1, "profile": "name"}] from the dashboard. Dry run (real=False) only says what would be pressed."""
+    for it in items:
+        label = f"컴퓨터 {it['pc']} · 프로필 '{it['profile']}'"
+        if not real:
+            print("  [드라이런] Launch 누를 예정:", label); continue
+        try:
+            goto(page, base); settle(page); time.sleep(1)
+            comps = read_computers(page)
+            idx = next((i for i, c in enumerate(comps) if c["name"] == str(it["pc"]) and c["online"]), None)
+            if idx is None:
+                print("  Launch 건너뜀 (컴퓨터가 온라인이 아님):", label); continue
+            open_computer(page, base, comps[idx], idx); settle(page)
+            ok = page.evaluate(JS_CLICK_LAUNCH, [LAUNCH, it["profile"]])
+            print("  Launch 눌렀음:" if ok else "  Launch 버튼 없음 (카드를 못 찾았거나 이미 실행 중):", label)
+            time.sleep(3)
+        except Exception as exc:
+            print("  Launch 실패:", label, str(exc).splitlines()[0][:150])
 
 
 def push(server, token, payload):
@@ -273,6 +306,7 @@ def main():
     ap.add_argument("--out", default="violet_dump.json")
     ap.add_argument("--server", default="", help="dashboard address, e.g. https://hcw.up.railway.app (token: --token or env DASH_TOKEN)")
     ap.add_argument("--token", default="")
+    ap.add_argument("--launch", action="store_true", help="really press Launch for what the dashboard asks (without it: dry run, only prints)")
     ap.add_argument("--loop", type=int, default=0, help="repeat every N seconds (needs --server); Ctrl+C to stop")
     a = ap.parse_args()
     token = a.token or os.environ.get("DASH_TOKEN", "")
@@ -301,7 +335,10 @@ def main():
                 print(time.strftime("%H:%M:%S"), "읽기 완료"); summarize(dump)
                 if a.server:
                     try:
-                        print("  서버 반영:", push(a.server, token, build_payload(dump)))
+                        res = push(a.server, token, build_payload(dump))
+                        print("  서버 반영:", {k: v for k, v in res.items() if k != "launch"})
+                        if res.get("launch"):
+                            do_launches(page, a.url, res["launch"], a.launch)
                     except Exception as exc:
                         print("  서버 전송 실패:", exc)
                 if not (a.server and a.loop):

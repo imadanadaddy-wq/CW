@@ -34,6 +34,7 @@ GAP_MAX_MS = 15 * 60_000
 WEB_ALIVE_MS = 180_000           # the browser agent reports about once a minute
 ALIVE_MS = 30_000                # a client counts as alive if it reported within this time
 LAUNCH_RETRY_MS = 120_000
+WEB_LAUNCH_MAX = 3               # Launch clicks handed to the browser agent per report
 HALT_BANS = 5                    # this many NEW bans within HALT_WINDOW_MS stops everything
 HALT_WINDOW_MS = 3_600_000
 PROV_PER_HOUR = 25               # Violet: >30 profile creates (or >30 proxy creates) per account per hour -> rate_limited
@@ -701,6 +702,8 @@ class Fleet:
                 if bare_login(str(p["name"])) != str(p["name"]):
                     names.setdefault(bare_login(str(p["name"])), []).append(p)
         self._ban_watch(profs, now, bool(body.get("complete")))
+        if body.get("complete"):
+            self.f["webRun"] = {str(p["name"]): True for p in profs[:2000] if isinstance(p, dict) and p.get("name") and p.get("pcBadge")}
         marked = cleared = ambiguous = 0
         roster = self.f["roster"]
         def mask_of(p):
@@ -734,7 +737,41 @@ class Fleet:
             self._audit(f"Violet 웹 화면: 밴 {marked}개 표시, {cleared}개 해제")
             self.assign()
         self._save()
-        return {"ok": True, "marked": marked, "cleared": cleared, "ambiguous": ambiguous}
+        return {"ok": True, "marked": marked, "cleared": cleared, "ambiguous": ambiguous, "launch": self.web_launch()}
+
+    def web_launch(self) -> list:
+        """Profiles the browser agent should start by pressing Launch on that computer's page: only for computers whose controller
+        (tower Lua) is silent, the scheduled account of each seat, not banned, not already running (the site shows "Active on N")."""
+        now, out = self._now(), []
+        if self.f["halt"]["on"]:
+            return out
+        run = self.f.get("webRun") or {}
+        for key in sorted(self.f["pcs"], key=int):
+            info, pc = self.f["pcs"][key], int(key)
+            if not (info.get("web") and now - info["web"] < WEB_ALIVE_MS):
+                continue
+            if info.get("lastSeen") and now - info["lastSeen"] < ALIVE_MS:
+                continue                                          # a tower runs there and launches by itself
+            for slot in self._pc_slots(pc):
+                loc = self._locate(slot, now)
+                if not loc["cur"]:
+                    continue
+                login = slot["members"][loc["cur"]["idx"]]
+                ent = self.f["roster"].get(login) if login else None
+                a = self._acct(login) if login else None
+                if not ent or ent.get("bad") or (a is not None and not self._runnable(a)):     # no farm record yet = never started = NEW
+                    continue
+                name = ent.get("profName") or login
+                if run.get(name):
+                    continue
+                rec = self.f["issued"].get("w:" + login)
+                if rec and now - rec["t"] < LAUNCH_RETRY_MS:
+                    continue
+                self.f["issued"]["w:" + login] = {"t": now}
+                out.append({"pc": pc, "profile": name, "login": login})
+                if len(out) >= WEB_LAUNCH_MAX:
+                    return out
+        return out
 
     # -------- undo (one step), audit log, layout export / import
     def _audit(self, msg: str) -> None:

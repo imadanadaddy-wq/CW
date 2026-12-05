@@ -69,7 +69,7 @@ dump = {"computers": [{"name": "1", "online": True, "profiles": [
     {"name": "2", "online": False}]}
 pl = v.build_payload(dump)
 assert pl == {"computers": [{"name": "1", "online": True}, {"name": "2", "online": False}],
-              "profiles": [{"name": "a1", "email": "x***@y.com", "banned": False, "ban": ""}, {"name": "a2", "email": "z***@y.com", "banned": True, "ban": "blocked"}], "complete": True}, pl
+              "profiles": [{"name": "a1", "email": "x***@y.com", "banned": False, "ban": "", "pcBadge": ""}, {"name": "a2", "email": "z***@y.com", "banned": True, "ban": "blocked", "pcBadge": ""}], "complete": True}, pl
 assert "1.2.3.4" not in str(pl)       # proxies are not sent; the masked e-mail is (ab***@x.com), as the site shows it
 dump["computers"][0]["expected"] = 3                    # the page says 3 profiles, we read 2
 assert v.build_payload(dump)["complete"] is False

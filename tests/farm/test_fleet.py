@@ -607,6 +607,50 @@ class MassBanHalt(unittest.TestCase):
         self.assertFalse(fl.f["halt"]["on"])                                         # one new ban only
 
 
+class WebLaunch(unittest.TestCase):
+    def seated_now(self):
+        farm, fl, clock = make(sessions=1, accounts=3)
+        for _ in range(400):                                         # walk the clock until some seat has a scheduled account
+            if any(fl._locate(sl, clock.t)["cur"] for sl in fl._pc_slots(1)):
+                break
+            clock.t += 60_000
+        fl.f["pcs"]["1"]["web"] = clock.t                            # the agent saw the computer online
+        return farm, fl, clock
+
+    def test_scheduled_account_is_handed_to_the_agent_once(self):
+        farm, fl, clock = self.seated_now()
+        got = fl.web_launch()
+        self.assertEqual(len(got), 1)
+        self.assertEqual(got[0]["pc"], 1)
+        self.assertEqual(got[0]["profile"], got[0]["login"])
+        self.assertEqual(fl.web_launch(), [])                                       # not again within 2 min
+        clock.t += fleet.LAUNCH_RETRY_MS + 1
+        fl.f["pcs"]["1"]["web"] = clock.t
+        self.assertEqual(len(fl.web_launch()), 1)
+
+    def test_running_banned_tower_and_halt_block_it(self):
+        farm, fl, clock = self.seated_now()
+        login = fl.web_launch()[0]["login"]
+        clock.t += fleet.LAUNCH_RETRY_MS + 1
+        fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True,
+                     "profiles": [{"name": login, "banned": False, "pcBadge": "on 1"}]})
+        self.assertEqual(fl.web_launch(), [])                                       # the site says it is already active
+        fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True, "profiles": [{"name": login, "banned": False}]})
+        fl.f["roster"][login]["bad"] = True
+        self.assertEqual(fl.web_launch(), [])                                       # banned accounts are never launched
+        fl.f["roster"][login].pop("bad")
+        fl.f["pcs"]["1"]["lastSeen"] = clock.t
+        self.assertEqual(fl.web_launch(), [])                                       # a tower is alive there: it launches itself
+        fl.f["pcs"]["1"]["lastSeen"] = None
+        fl.halt_set({"action": "halt"})
+        self.assertEqual(fl.web_launch(), [])
+
+    def test_web_sync_returns_the_launch_list(self):
+        farm, fl, clock = self.seated_now()
+        r = fl.web_sync({"computers": [{"name": "1", "online": True}], "profiles": [], "complete": True})
+        self.assertEqual(len(r["launch"]), 1)                                       # the report that shows the PC online already returns it
+
+
 class Provisioning(unittest.TestCase):
     def _fl(self, accounts=6):
         import tempfile
