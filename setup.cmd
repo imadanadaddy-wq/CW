@@ -35,8 +35,8 @@ $RequireValidSignature = $true
 #
 # Url         where the installer is downloaded from. '' means unset: the file must
 #             then already be in the "installers" folder or next to this script.
-# UrlSource   where the URL points. The release assets are the exact files uploaded on
-#             2026-12-05, so these are pinned versions, not the vendors' latest.
+# UrlSource   where the URL points. Files in the repository are the exact ones uploaded
+#             on 2026-12-05, so those are pinned versions, not the vendors' latest.
 # Signer      text that must appear in the signing certificate subject. Read from the
 #             certificates inside the installer files uploaded on 2026-12-05.
 # SilentArgs  switch for an install without windows. Jump Desktop Connect's is from
@@ -46,48 +46,48 @@ $RequireValidSignature = $true
 $Packages = @(
     @{ Name = 'Visual C++ 2013 Redistributable x64'
        File = 'vcredist_2013_x64.exe'
-       Url = 'https://github.com/imadanadaddy-wq/CW/releases/download/installers/vcredist_2013_x64.exe'
-       UrlSource = 'own GitHub release (tag installers) holding the file uploaded on 2026-12-05'
+       Url = 'https://raw.githubusercontent.com/imadanadaddy-wq/CW/main/installers/vcredist_2013_x64.exe'
+       UrlSource = 'own GitHub repository, installers folder: the file uploaded on 2026-12-05'
        Signer = 'Microsoft Corporation'
        SilentArgs = '/install /quiet /norestart'
        OkCodes = @(0, 3010, 1641, 1638); PerUser = $false },
 
     @{ Name = 'Visual C++ v14 Redistributable x64'
        File = 'VC_redist.x64.exe'
-       Url = 'https://github.com/imadanadaddy-wq/CW/releases/download/installers/VC_redist.x64.exe'
-       UrlSource = 'own GitHub release (tag installers) holding the file uploaded on 2026-12-05'
+       Url = 'https://raw.githubusercontent.com/imadanadaddy-wq/CW/main/installers/VC_redist.x64.exe'
+       UrlSource = 'own GitHub repository, installers folder: the file uploaded on 2026-12-05'
        Signer = 'Microsoft Corporation'
        SilentArgs = '/install /quiet /norestart'
        OkCodes = @(0, 3010, 1641, 1638); PerUser = $false },
 
     @{ Name = 'Nexon Launcher'
        File = 'NexonLauncherSetup.exe'
-       Url = 'https://github.com/imadanadaddy-wq/CW/releases/download/installers/NexonLauncherSetup.exe'
-       UrlSource = 'own GitHub release (tag installers) holding the file uploaded on 2026-12-05'
+       Url = 'https://raw.githubusercontent.com/imadanadaddy-wq/CW/main/installers/NexonLauncherSetup.exe'
+       UrlSource = 'own GitHub repository, installers folder: the file uploaded on 2026-12-05'
        Signer = 'NEXON Korea Corporation'
        SilentArgs = '/S'
        OkCodes = @(0); PerUser = $false },
 
     @{ Name = 'Jump Desktop Connect'
        File = 'JumpDesktopConnect.exe'
-       Url = 'https://github.com/imadanadaddy-wq/CW/releases/download/installers/JumpDesktopConnect.exe'
-       UrlSource = 'own GitHub release (tag installers) holding the file uploaded on 2026-12-05'
+       Url = 'https://raw.githubusercontent.com/imadanadaddy-wq/CW/main/installers/JumpDesktopConnect.exe'
+       UrlSource = 'own GitHub repository, installers folder: the file uploaded on 2026-12-05'
        Signer = 'PHASEFIVE SYSTEMS'
        SilentArgs = '/qn'
        OkCodes = @(0, 3010, 1641); PerUser = $false },
 
     @{ Name = 'FixPing'
        File = 'FixPingSetup.exe'
-       Url = 'https://github.com/imadanadaddy-wq/CW/releases/download/installers/FixPingSetup.exe'
-       UrlSource = 'own GitHub release (tag installers) holding the file uploaded on 2026-12-05'
+       Url = 'https://raw.githubusercontent.com/imadanadaddy-wq/CW/main/installers/FixPingSetup.exe'
+       UrlSource = 'own GitHub repository, installers folder: the file uploaded on 2026-12-05'
        Signer = 'Kinasov Anton Vladimirovich'
        SilentArgs = '/S'
        OkCodes = @(0); PerUser = $false },
 
     @{ Name = 'Discord'
        File = 'DiscordSetup.exe'
-       Url = 'https://github.com/imadanadaddy-wq/CW/releases/download/installers/DiscordSetup.exe'
-       UrlSource = 'own GitHub release (tag installers) holding the file uploaded on 2026-12-05'
+       Url = 'https://discord.com/api/downloads/distributions/app/installers/latest?channel=stable&platform=win&arch=x64'
+       UrlSource = 'discord.com download endpoint as quoted on third-party pages; latest version. The file is over the 100 MB GitHub limit so it is not in the repository'
        Signer = 'Discord Inc.'
        SilentArgs = '-s'
        OkCodes = @(0); PerUser = $true }

@@ -52,6 +52,9 @@ POST /api/proxy-check     {"targets": ["1.2.3.4", "host:port:user:pass"]}
 
 ## PC 초기 세팅 스크립트
 
-`setup.cmd`는 대시보드의 `/setup.cmd`에서 토큰 없이 내려받을 수 있다. 더블클릭하면 이 저장소의
-`installers` 릴리스에 올려둔 설치 파일 6개를 받아 서명을 확인한 뒤 차례대로 무인 설치한다.
-릴리스 파일은 2026-12-05에 올린 고정 버전이며, 교체하려면 같은 이름으로 릴리스 첨부 파일을 바꾼다.
+`setup.cmd`는 대시보드의 `/setup.cmd`에서 토큰 없이 내려받을 수 있다. 더블클릭하면 설치 파일 6개를 받아
+서명을 확인한 뒤 차례대로 무인 설치한다.
+
+- 5개(VC++ 2013, VC++ v14, Nexon Launcher, Jump Desktop Connect, FixPing)는 이 저장소의 `installers/` 폴더에서 받는다.
+  2026-12-05에 올린 고정 버전이며, 교체하려면 같은 이름으로 파일을 바꿔 커밋한다.
+- Discord는 163MB로 GitHub의 파일당 100MB 제한을 넘어서 discord.com에서 최신 버전을 직접 받는다.
