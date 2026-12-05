@@ -12,8 +12,10 @@ src = open(os.path.join(ROOT, "lua", "farm_controller.lua"), encoding="utf-8").r
 T = [1_700_000_000_000]
 farm = FarmStore(None, clock=lambda: T[0]); d = tempfile.mkdtemp()
 fl = Fleet(farm, SecretStore(os.path.join(d, "s.enc"), "tok")); fl.set_pc({"pc": 1, "sessions": 1})
-rows = [{"id": f"new{i}", "pw": f"PW{i}", "og": "o@x.com", "ogpw": "OG", "proxy": {"ip": "7.7.7.7" if i < 2 else "8.8.8.8", "port": "1080", "user": "pu", "pw": "pp"}} for i in range(3)]
-fl.secrets_import({"accounts": rows}); fl.prov_set({"action": "start", "pc": 1, "count": 3, "type": "socks5"})
+fl.secrets_import({"accounts": [{"id": f"new{i}", "pw": f"PW{i}"} for i in range(3)],
+                   "proxies": [{"ip": "7.7.7.7", "port": "1080", "user": "pu", "pw": "pp"}]})
+assert fl.group_action({"action": "create", "b1": 1})["ok"]
+fl.prov_set({"action": "start", "pc": 1, "count": 1, "type": "socks5"})
 
 def py_post(url, body, auth):
     assert auth == "Bearer tok", auth
@@ -42,6 +44,7 @@ function setup(src)
     list = function() local o = {} for _, p in ipairs(W.profs) do o[#o+1] = { id=p.id, name=p.name, running = p.id == 100 } end return o end,
     proxies = function() return W.proxies end,
     get = function(id) return { id = id, running = id == 100 } end,
+    update = function() return nil, "invalid" end,
     update = function() return nil, "invalid" end,
     create_proxy = function(o) W.cproxies[#W.cproxies+1] = o; W.nid = W.nid + 1; W.pending[#W.pending+1] = { rid = W.nid, kind = "proxy", o = o }; return W.nid end,
     create = function(o) W.created[#W.created+1] = o; W.nid = W.nid + 1; W.pending[#W.pending+1] = { rid = W.nid, kind = "profile", o = o }; return W.nid end,
@@ -75,10 +78,11 @@ def check(c, m):
     if not c: fails.append(m)
 created = [dict(W.created[i]) for i in range(1, len(W.created) + 1)]
 proxies = [dict(W.cproxies[i]) for i in range(1, len(W.cproxies) + 1)]
-check([c["name"] for c in created] == ["new0", "new1", "new2"], f"3 profiles created, named by login: {[c['name'] for c in created]}")
-check(all(c["email"] == c["name"] and c["password"] == "PW" + c["name"][-1] for c in created), "email = login, stored password passed to core.game_profiles.create")
-check(len(proxies) == 2 and proxies[0]["username"] == "pu" and proxies[0]["type"] == "socks5", f"one proxy per distinct ip:port, with login ({len(proxies)})")
-check(created[0]["proxy_id"] == created[1]["proxy_id"] != created[2]["proxy_id"], "profiles 0 and 1 share their proxy, profile 2 uses the other")
+gname = fl._gname(fl.f["groups"][0])
+check(sorted(c["name"] for c in created) == [f"{gname}_new{i}" for i in range(3)], f"3 profiles created, named group_login: {[c['name'] for c in created]}")
+check(all(c["email"] == c["name"].split("_", 1)[1] and c["password"] == "PW" + c["email"][-1] for c in created), "email = login, stored password passed to core.game_profiles.create")
+check(len(proxies) == 1 and proxies[0]["username"] == "pu" and proxies[0]["type"] == "socks5", f"one proxy created, with login ({len(proxies)})")
+check(len({c["proxy_id"] for c in created}) == 1, "all three profiles of the group use the group's proxy")
 check(fl.f["prov"]["done"] == 3 and not fl.f["prov"]["on"], f"server saw 3 successes and stopped ({fl.f['prov']['done']})")
 logs = " ".join(str(W.logs[i]) for i in range(1, len(W.logs) + 1))
 check("PW0" not in logs and "pp" not in logs.split(), "no password in the controller log")
