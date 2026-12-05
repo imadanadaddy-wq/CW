@@ -253,6 +253,11 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 if view not in ("main", "part", "manage", "group", "all"):
                     return self._send(400, {"error": "unknown view"})
                 return self._send_state(*fleet.state_response(view, pc_sel, gid))
+            if parsed.path == "/api/fleet/find" and fleet is not None:
+                if not self._authorized():
+                    return self._send(401, {"error": "unauthorized"})
+                q = urllib.parse.parse_qs(parsed.query)
+                return self._send(200, fleet.find((q.get("target") or [""])[0], (q.get("q") or [""])[0]))
             if parsed.path == "/api/fleet/export" and fleet is not None:
                 if not self._authorized():
                     return self._send(401, {"error": "unauthorized"})

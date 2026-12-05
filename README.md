@@ -103,3 +103,5 @@ POST /api/proxy-check     {"targets": ["1.2.3.4", "host:port:user:pass"]}
 - 5개(VC++ 2013, VC++ v14, Nexon Launcher, Jump Desktop Connect, FixPing)는 이 저장소의 `installers/` 폴더에서 받는다.
   2026-12-05에 올린 고정 버전이며, 교체하려면 같은 이름으로 파일을 바꿔 커밋한다.
 - Discord는 163MB로 GitHub의 파일당 100MB 제한을 넘어서 discord.com에서 최신 버전을 직접 받는다.
+
+- 관리 › 계정/프록시에는 **검색해서 지우기**가 있다. 일부만 입력하면 서버가 찾아 주고(`GET /api/fleet/find`, 최대 30줄), 한 줄씩 삭제하거나 검색된 것 모두 삭제할 수 있다. 삭제 전 확인창에 개수와 영향받는 그룹 수가 뜨고 30분 안에는 되돌릴 수 있다.

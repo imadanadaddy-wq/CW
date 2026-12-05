@@ -379,6 +379,24 @@ class Cleanup(unittest.TestCase):
                          {"total": 5, "grouped": 2, "unused": 3, "bad": 1, "linked": 1, "unlinked": 4})
         self.assertNotIn("roster", st); self.assertNotIn("proxyPool", st)              # counts only, no per-item lists
 
+    def test_find_and_delete_selected_or_matched(self):
+        farm, fl, _ = self.setup()
+        r = fl.find("accounts", "USER1")
+        self.assertEqual(r["total"], 1); self.assertEqual(r["rows"][0]["name"], "user1@mail.com"); self.assertEqual(r["rows"][0]["group"], "1-1")
+        self.assertEqual(fl.find("accounts", "user")["total"], 10)
+        self.assertIn("error", fl.find("accounts", " "))
+        d = fl.cleanup({"target": "accounts", "what": "items", "items": ["user1@mail.com"], "dry": True})
+        self.assertEqual((d["count"], d["groups"]), (1, 1))
+        r = fl.cleanup({"target": "accounts", "what": "items", "items": ["user1@mail.com"]})
+        self.assertEqual(r["removed"], 1); self.assertNotIn("user1@mail.com", fl.f["roster"])
+        r = fl.cleanup({"target": "accounts", "what": "match", "q": "user9"})
+        self.assertEqual(r["removed"], 1)
+        self.assertIn("error", fl.cleanup({"target": "accounts", "what": "match", "q": ""}))
+        px = fl.f["proxyPool"][0]
+        self.assertEqual(fl.find("proxies", px.split(":")[0])["rows"][0]["group"], "1-1")
+        self.assertEqual(fl.cleanup({"target": "proxies", "what": "items", "items": [px]})["removed"], 1)
+        self.assertTrue(fl.f["undo"])
+
     def test_dry_run_counts_without_deleting(self):
         farm, fl, _ = self.setup()
         r = fl.cleanup({"target": "accounts", "what": "all", "dry": True})
