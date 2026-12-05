@@ -60,6 +60,7 @@ POST /api/proxy-check     {"targets": ["1.2.3.4", "host:port:user:pass"]}
 - 설치: `lua/farm_controller.lua` 의 `SERVER`(기본 `https://hcw.up.railway.app`)와 `TOKEN`(= `PROXYCHECK_TOKEN`)을 채워서 Violet 스크립트로 올린다.
 - 컨트롤러가 서버로 보내는 데이터: 계정 id/이름, 상태, 레벨, 캐릭터명, 직업·프로필·프록시 **이름**뿐(세션 ID는 읽지도 보내지도 않는다). 반대로 서버가 `create` op로 내려주는 비밀번호는 `core.game_profiles`에만 넘기고 로그에 남기지 않는다.
 - 사전 조건: 직업별 설정 프로필 이름 = 직업 이름, 모든 직업 프로필에서 컨트롤러 스크립트 켜짐, Auto Login 활성화, 런처에서 저장된 게임 프로필로 실행한 계정, 빈 캐릭터 슬롯.
+- **대량 밴 정지**: Firefox 에이전트가 보고한 프로필 중 **최근 1시간에 새로 밴이 5건 이상** 늘면 서버가 전체 정지한다(처음 본 밴은 기준선이라 세지 않음). 정지 중에는 모든 클라이언트에 `finish(terminate)`가 내려가고 새 실행·프로필 생성이 막히며, MAIN에 빨간 띠와 `정지 해제` 버튼이 뜬다. 해제하면 그 시점의 밴은 확인한 것으로 처리되고, 닫힌 게임은 자동으로 다시 열리지 않으니 스케줄이 다시 이어지는 걸 확인한다. `/api/fleet/halt` `{action: halt|resume}`.
 - 밴 자동 감지는 없다(공식 근거 없음). 관리 탭의 `밴 표시`(계정·프록시), 또는 연속 실패 한도 초과 시 `ERROR` 로 격리한다.
 - 테스트: `python tests/farm/test_farm.py` (단위), `pip install lupa && python tests/farm/run_integration.py` (서버 + 컨트롤러 + 가짜 Violet 전체 사이클).
 

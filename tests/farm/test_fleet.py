@@ -560,6 +560,53 @@ class WebSync(unittest.TestCase):
         self.assertFalse(fl._acct_bad("user0@mail.com"))
 
 
+class MassBanHalt(unittest.TestCase):
+    def profs(self, n, banned):
+        return [{"name": f"user{i}@mail.com", "banned": i in banned, "ban": "x" if i in banned else ""} for i in range(n)]
+
+    def test_five_new_bans_within_an_hour_halt_everything(self):
+        farm, fl, clock = make(sessions=1, accounts=8)
+        fl.web_sync({"profiles": self.profs(8, {0}), "complete": True})            # baseline: ban 0 already existed
+        fl.web_sync({"profiles": self.profs(8, {0, 1, 2, 3}), "complete": True})
+        self.assertFalse(fl.f["halt"]["on"])                                         # 3 new bans: still running
+        clock.t += 10 * 60_000
+        fl.web_sync({"profiles": self.profs(8, {0, 1, 2, 3, 4, 5}), "complete": True})
+        self.assertTrue(fl.f["halt"]["on"] and fl.public_state("main")["halt"]["on"])
+        self.assertEqual(fl._decide("100", 1), {"action": "finish", "mode": "terminate", "reason": "halt"})
+        self.assertEqual(fl._ops(1), [])
+        fl.f["prov"]["on"] = True
+        self.assertEqual(fl._create_ops(1), [])
+
+    def test_old_bans_do_not_count_after_an_hour(self):
+        farm, fl, clock = make(sessions=1, accounts=8)
+        fl.web_sync({"profiles": self.profs(8, set()), "complete": True})
+        fl.web_sync({"profiles": self.profs(8, {0, 1, 2, 3}), "complete": True})
+        clock.t += 61 * 60_000
+        fl.web_sync({"profiles": self.profs(8, {0, 1, 2, 3, 4}), "complete": True})
+        self.assertFalse(fl.f["halt"]["on"])                                         # only 1 new ban inside the last hour
+
+    def test_baseline_bans_never_trigger_and_resume_acknowledges(self):
+        farm, fl, clock = make(sessions=1, accounts=8)
+        fl.web_sync({"profiles": self.profs(8, {0, 1, 2, 3, 4, 5}), "complete": True})
+        self.assertFalse(fl.f["halt"]["on"])                                         # the first look is the baseline
+        fl.web_sync({"profiles": self.profs(8, {0, 1, 2, 3, 4, 5, 6}), "complete": True})
+        self.assertFalse(fl.f["halt"]["on"])
+        self.assertTrue(fl.halt_set({"action": "halt"})["ok"] and fl.f["halt"]["on"])
+        self.assertTrue(fl.halt_set({"action": "resume"})["ok"] and not fl.f["halt"]["on"])
+        self.assertIn("error", fl.halt_set({"action": "x"}))
+
+    def test_resume_does_not_retrigger_on_the_same_bans(self):
+        farm, fl, clock = make(sessions=1, accounts=8)
+        fl.web_sync({"profiles": self.profs(8, set()), "complete": True})
+        fl.web_sync({"profiles": self.profs(8, {0, 1, 2, 3, 4}), "complete": True})
+        self.assertTrue(fl.f["halt"]["on"])
+        fl.halt_set({"action": "resume"})
+        fl.web_sync({"profiles": self.profs(8, {0, 1, 2, 3, 4}), "complete": True})
+        self.assertFalse(fl.f["halt"]["on"])
+        fl.web_sync({"profiles": self.profs(8, {0, 1, 2, 3, 4, 5}), "complete": True})
+        self.assertFalse(fl.f["halt"]["on"])                                         # one new ban only
+
+
 class Provisioning(unittest.TestCase):
     def _fl(self, accounts=6):
         import tempfile
