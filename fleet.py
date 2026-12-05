@@ -506,7 +506,7 @@ class Fleet:
         """{"target": "accounts"|"proxies", "what": "bad"|"unplaced"|"unlinked"|"not_in"|"all", "keep": [...], "dry": bool}
         dry only counts. The real run keeps one undo snapshot."""
         target, what = body.get("target"), body.get("what")
-        if target not in ("accounts", "proxies") or what not in ("bad", "unplaced", "unlinked", "not_in", "all"):
+        if target not in ("accounts", "proxies") or what not in ("bad", "unplaced", "unlinked", "not_in", "all", "items", "match"):
             return {"error": "bad cleanup request"}
         keep = set()
         if what == "not_in":
@@ -517,12 +517,23 @@ class Fleet:
             keep.discard("")
             if not keep:
                 return {"error": "keep list is empty"}
+        picked = set()
+        if what == "items":
+            raw = body.get("items")
+            if not isinstance(raw, list) or not raw:
+                return {"error": "items list is empty"}
+            picked = {str(x).strip() for x in raw[:MAX_ROSTER]} if target == "accounts" else {clean_proxy(x) for x in raw[:MAX_ROSTER]}
+            picked.discard("")
+        needle = str(body.get("q") or "").strip().lower()
+        if what == "match" and not needle:
+            return {"error": "empty search"}
         if target == "accounts":
             roster, grouped = self.f["roster"], self._grouped()
             if what == "unlinked" and not self.f["profiles"]:
                 return {"error": "no_violet"}
             test = {"bad": self._acct_bad, "unplaced": lambda x: x not in grouped, "unlinked": lambda x: roster[x].get("match") != "ok",
-                    "not_in": lambda x: x not in keep, "all": lambda x: True}[what]
+                    "not_in": lambda x: x not in keep, "all": lambda x: True,
+                    "items": lambda x: x in picked, "match": lambda x: needle in x.lower()}[what]
             hit = [x for x in list(roster) if test(x)]
             in_groups = len({g["id"] for g in self.f["groups"] if any(x in g["accounts"] for x in set(hit))}) if hit else 0
         else:
@@ -531,14 +542,15 @@ class Fleet:
             if what == "unlinked" and not violet:
                 return {"error": "no_violet"}
             test = {"bad": lambda p: p in self.f["proxyBad"], "unplaced": lambda p: p not in taken, "unlinked": lambda p: p not in violet,
-                    "not_in": lambda p: p not in keep, "all": lambda p: True}[what]
+                    "not_in": lambda p: p not in keep, "all": lambda p: True,
+                    "items": lambda p: p in picked, "match": lambda p: needle in p.lower()}[what]
             hit = [p for p in self.f["proxyPool"] if test(p)]
             in_groups = sum(1 for g in self.f["groups"] if g["proxy"] in set(hit)) if hit else 0
         if body.get("dry"):
             return {"ok": True, "count": len(hit), "groups": in_groups}
         if not hit:
             return {"ok": True, "removed": 0, "groups": 0}
-        word = {"bad": "밴/오류", "unplaced": "미배치" if target == "accounts" else "미사용", "unlinked": "Violet에 없는", "not_in": "목록에 없는", "all": "전체"}[what]
+        word = {"bad": "밴/오류", "unplaced": "미배치" if target == "accounts" else "미사용", "unlinked": "Violet에 없는", "not_in": "목록에 없는", "all": "전체", "items": "선택한", "match": "검색된"}[what]
         label = f"{word} {'계정' if target == 'accounts' else '프록시'} 삭제 {len(hit)}개"
         self._snapshot(label)
         if target == "accounts":
@@ -548,6 +560,27 @@ class Fleet:
         self._audit(label)
         self._after_groups()
         return {"ok": True, "removed": len(hit), "groups": in_groups}
+
+    def find(self, target: str, q: str) -> dict:
+        """Search registered accounts (= Violet profiles by login id) or proxies by substring. Up to 30 rows."""
+        needle = str(q or "").strip().lower()
+        if target not in ("accounts", "proxies") or not needle:
+            return {"error": "bad search"}
+        with self.farm._lock:
+            where = {}
+            for g in self.f["groups"]:
+                label = f"{g['bundle']}-{g['n']}"
+                for a in g["accounts"]:
+                    where[a] = label
+                where[g["proxy"]] = label
+            if target == "accounts":
+                names = [x for x in self.f["order"] if x in self.f["roster"] and needle in x.lower()]
+                rows = [{"name": x, "group": where.get(x), "bad": self._acct_bad(x), "linked": self.f["roster"][x].get("match") == "ok"} for x in names[:30]]
+            else:
+                violet = self._violet_proxy_labels()
+                names = [p for p in self.f["proxyPool"] if needle in p.lower()]
+                rows = [{"name": p, "group": where.get(p), "bad": p in self.f["proxyBad"], "linked": p in violet} for p in names[:30]]
+            return {"ok": True, "total": len(names), "rows": rows}
 
     def mark(self, body: dict) -> dict:
         """{"target": "accounts"|"proxies", "items": [...], "bad": bool}: mark as banned/errored by hand (or take the mark off).

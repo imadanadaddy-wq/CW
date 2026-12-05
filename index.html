@@ -184,6 +184,9 @@
   .tiles { display: flex; gap: 12px; flex-wrap: wrap; }
   .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 16px; min-width: 130px; }
   .tile b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; } .tile span { font-size: 12px; color: var(--muted); }
+  .findin { width: 100%; max-width: 520px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 9px; padding: 7px 11px; font: 13px/1.4 inherit; }
+  .found-row { display: flex; gap: 10px; align-items: center; padding: 3px 0; border-bottom: 1px solid var(--panel-2); }
+  .found-row .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); } .found-row button { background: var(--panel-2); color: var(--bad); border: 1px solid var(--line); border-radius: 8px; padding: 2px 10px; font: 12px/1.4 inherit; cursor: pointer; }
   .cleanup { display: flex; gap: 10px; flex-wrap: wrap; }
   .cleanup button, .g-tools button, .g-detail button, .undo button, .g-detail select { background: var(--panel-2); color: var(--accent-2); border: 1px solid var(--line); border-radius: 9px; padding: 6px 13px; font: 500 13px/1.4 inherit; cursor: pointer; width: auto; }
   .cleanup button:hover, .g-tools button:hover, .g-detail button:hover, .undo button:hover { border-color: var(--accent); }
@@ -273,6 +276,12 @@
       </div>
       <div class="tiles" id="acct-tiles"></div>
       <div class="panel">
+        <div class="fkv" style="margin-bottom:8px">계정(프로필) 검색해서 지우기</div>
+        <input id="acct-find" class="findin" type="search" autocomplete="off" placeholder="계정 ID 일부를 입력">
+        <div class="lines" id="acct-found"></div>
+        <div class="fkv msg" id="acct-find-msg" role="status"></div>
+      </div>
+      <div class="panel">
         <div class="fkv" style="margin-bottom:10px">정리 (누르면 확인창이 뜨고, 확인해야 지워요 · 30분 안에는 되돌릴 수 있어요)</div>
         <div class="cleanup" id="acct-clean"></div>
         <div class="fkv msg" id="acct-clean-msg" role="status"></div>
@@ -292,6 +301,12 @@
         <div class="fkv msg" id="pool-msg" role="status"></div>
       </div>
       <div class="tiles" id="proxy-tiles"></div>
+      <div class="panel">
+        <div class="fkv" style="margin-bottom:8px">프록시 검색해서 지우기</div>
+        <input id="proxy-find" class="findin" type="search" autocomplete="off" placeholder="IP 또는 IP:PORT 일부를 입력">
+        <div class="lines" id="proxy-found"></div>
+        <div class="fkv msg" id="proxy-find-msg" role="status"></div>
+      </div>
       <div class="panel">
         <div class="fkv" style="margin-bottom:10px">정리 (누르면 확인창이 뜨고, 확인해야 지워요 · 30분 안에는 되돌릴 수 있어요)</div>
         <div class="cleanup" id="proxy-clean"></div>
@@ -1236,9 +1251,10 @@
   $("proxy-ban").addEventListener("click", () => markPasted("proxies", true, "pool-msg"));
   $("proxy-unban").addEventListener("click", () => markPasted("proxies", false, "pool-msg"));
 
-  async function cleanup(kind, what) {
+  async function cleanup(kind, what, extra) {
     const k = KIND[kind], msg = $(k.msg), body = { target: kind, what };
-    const word = { bad: "밴/오류 ", unplaced: k.unplaced + " ", unlinked: k.unlinked + " ", not_in: "붙여넣은 목록에 없는 ", all: "" }[what];
+    const word = { bad: "밴/오류 ", unplaced: k.unplaced + " ", unlinked: k.unlinked + " ", not_in: "붙여넣은 목록에 없는 ", all: "", items: "선택한 ", match: "검색된 " }[what];
+    if (extra) Object.assign(body, extra);
     if (what === "not_in") {
       body.keep = k.parse($(k.raw).value);
       if (!body.keep.length) { msg.textContent = "먼저 위 칸에 남길 " + k.ko + " 목록을 붙여넣어요."; return; }
@@ -1255,6 +1271,33 @@
       msg.textContent = k.ko + " " + r.removed + "개를 지웠어요." + (r.groups ? " 영향을 받은 그룹 " + r.groups + "개" : "");
     } catch (e) { msg.textContent = e.message; }
   }
+  // search then delete one by one, or everything the search matches
+  const finders = { accounts: { box: "acct-find", out: "acct-found", msg: "acct-find-msg" }, proxies: { box: "proxy-find", out: "proxy-found", msg: "proxy-find-msg" } };
+  Object.keys(finders).forEach((kind) => {
+    const f = finders[kind], k = KIND[kind]; let timer = 0, last = "";
+    async function run() {
+      const q = $(f.box).value.trim(); last = q;
+      if (!q) { $(f.out).innerHTML = ""; $(f.msg).textContent = ""; return; }
+      try {
+        const res = await fetch("/api/fleet/find?target=" + kind + "&q=" + encodeURIComponent(q), { headers: farmHeaders(), cache: "no-store" });
+        if (!res.ok) throw new Error(res.status === 401 ? "토큰이 필요해요" : "검색하지 못했어요");
+        const r = await res.json();
+        if (q !== last) return;
+        $(f.out).innerHTML = r.rows.map((x) => '<div class="found-row"><span class="nm" title="' + esc(x.name) + '">' + esc(x.name) + '</span><span class="fkv">' + (x.group ? "그룹 " + esc(x.group) : "미배치") + (x.bad ? " · 밴/오류" : "") + '</span><button type="button" data-del="' + esc(x.name) + '">삭제</button></div>').join("") +
+          (r.total > r.rows.length ? '<div class="fkv">앞의 ' + r.rows.length + "개만 보여요.</div>" : "");
+        $(f.msg).innerHTML = r.total ? "검색된 " + k.ko + " <b>" + r.total + "</b>개" + ' <button type="button" class="found-all" style="background:var(--panel-2);color:var(--bad);border:1px solid var(--line);border-radius:8px;padding:2px 10px;cursor:pointer">검색된 것 모두 삭제</button>' : "검색 결과가 없어요.";
+      } catch (e) { $(f.msg).textContent = e.message; }
+    }
+    $(f.box).addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(run, 250); });
+    $(f.out).addEventListener("click", async (event) => {
+      const b = event.target.closest("[data-del]"); if (!b) return;
+      await cleanup(kind, "items", { items: [b.dataset.del] }); run();
+    });
+    $(f.msg).addEventListener("click", async (event) => {
+      if (!event.target.closest(".found-all")) return;
+      await cleanup(kind, "match", { q: $(f.box).value.trim() }); run();
+    });
+  });
   $("acct-clean").addEventListener("click", (event) => { const b = event.target.closest("[data-clean]"); if (b) cleanup("accounts", b.dataset.clean); });
   $("proxy-clean").addEventListener("click", (event) => { const b = event.target.closest("[data-clean]"); if (b) cleanup("proxies", b.dataset.clean); });
 
