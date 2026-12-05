@@ -110,6 +110,7 @@ class Fleet:
         f.setdefault("seed", secrets.token_hex(8))
         f.setdefault("defaultSessions", 10)
         f.setdefault("pcs", {})          # "1" -> {"sessions": 10, "lastSeen": ms}
+        f.setdefault("proxyPool", [])    # "ip:port" labels the dashboard may hand to profiles (never logins or passwords)
         f.setdefault("roster", {})       # login -> {"login", "proxy", "profileId", "match"}
         f.setdefault("order", [])
         f.setdefault("slots", {})        # "1-1" -> {"pc": 1, "n": 1, "offset": ms, "members": [login|None] * 3}
@@ -230,9 +231,10 @@ class Fleet:
             if not login or login in incoming:
                 continue
             incoming.append(login)
+            has_proxy = "proxy" in e
             proxy = clean_proxy(e.get("proxy"))
             if login in roster:
-                if roster[login].get("proxy") != proxy:
+                if has_proxy and roster[login].get("proxy") != proxy:
                     roster[login]["proxy"] = proxy
                     updated += 1
             else:
@@ -252,6 +254,28 @@ class Fleet:
         self._save()
         return {"ok": True, "added": added, "updated": updated, "removed": removed, "total": len(roster)}
 
+    def set_proxy_pool(self, body: dict) -> dict:
+        items = body.get("proxies")
+        if not isinstance(items, list):
+            return {"error": "proxies must be a list"}
+        labels = []
+        for raw in items[:2000]:
+            label = clean_proxy(raw)
+            if label and label not in labels:
+                labels.append(label)
+        pool, mode = self.f["proxyPool"], body.get("mode")
+        if mode == "replace":
+            pool[:] = labels
+        elif mode == "remove":
+            pool[:] = [p for p in pool if p not in labels]
+            for ent in self.f["roster"].values():
+                if ent.get("proxy") in labels:
+                    ent["proxy"] = ""
+        else:
+            pool.extend(p for p in labels if p not in pool)
+        self._save()
+        return {"ok": True, "total": len(pool)}
+
     def roster_action(self, body: dict) -> dict:
         login = str(body.get("login") or "")
         if login not in self.f["roster"]:
@@ -259,6 +283,11 @@ class Fleet:
         if body.get("action") == "remove":
             del self.f["roster"][login]
             self.f["order"] = [x for x in self.f["order"] if x != login]
+        elif body.get("action") == "set_proxy":
+            label = clean_proxy(body.get("proxy"))
+            if label and label not in self.f["proxyPool"]:
+                return {"error": "proxy is not in the list"}
+            self.f["roster"][login]["proxy"] = label
         else:
             return {"error": "unknown action"}
         self.assign()
@@ -471,8 +500,9 @@ class Fleet:
                 seed = self._slot_seed(key)
                 loc = locate(seed, slot["offset"], now)
                 day = [{"idx": i, "start": s, "end": e} for i, s, e in sorted(windows(seed, slot["offset"], now - 6 * HOUR, now + 18 * HOUR), key=lambda w: w[1])]
+                span = [{"idx": i, "start": s, "end": e} for i, s, e in sorted(windows(seed, slot["offset"], now - 30 * HOUR, now + 30 * HOUR), key=lambda w: w[1])]
                 slots.append({"key": key, "pc": slot["pc"], "n": slot["n"], "members": [member(m) for m in slot["members"]],
-                              "cur": loc["cur"], "next": loc["next"], "windows": day})
+                              "cur": loc["cur"], "next": loc["next"], "windows": day, "span": span})
             seated = {m for s in self.f["slots"].values() for m in s["members"] if m}
             queue = [member(x) for x in self.f["order"] if x in roster and x not in seated]
             pcs = []
@@ -482,4 +512,6 @@ class Fleet:
                 pcs.append({"pc": int(key), "sessions": info["sessions"], "lastSeen": info.get("lastSeen"), "clients": live})
             counts = {"total": len(roster), "matched": sum(1 for e in roster.values() if e.get("match") == "ok"),
                       "seated": len(seated), "queued": len(queue)}
-            return {"now": now, "pcs": pcs, "slots": slots, "queue": queue, "counts": counts}
+            roster_list = [member(x) for x in self.f["order"] if x in roster]
+            return {"now": now, "pcs": pcs, "slots": slots, "queue": queue, "counts": counts,
+                    "roster": roster_list, "proxyPool": list(self.f["proxyPool"])}

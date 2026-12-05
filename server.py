@@ -127,7 +127,7 @@ class HeaderStore:
 
 
 FARM_POST_ROUTES = {"/api/farm/hello", "/api/farm/report", "/api/farm/account", "/api/farm/settings"}
-FLEET_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/import", "/api/fleet/pc", "/api/fleet/roster"}
+FLEET_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/import", "/api/fleet/pc", "/api/fleet/roster", "/api/fleet/proxies"}
 
 
 def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | None, page: bytes,
@@ -262,6 +262,8 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                             return self._send(200, fleet.import_roster(payload))
                         if path == "/api/fleet/pc":
                             return self._send(200, fleet.set_pc(payload))
+                        if path == "/api/fleet/proxies":
+                            return self._send(200, fleet.set_proxy_pool(payload))
                         return self._send(200, fleet.roster_action(payload))
                 except (KeyError, TypeError, ValueError) as error:
                     return self._send(400, {"error": f"bad fleet request: {error}"})

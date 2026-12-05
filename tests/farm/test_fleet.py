@@ -183,5 +183,31 @@ class Decisions(unittest.TestCase):
             fl.report({"event": "heartbeat", "account": "1"})
 
 
+class ProxyPool(unittest.TestCase):
+    def test_pool_add_remove_and_set_proxy(self):
+        farm, fl, _ = make()
+        r = fl.set_proxy_pool({"proxies": ["9.9.9.1:8080", "9.9.9.2:81", "bad", "9.9.9.1:8080"]})
+        self.assertEqual(r["total"], 2)
+        self.assertIn("error", fl.roster_action({"login": "user0@mail.com", "action": "set_proxy", "proxy": "1.1.1.1:1"}))
+        self.assertTrue(fl.roster_action({"login": "user0@mail.com", "action": "set_proxy", "proxy": "9.9.9.1:8080"})["ok"])
+        self.assertEqual(fl.public_state()["roster"][0]["proxy"], "9.9.9.1:8080")
+        fl.set_proxy_pool({"proxies": ["9.9.9.1:8080"], "mode": "remove"})
+        st = fl.public_state()
+        self.assertEqual(st["proxyPool"], ["9.9.9.2:81"])
+        self.assertEqual(st["roster"][0]["proxy"], "")            # removed from the pool -> cleared from the account
+
+    def test_import_without_proxy_keeps_the_chosen_one(self):
+        farm, fl, _ = make()
+        fl.set_proxy_pool({"proxies": ["9.9.9.1:8080"]})
+        fl.roster_action({"login": "user0@mail.com", "action": "set_proxy", "proxy": "9.9.9.1:8080"})
+        fl.import_roster({"accounts": [{"id": "user0@mail.com"}]})
+        self.assertEqual(fl.public_state()["roster"][0]["proxy"], "9.9.9.1:8080")
+
+    def test_span_covers_the_day(self):
+        farm, fl, _ = make()
+        slot = fl.public_state()["slots"][0]
+        self.assertGreater(slot["span"][-1]["end"] - slot["span"][0]["start"], 24 * HOUR)
+
+
 if __name__ == "__main__":
     unittest.main()
