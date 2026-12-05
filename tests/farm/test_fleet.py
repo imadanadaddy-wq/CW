@@ -209,5 +209,53 @@ class ProxyPool(unittest.TestCase):
         self.assertGreater(slot["span"][-1]["end"] - slot["span"][0]["start"], 24 * HOUR)
 
 
+class Groups(unittest.TestCase):
+    def setup(self, accounts=9, proxies=3, sessions=3):
+        farm, fl, clock = make(sessions=sessions, accounts=accounts)
+        fl.set_proxy_pool({"proxies": [f"9.9.9.{i}:80" for i in range(proxies)]})
+        return farm, fl
+
+    def test_auto_group_blocks_and_proxy_follow(self):
+        farm, fl = self.setup(accounts=10, proxies=5)
+        self.assertIn("error", fl.auto_group({"unit": 2}))
+        r = fl.auto_group({"unit": 3})
+        self.assertEqual(r["created"], 3)                       # 10 accounts -> 3 trios, 5 proxies -> block of 3
+        self.assertEqual((r["leftAccounts"], r["leftProxies"]), (1, 2))
+        st = fl.public_state("manage")
+        self.assertEqual({g["bundle"] for g in st["groups"]}, {1})
+        self.assertTrue(all(m["proxy"] for m in st["roster"][:9]))
+        self.assertNotIn(st["roster"][9]["proxy"], st["proxyPool"])
+        self.assertIn("error", fl.roster_action({"login": "user0@mail.com", "action": "set_proxy", "proxy": "9.9.9.4:80"}))
+
+    def test_group_mode_seats_only_groups(self):
+        farm, fl = self.setup(accounts=10, proxies=3)
+        fl.auto_group({"unit": 1})
+        seated = {m for s in fl.f["slots"].values() for m in s["members"] if m}
+        self.assertEqual(len(seated), 9)
+        self.assertNotIn("user9@mail.com", seated)
+
+    def test_one_ban_retires_the_whole_session(self):
+        farm, fl = self.setup(accounts=9, proxies=3)
+        fl.auto_group({"unit": 1})
+        hello(fl)
+        farm.account_action({"id": "100", "action": "mark_banned"})
+        fl.assign()
+        st = fl.public_state("manage")
+        dead = [g for g in st["groups"] if g["dead"]]
+        self.assertEqual(len(dead), 1)
+        self.assertIsNone(dead[0]["seat"])
+        self.assertEqual(sum(1 for s in fl.f["slots"].values() if s["members"][0]), 2)
+
+    def test_clear_and_views(self):
+        farm, fl = self.setup()
+        fl.auto_group({"unit": 1}); fl.group_action({"action": "clear"})
+        self.assertFalse(fl.f["groupMode"])
+        self.assertEqual(fl.public_state("manage")["roster"][0]["proxy"], "")
+        main = fl.public_state("main")
+        self.assertNotIn("roster", main); self.assertIn("pcCards", main)
+        part = fl.public_state("part", 1)
+        self.assertIn("span", part["slots"][0])
+
+
 if __name__ == "__main__":
     unittest.main()
