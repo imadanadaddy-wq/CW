@@ -1,0 +1,6 @@
+FROM python:3.13-slim
+WORKDIR /app
+COPY proxycheck.py server.py index.html setup.cmd ./
+ENV PYTHONUNBUFFERED=1
+USER nobody
+CMD ["python", "server.py"]

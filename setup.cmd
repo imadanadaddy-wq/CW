@@ -1,0 +1,242 @@
+<# : batch portion
+@echo off
+setlocal
+set "SETUP_SELF=%~f0"
+if /i "%~1"=="elevated" goto run
+fltmc >nul 2>&1 && goto run
+echo Requesting administrator rights...
+powershell.exe -NoProfile -Command "Start-Process -FilePath $env:SETUP_SELF -ArgumentList 'elevated' -Verb RunAs"
+if errorlevel 1 pause
+exit /b
+:run
+powershell.exe -NoProfile -Command "Invoke-Expression (Get-Content -Raw -LiteralPath $env:SETUP_SELF)"
+echo.
+echo Exit code: %ERRORLEVEL%
+pause
+exit /b
+#>
+
+# One-file PC setup: downloads each installer, checks its code signature, then
+# installs them one after another. Needs only what ships with Windows
+# (cmd.exe and Windows PowerShell 5.1). Double-click this file.
+#
+# The lines above the "#>" marker are the batch part: it asks for administrator
+# rights once, then hands this same file to PowerShell. Everything below is PowerShell.
+# This file is ASCII-only on purpose: PowerShell 5.1 reads it as the system code page.
+
+$ErrorActionPreference = 'Stop'
+
+# Refuse to run a downloaded file unless Windows reports its signature as valid AND
+# the signing certificate names the expected publisher. Set to $false only if a
+# vendor changes its certificate and you have checked the new one yourself.
+$RequireValidSignature = $true
+
+# Order here is the install order. Edit Url to change a download source.
+#
+# Url         where the installer is downloaded from. '' means unset: the file must
+#             then already be in the "installers" folder or next to this script.
+# UrlSource   where the URL points. The release assets are the exact files uploaded on
+#             2026-12-05, so these are pinned versions, not the vendors' latest.
+# Signer      text that must appear in the signing certificate subject. Read from the
+#             certificates inside the installer files uploaded on 2026-12-05.
+# SilentArgs  switch for an install without windows. Jump Desktop Connect's is from
+#             the vendor's documentation; the rest are the standard switch of the
+#             installer framework found in each file and are NOT confirmed on these builds.
+# PerUser     installs into the signed-in user's profile instead of the whole machine.
+$Packages = @(
+    @{ Name = 'Visual C++ 2013 Redistributable x64'
+       File = 'vcredist_2013_x64.exe'
+       Url = 'https://github.com/imadanadaddy-wq/CW/releases/download/installers/vcredist_2013_x64.exe'
+       UrlSource = 'own GitHub release (tag installers) holding the file uploaded on 2026-12-05'
+       Signer = 'Microsoft Corporation'
+       SilentArgs = '/install /quiet /norestart'
+       OkCodes = @(0, 3010, 1641, 1638); PerUser = $false },
+
+    @{ Name = 'Visual C++ v14 Redistributable x64'
+       File = 'VC_redist.x64.exe'
+       Url = 'https://github.com/imadanadaddy-wq/CW/releases/download/installers/VC_redist.x64.exe'
+       UrlSource = 'own GitHub release (tag installers) holding the file uploaded on 2026-12-05'
+       Signer = 'Microsoft Corporation'
+       SilentArgs = '/install /quiet /norestart'
+       OkCodes = @(0, 3010, 1641, 1638); PerUser = $false },
+
+    @{ Name = 'Nexon Launcher'
+       File = 'NexonLauncherSetup.exe'
+       Url = 'https://github.com/imadanadaddy-wq/CW/releases/download/installers/NexonLauncherSetup.exe'
+       UrlSource = 'own GitHub release (tag installers) holding the file uploaded on 2026-12-05'
+       Signer = 'NEXON Korea Corporation'
+       SilentArgs = '/S'
+       OkCodes = @(0); PerUser = $false },
+
+    @{ Name = 'Jump Desktop Connect'
+       File = 'JumpDesktopConnect.exe'
+       Url = 'https://github.com/imadanadaddy-wq/CW/releases/download/installers/JumpDesktopConnect.exe'
+       UrlSource = 'own GitHub release (tag installers) holding the file uploaded on 2026-12-05'
+       Signer = 'PHASEFIVE SYSTEMS'
+       SilentArgs = '/qn'
+       OkCodes = @(0, 3010, 1641); PerUser = $false },
+
+    @{ Name = 'FixPing'
+       File = 'FixPingSetup.exe'
+       Url = 'https://github.com/imadanadaddy-wq/CW/releases/download/installers/FixPingSetup.exe'
+       UrlSource = 'own GitHub release (tag installers) holding the file uploaded on 2026-12-05'
+       Signer = 'Kinasov Anton Vladimirovich'
+       SilentArgs = '/S'
+       OkCodes = @(0); PerUser = $false },
+
+    @{ Name = 'Discord'
+       File = 'DiscordSetup.exe'
+       Url = 'https://github.com/imadanadaddy-wq/CW/releases/download/installers/DiscordSetup.exe'
+       UrlSource = 'own GitHub release (tag installers) holding the file uploaded on 2026-12-05'
+       Signer = 'Discord Inc.'
+       SilentArgs = '-s'
+       OkCodes = @(0); PerUser = $true }
+)
+
+$Root = Split-Path -Parent $env:SETUP_SELF
+$DownloadDir = Join-Path $Root 'installers'
+$LogPath = Join-Path $Root 'setup-log.txt'
+
+function Write-Log([string]$Message) {
+    $line = '{0}  {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Message
+    Write-Host $line
+    Add-Content -LiteralPath $LogPath -Value $line -Encoding UTF8
+}
+
+# Returns $null when the file is acceptable, otherwise the reason it is not.
+function Test-Installer([string]$Path, [string]$ExpectedSigner) {
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+        $header = New-Object byte[] 2
+        $read = $stream.Read($header, 0, 2)
+    } finally {
+        $stream.Dispose()
+    }
+    if ($read -ne 2 -or $header[0] -ne 0x4D -or $header[1] -ne 0x5A) {
+        return 'not a Windows executable (the server probably returned a web page)'
+    }
+    if (-not $RequireValidSignature) { return $null }
+    $signature = Get-AuthenticodeSignature -LiteralPath $Path
+    if ($signature.Status -ne 'Valid') { return "signature status is $($signature.Status)" }
+    $subject = $signature.SignerCertificate.Subject
+    if ($subject.IndexOf($ExpectedSigner, [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
+        return "signed by an unexpected publisher: $subject"
+    }
+    return $null
+}
+
+function Get-Installer($Package) {
+    foreach ($folder in @($DownloadDir, $Root)) {
+        $existing = Join-Path $folder $Package.File
+        if (Test-Path -LiteralPath $existing -PathType Leaf) {
+            $problem = Test-Installer $existing $Package.Signer
+            if ($null -eq $problem) {
+                Write-Log ("FOUND  {0}  using existing file {1}" -f $Package.Name, $existing)
+                return $existing
+            }
+            Write-Log ("IGNORED  existing file {0}: {1}" -f $existing, $problem)
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($Package.Url)) {
+        throw "no download URL is set and $($Package.File) was not found in $DownloadDir"
+    }
+
+    $target = Join-Path $DownloadDir $Package.File
+    $partial = "$target.part"
+    Write-Log ("DOWNLOAD  {0}  from {1}" -f $Package.Name, $Package.Url)
+    $client = New-Object System.Net.WebClient
+    try {
+        $client.Headers['User-Agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
+        $client.DownloadFile($Package.Url, $partial)
+    } finally {
+        $client.Dispose()
+    }
+    $problem = Test-Installer $partial $Package.Signer
+    if ($null -ne $problem) {
+        Remove-Item -LiteralPath $partial -Force
+        throw "downloaded file rejected: $problem"
+    }
+    Move-Item -LiteralPath $partial -Destination $target -Force
+    return $target
+}
+
+# Windows PowerShell 5.1 does not offer TLS 1.2 by default on older Windows 10 builds.
+[System.Net.ServicePointManager]::SecurityProtocol =
+    [System.Net.ServicePointManager]::SecurityProtocol -bor [System.Net.SecurityProtocolType]::Tls12
+
+New-Item -ItemType Directory -Path $DownloadDir -Force | Out-Null
+Write-Log '=== Setup started ==='
+
+# A per-user installer run from an administrator prompt that belongs to a different
+# account would install into that other account's profile.
+$elevatedUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+$consoleUser = (Get-CimInstance -ClassName Win32_ComputerSystem).UserName
+$differentAccount = $false
+if ([string]::IsNullOrEmpty($consoleUser)) {
+    Write-Log 'NOTE  could not read the signed-in user name; assuming it is the account running this script.'
+} elseif ($consoleUser -ne $elevatedUser) {
+    $differentAccount = $true
+    Write-Log ("NOTE  running as {0} but the signed-in user is {1}." -f $elevatedUser, $consoleUser)
+}
+
+$results = @()
+$rebootNeeded = $false
+
+# Phase 1: fetch and verify everything, so a slow download never sits between two installs.
+$ready = @{}
+foreach ($package in $Packages) {
+    try {
+        $ready[$package.Name] = Get-Installer $package
+    } catch {
+        Write-Log ("FAILED  {0}  download: {1}" -f $package.Name, $_.Exception.Message)
+        $results += [pscustomobject]@{ Name = $package.Name; Status = 'FAILED'; Detail = "download: $($_.Exception.Message)" }
+    }
+}
+
+# Phase 2: install in order, waiting for each installer to exit.
+foreach ($package in $Packages) {
+    if (-not $ready.ContainsKey($package.Name)) { continue }
+    $path = $ready[$package.Name]
+
+    if ($package.PerUser -and $differentAccount) {
+        $detail = "per-user installer; run $path yourself as $consoleUser"
+        Write-Log ("SKIPPED  {0}  {1}" -f $package.Name, $detail)
+        $results += [pscustomobject]@{ Name = $package.Name; Status = 'SKIPPED'; Detail = $detail }
+        continue
+    }
+
+    $status = 'FAILED'
+    Write-Log ("INSTALL  {0}  {1} {2}" -f $package.Name, $package.File, $package.SilentArgs)
+    try {
+        $startArgs = @{ FilePath = $path; WorkingDirectory = $DownloadDir; PassThru = $true }
+        if ($package.SilentArgs) { $startArgs.ArgumentList = $package.SilentArgs }
+        $process = Start-Process @startArgs
+        # Reading Handle makes ExitCode available after exit. WaitForExit waits for this
+        # process only; Start-Process -Wait would also wait for programs the installer
+        # launches at the end (Discord starts itself) and would never return.
+        $null = $process.Handle
+        $process.WaitForExit()
+        $code = $process.ExitCode
+        $detail = "exit code $code"
+        if ($package.OkCodes -contains $code) {
+            $status = 'OK'
+            if ($code -eq 3010 -or $code -eq 1641) { $rebootNeeded = $true }
+            if ($code -eq 1638) { $detail += ' (same or newer version already installed)' }
+        }
+    } catch {
+        $detail = $_.Exception.Message
+    }
+    Write-Log ("{0}  {1}  {2}" -f $status, $package.Name, $detail)
+    $results += [pscustomobject]@{ Name = $package.Name; Status = $status; Detail = $detail }
+}
+
+Write-Log '--- Summary ---'
+foreach ($package in $Packages) {
+    $result = $results | Where-Object { $_.Name -eq $package.Name } | Select-Object -First 1
+    Write-Log ("{0,-8} {1}  {2}" -f $result.Status, $result.Name, $result.Detail)
+}
+if ($rebootNeeded) { Write-Log 'An installer reported that a restart is required.' }
+Write-Log ("Log file: {0}" -f $LogPath)
+
+if (@($results | Where-Object { $_.Status -ne 'OK' }).Count -gt 0) { exit 1 }
+exit 0

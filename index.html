@@ -1,0 +1,234 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proxy Check</title>
+<style>
+  :root {
+    --bg: #0d0916; --panel: #171028; --panel-2: #1f1637; --line: #2e2150;
+    --text: #ece7fb; --muted: #9a8fbd; --accent: #8b5cf6; --accent-2: #c4b5fd;
+    --good: #4ade80; --warn: #fbbf24; --bad: #fb7185;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; color: var(--text);
+    font: 14px/1.5 "Pretendard", "Noto Sans KR", system-ui, -apple-system, "Segoe UI", sans-serif;
+    background: radial-gradient(900px 500px at 85% -10%, rgba(139, 92, 246, .22), transparent 60%), var(--bg);
+  }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 20px 60px; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 22px; }
+  .mark { width: 34px; height: 34px; border-radius: 10px;
+    background: linear-gradient(135deg, #a78bfa, #6d28d9); box-shadow: 0 0 24px rgba(139, 92, 246, .55); }
+  h1 { font-size: 20px; margin: 0; letter-spacing: -.01em; }
+  header small { color: var(--muted); display: block; font-size: 12px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px; }
+  .grid { display: grid; grid-template-columns: 1fr 260px; gap: 16px; }
+  @media (max-width: 760px) { .grid { grid-template-columns: 1fr; } }
+  label { display: block; color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+  textarea, input {
+    width: 100%; background: var(--bg); color: var(--text); border: 1px solid var(--line);
+    border-radius: 10px; padding: 10px 12px; font: 13px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace;
+  }
+  textarea { min-height: 150px; resize: vertical; }
+  textarea:focus, input:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
+  .actions { display: flex; gap: 8px; margin-top: 12px; }
+  button {
+    border: 0; border-radius: 10px; padding: 10px 16px; font: inherit; font-weight: 600; cursor: pointer;
+    color: #fff; background: linear-gradient(135deg, #8b5cf6, #6d28d9);
+  }
+  button.ghost { background: var(--panel-2); color: var(--accent-2); border: 1px solid var(--line); }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  a.download {
+    display: block; text-align: center; text-decoration: none; border-radius: 10px; padding: 10px 16px;
+    font-weight: 600; background: var(--panel-2); color: var(--accent-2); border: 1px solid var(--line);
+  }
+  a.download:hover { border-color: var(--accent); }
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 16px 0; }
+  @media (max-width: 760px) { .stats { grid-template-columns: repeat(2, 1fr); } }
+  .stat { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; }
+  .stat b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--muted); font-size: 12px; }
+  .message { min-height: 20px; margin-top: 10px; color: var(--warn); font-size: 13px; }
+  .table-wrap { overflow-x: auto; padding: 0; }
+  table { width: 100%; border-collapse: collapse; white-space: nowrap; }
+  th, td { text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-size: 12px; font-weight: 500; background: var(--panel-2); }
+  tr:last-child td { border-bottom: 0; }
+  td.mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 13px; }
+  .pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+  .good { color: var(--good); background: rgba(74, 222, 128, .12); }
+  .warn { color: var(--warn); background: rgba(251, 191, 36, .12); }
+  .bad { color: var(--bad); background: rgba(251, 113, 133, .12); }
+  .dim { color: var(--muted); }
+  .empty { padding: 34px; text-align: center; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="mark" aria-hidden="true"></div>
+    <div><h1>Proxy Check</h1><small>ip-api.com proxy 여부 · Scamalytics fraud score</small></div>
+  </header>
+
+  <div class="grid">
+    <div class="panel">
+      <label for="targets">검사 대상 (한 줄에 하나: IP 또는 host:port / host:port:user:pass / http://...)</label>
+      <textarea id="targets" spellcheck="false" placeholder="8.8.8.8&#10;203.0.113.10:8080:user:pass"></textarea>
+      <div class="actions">
+        <button id="run">검사 시작</button>
+        <button id="stop" class="ghost" disabled>중지</button>
+        <button id="clear" class="ghost">결과 지우기</button>
+      </div>
+      <div class="message" id="message" role="status"></div>
+    </div>
+    <div class="panel">
+      <label for="token">접속 토큰 (PROXYCHECK_TOKEN)</label>
+      <input id="token" type="password" autocomplete="off">
+      <p class="dim" style="font-size:12px;margin:10px 0 0">이 탭을 닫으면 지워져. 서버에 토큰을 설정하지 않았다면 비워둬.</p>
+      <label style="margin-top:18px">PC 초기 세팅</label>
+      <a class="download" href="/setup.cmd" download="setup.cmd">setup.cmd 내려받기</a>
+      <p class="dim" style="font-size:12px;margin:10px 0 0">더블클릭하면 VC++ 2013, VC++ v14, Nexon Launcher, Jump Desktop Connect, FixPing, Discord를 차례대로 받아 설치해.</p>
+    </div>
+  </div>
+
+  <div class="stats">
+    <div class="stat"><b id="count-total">0</b><span>전체</span></div>
+    <div class="stat"><b id="count-pass">0</b><span>통과</span></div>
+    <div class="stat"><b id="count-fail">0</b><span>실패</span></div>
+    <div class="stat"><b id="count-error">0</b><span>확인 불가</span></div>
+  </div>
+
+  <div class="panel table-wrap">
+    <table>
+      <thead><tr>
+        <th>대상</th><th>출구 IP</th><th>국가</th><th>ISP</th><th>Proxy (ip-api)</th>
+        <th>Hosting</th><th>Fraud score</th><th>Risk</th><th>판정</th>
+      </tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div class="empty" id="empty">아직 결과가 없어.</div>
+  </div>
+</div>
+
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const counts = { total: 0, pass: 0, fail: 0, error: 0 };
+  let stopRequested = false;
+
+  try { $("token").value = sessionStorage.getItem("proxycheck-token") || ""; } catch (error) {}
+  $("token").addEventListener("input", () => {
+    try { sessionStorage.setItem("proxycheck-token", $("token").value); } catch (error) {}
+  });
+
+  // Never show proxy credentials in the table: keep only host:port.
+  function displayTarget(target) {
+    let text = target.trim();
+    const scheme = text.indexOf("://");
+    if (scheme !== -1) text = text.slice(scheme + 3);
+    const at = text.lastIndexOf("@");
+    if (at !== -1) return text.slice(at + 1);
+    const parts = text.split(":");
+    return parts.length === 4 ? parts[0] + ":" + parts[1] : text;
+  }
+
+  function cell(row, text, className) {
+    const td = document.createElement("td");
+    if (className) td.className = className;
+    td.textContent = text === undefined || text === null || text === "" ? "–" : String(text);
+    row.appendChild(td);
+    return td;
+  }
+
+  function pillCell(row, text, tone) {
+    const td = document.createElement("td");
+    const span = document.createElement("span");
+    span.className = "pill " + tone;
+    span.textContent = text;
+    td.appendChild(span);
+    row.appendChild(td);
+  }
+
+  function riskTone(risk) {
+    if (risk === "low") return "good";
+    if (risk === "medium") return "warn";
+    return "bad";
+  }
+
+  function addRow(target, result) {
+    const ipApi = result.ip_api || {};
+    const scam = result.scamalytics || {};
+    const row = document.createElement("tr");
+    cell(row, displayTarget(target), "mono");
+    cell(row, result.ip, "mono");
+    cell(row, ipApi.country_code);
+    cell(row, ipApi.isp);
+    if (ipApi.ok) pillCell(row, ipApi.proxy ? "true" : "false", ipApi.proxy ? "bad" : "good");
+    else cell(row, ipApi.error || result.error, "dim");
+    if (ipApi.ok && typeof ipApi.hosting === "boolean") pillCell(row, String(ipApi.hosting), ipApi.hosting ? "warn" : "good");
+    else cell(row, null, "dim");
+    if (scam.ok) { cell(row, scam.fraud_score, "mono"); pillCell(row, scam.risk || "?", riskTone(scam.risk)); }
+    else { cell(row, scam.error, "dim"); cell(row, null, "dim"); }
+    if (result.passed === true) { pillCell(row, "통과", "good"); counts.pass++; }
+    else if (result.passed === false) { pillCell(row, "실패", "bad"); counts.fail++; }
+    else { pillCell(row, "확인 불가", "warn"); counts.error++; }
+    counts.total++;
+    $("rows").appendChild(row);
+    renderCounts();
+  }
+
+  function renderCounts() {
+    $("count-total").textContent = counts.total;
+    $("count-pass").textContent = counts.pass;
+    $("count-fail").textContent = counts.fail;
+    $("count-error").textContent = counts.error;
+    $("empty").style.display = counts.total ? "none" : "block";
+  }
+
+  async function checkOne(target) {
+    const headers = { "Content-Type": "application/json" };
+    const token = $("token").value.trim();
+    if (token) headers["Authorization"] = "Bearer " + token;
+    const response = await fetch("/api/proxy-check", {
+      method: "POST", headers, body: JSON.stringify({ targets: [target] })
+    });
+    if (response.status === 401) throw new Error("unauthorized");
+    const data = await response.json();
+    if (!response.ok) return { passed: null, error: data.error || "http_" + response.status };
+    return data.results[0];
+  }
+
+  $("run").addEventListener("click", async () => {
+    const targets = $("targets").value.split("\n").map((line) => line.trim()).filter(Boolean);
+    if (!targets.length) { $("message").textContent = "검사할 대상을 입력해줘."; return; }
+    stopRequested = false;
+    $("run").disabled = true; $("stop").disabled = false;
+    let done = 0;
+    for (const target of targets) {
+      if (stopRequested) break;
+      $("message").textContent = "검사 중 " + (done + 1) + " / " + targets.length;
+      try {
+        addRow(target, await checkOne(target));
+      } catch (error) {
+        if (error.message === "unauthorized") { $("message").textContent = "접속 토큰이 맞지 않아."; break; }
+        addRow(target, { passed: null, error: "request_failed" });
+      }
+      done++;
+      if (done === targets.length) $("message").textContent = "완료: " + done + "건";
+    }
+    if (stopRequested) $("message").textContent = "중지됨: " + done + " / " + targets.length;
+    $("run").disabled = false; $("stop").disabled = true;
+  });
+
+  $("stop").addEventListener("click", () => { stopRequested = true; });
+  $("clear").addEventListener("click", () => {
+    $("rows").replaceChildren();
+    counts.total = counts.pass = counts.fail = counts.error = 0;
+    $("message").textContent = "";
+    renderCounts();
+  });
+})();
+</script>
+</body>
+</html>
