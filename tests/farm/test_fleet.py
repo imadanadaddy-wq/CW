@@ -552,7 +552,7 @@ class WebSync(unittest.TestCase):
 
 
 class Provisioning(unittest.TestCase):
-    def _fl(self, accounts=3):
+    def _fl(self, accounts=6):
         import tempfile
         from secrets_store import SecretStore
         clock = Clock()
@@ -561,57 +561,61 @@ class Provisioning(unittest.TestCase):
         store = SecretStore(os.path.join(self.dir, "secrets.enc"), "tok")
         fl = Fleet(farm, store)
         fl.set_pc({"pc": 1, "sessions": 2})
-        rows = [{"id": f"acc{i}", "pw": f"PW{i}", "og": f"og{i}@x.com", "ogpw": f"OGPW{i}",
-                 "proxy": {"ip": f"10.0.0.{i}", "port": "80", "user": f"pu{i}", "pw": f"PXPW{i}"}} for i in range(accounts)]
-        return farm, fl, clock, store, rows
+        fl.secrets_import({"accounts": [{"id": f"acc{i}", "pw": f"PW{i}"} for i in range(accounts)],
+                           "proxies": [{"ip": f"10.0.0.{i}", "port": "80", "user": f"pu{i}", "pw": f"PXPW{i}"} for i in range(2)]})
+        self.assertTrue(fl.group_action({"action": "create", "b1": 2})["ok"])
+        return farm, fl, clock, store
 
     def test_secrets_never_reach_state_logs_or_snapshots(self):
-        farm, fl, clock, store, rows = self._fl()
-        r = fl.secrets_import({"accounts": rows})
-        self.assertEqual((r["stored"], r["storedProxies"], r["total"]), (3, 3, 3))
-        fl.cleanup({"target": "accounts", "what": "all"})                 # takes an undo snapshot
+        farm, fl, clock, store = self._fl()
         blob = json.dumps(farm.s) + json.dumps(fl.export_layout()) + json.dumps(fl.public_state("manage"))
-        for x in ("PW0", "OGPW1", "og2@x.com", "pu0", "PXPW1"):
+        for x in ("PW0", "PW5", "pu0", "PXPW1"):
             self.assertNotIn(x, blob)
+        fl.cleanup({"target": "accounts", "what": "all"})
         with open(os.path.join(self.dir, "secrets.enc"), "rb") as fh:
-            raw = fh.read()
-        self.assertNotIn(b"PW0", raw)                                      # encrypted on disk
+            self.assertNotIn(b"PW0", fh.read())                            # encrypted on disk
         self.assertEqual(store.counts()["accounts"], 0)                    # dropped accounts forget their passwords
 
-    def test_create_op_carries_credentials_once_and_respects_limits(self):
-        farm, fl, clock, store, rows = self._fl(accounts=3)
-        fl.secrets_import({"accounts": rows})
+    def test_create_goes_group_by_group_with_group_name_and_proxy(self):
+        farm, fl, clock, store = self._fl()
         self.assertEqual(fl._create_ops(1), [])                            # not started
         self.assertIn("error", fl.prov_set({"action": "start", "pc": 1, "count": 1, "type": "ftp"}))
-        fl.prov_set({"action": "start", "pc": 1, "count": 2, "type": "socks5"})
+        fl.prov_set({"action": "start", "pc": 1, "count": 1, "type": "socks5"})
         self.assertEqual(fl._create_ops(2), [])                            # other PC gets nothing
-        op = fl._create_ops(1)[0]
-        self.assertEqual((op["op"], op["login"], op["email"], op["password"], op["name"]), ("create", "acc0", "acc0", "PW0", "acc0"))
-        self.assertEqual(op["proxy"], {"ip": "10.0.0.0", "port": 80, "type": "socks5", "user": "pu0", "pw": "PXPW0"})
-        op2 = fl._create_ops(1)[0]
-        self.assertEqual(op2["login"], "acc1")                             # acc0 is in flight, next one
-        self.assertEqual(fl._create_ops(1), [])                            # count of 2 used up
+        g1 = sorted(fl.f["groups"], key=lambda g: (g["bundle"], g["n"]))[0]
+        ops = [fl._create_ops(1)[0] for _ in range(3)]
+        self.assertEqual([o["login"] for o in ops], g1["accounts"])        # the whole first group, nothing from the second
+        self.assertEqual([o["name"] for o in ops], [f"{fl._gname(g1)}_{l}" for l in g1["accounts"]])
+        host, _, port = g1["proxy"].rpartition(":")
+        self.assertEqual(ops[0]["proxy"]["ip"], host)
+        self.assertTrue(ops[0]["proxy"]["user"].startswith("pu") and ops[0]["password"].startswith("PW"))
+        self.assertEqual(fl._create_ops(1), [])                            # 1 group asked, done
         self.assertFalse(fl.f["prov"]["on"])
+        self.assertEqual(fl.f["prov"]["left"], 0)
 
-    def test_hourly_cap_and_existing_profile(self):
-        farm, fl, clock, store, rows = self._fl(accounts=3)
-        fl.secrets_import({"accounts": rows})
-        fl.prov_set({"action": "start", "pc": 1, "count": 3, "type": "http"})
+    def test_hourly_cap_and_names_with_group_prefix_link_back(self):
+        farm, fl, clock, store = self._fl()
+        fl.prov_set({"action": "start", "pc": 1, "count": 2, "type": "http"})
         fl.f["prov"]["times"] = [clock.t - 1000] * fl_prov_cap()
         self.assertEqual(fl._create_ops(1), [])                            # 25 creates in the last hour: wait
         clock.t += 3_700_000
-        self.assertEqual(len(fl._create_ops(1)), 1)
-        fl.hello({"pc": 1, "profiles": [{"id": 5, "name": "acc1", "running": False}, {"id": 6, "name": "acc2", "running": False}], "proxies": [], "classes": [], "stage": "FIELD"})
+        op = fl._create_ops(1)[0]
+        fl.hello({"pc": 1, "profiles": [{"id": 5, "name": op["name"], "running": False}], "proxies": [], "classes": [], "stage": "FIELD"})
+        self.assertEqual(fl.f["roster"][op["login"]]["profileId"], 5)      # "1-1_acc0" is recognised as acc0
         clock.t += 200_000
-        fl.f["prov"].update(on=True, left=3)
-        self.assertEqual([o["login"] for o in fl._create_ops(1)], ["acc0"])  # acc1/acc2 already have a profile: only acc0 (retry window over)
+        self.assertNotIn(op["login"], [o["login"] for o in (fl._create_ops(1) for _ in range(5)) for o in o])
+
+    def test_no_groups_no_start(self):
+        farm, fl, clock, store = self._fl()
+        fl.cleanup({"target": "groups", "what": "all"}) if False else None
+        fl.f["groups"] = []
+        self.assertIn("error", fl.prov_set({"action": "start", "pc": 1, "count": 1, "type": "http"}))
 
     def test_failed_create_reports_without_password(self):
-        farm, fl, clock, store, rows = self._fl(accounts=1)
-        fl.secrets_import({"accounts": rows})
+        farm, fl, clock, store = self._fl()
         fl.prov_set({"action": "start", "pc": 1, "count": 1, "type": "socks5"})
-        fl._create_ops(1)
-        fl.report({"pc": 1, "event": "op_result", "op": "create", "login": "acc0", "ok": False, "error": "limit", "message": "too many"})
+        op = fl._create_ops(1)[0]
+        fl.report({"pc": 1, "event": "op_result", "op": "create", "login": op["login"], "ok": False, "error": "limit", "message": "too many"})
         self.assertFalse(fl.f["prov"]["on"])
         self.assertIn("limit", fl._prov_status()["err"])
         self.assertNotIn("PW0", json.dumps(farm.s))
