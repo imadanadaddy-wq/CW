@@ -160,6 +160,14 @@
       <div class="stat"><b id="p-qty">0</b><span>수량 합계</span></div>
     </div>
 
+    <div class="panel" style="margin-bottom:16px">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px">
+        <label style="margin:0">정리된 형식 (보기 쉽게)</label>
+        <button class="btn ghost" id="copy-pretty" style="padding:6px 12px">이 형식 복사</button>
+      </div>
+      <textarea id="pretty" readonly spellcheck="false" placeholder="파싱하면 한 줄씩 상품명 : 수량 | 재고 : 용적 | 기타1 : 기타2 : 기타3 : 기타4 형식으로 정리돼."></textarea>
+    </div>
+
     <div class="panel table-wrap">
       <table>
         <thead><tr>
@@ -348,6 +356,12 @@
 
   let parsed = { rows: [], okCount: 0, badCount: 0, qtySum: 0 };
 
+  // Readable, spaced form of one record: 상품명 : 수량 | 재고 : 용적 | 기타1 : 기타2 : 기타3 : 기타4
+  function formatRecord(r) {
+    return r.name + " : " + r.qty + "  |  " + r.stock + " : " + r.volume +
+      "  |  " + r.etc1 + " : " + r.etc2 + " : " + r.etc3 + " : " + r.etc4;
+  }
+
   function renderParsed() {
     const body = $("p-rows");
     body.replaceChildren();
@@ -374,6 +388,7 @@
       }
       body.appendChild(row);
     });
+    $("pretty").value = parsed.rows.map((item) => formatRecord(item.record)).join("\n");
     $("p-total").textContent = parsed.rows.length;
     $("p-ok").textContent = parsed.okCount;
     $("p-bad").textContent = parsed.badCount;
@@ -413,6 +428,17 @@
       $("parse-message").textContent = "표를 클립보드에 복사했어. 엑셀에 붙여넣으면 칸이 나뉘어.";
     } catch (error) {
       $("parse-message").textContent = "클립보드를 쓸 수 없어 (HTTPS가 아니거나 권한 없음).";
+    }
+  });
+
+  $("copy-pretty").addEventListener("click", async () => {
+    if (!parsed.rows.length) { $("parse-message").textContent = "복사할 내용이 없어. 먼저 파싱해."; return; }
+    try {
+      await navigator.clipboard.writeText($("pretty").value);
+      $("parse-message").textContent = "정리된 형식을 클립보드에 복사했어.";
+    } catch (error) {
+      $("pretty").select();
+      $("parse-message").textContent = "클립보드를 쓸 수 없어 (HTTPS 아님). 위 칸이 선택됐으니 직접 복사해.";
     }
   });
 
