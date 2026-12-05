@@ -1,3 +1,5 @@
 .env
 __pycache__/
 *.pyc
+agent/token.txt
+agent/firefox-profile/
