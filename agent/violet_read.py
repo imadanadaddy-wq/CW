@@ -64,6 +64,18 @@ JS_PROFILE_CARDS = """(labels) => {
 JS_HAS_COMPUTER_LINK = "() => document.querySelectorAll('a[href*=\"computer=\"]').length"
 
 
+def goto(page, url, tries=4):
+    """page.goto that survives 'NS_BINDING_ABORTED': the site redirects/loads by itself right after login and aborts our navigation."""
+    for i in range(tries):
+        try:
+            page.goto(url, wait_until="domcontentloaded", timeout=45000)
+            return
+        except Exception as exc:
+            if i == tries - 1 or not any(w in str(exc) for w in ("ABORTED", "detached", "interrupted", "Timeout")):
+                raise
+            time.sleep(2 + 2 * i)
+
+
 def lines(text):
     return [l.strip() for l in (text or "").splitlines() if l.strip()]
 
@@ -144,9 +156,9 @@ def wait_login(page, minutes=10):
 
 def open_computer(page, base, comp, index):
     if comp.get("href"):
-        page.goto(comp["href"])
+        goto(page, comp["href"])
     else:
-        page.goto(base); time.sleep(2)
+        goto(page, base); time.sleep(2)
         page.locator(", ".join(f"button:text-is('{w}'), a:text-is('{w}')" for w in OPEN)).nth(index).click()
     page.wait_for_selector(", ".join(f"button:text-is('{w}'), a:text-is('{w}')" for w in LAUNCH), timeout=25000)
     time.sleep(2)
@@ -179,7 +191,7 @@ def push(server, token, payload):
 
 
 def read_all(page, base, include_offline=False):
-    page.goto(base)
+    goto(page, base)
     time.sleep(3)
     comps = read_computers(page)
     dump = {"readAt": int(time.time()), "computers": []}
@@ -223,13 +235,20 @@ def main():
     with sync_playwright() as p:
         ctx = p.firefox.launch_persistent_context("firefox-profile", headless=False, viewport={"width": 1500, "height": 950})
         page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        page.goto(a.url)
+        goto(page, a.url)
         print("현재 주소:", page.url)
         if not wait_login(page):
             print("로그인이 확인되지 않아 종료합니다."); ctx.close(); return 1
         try:
             while True:
-                dump = read_all(page, a.url, a.all)
+                try:
+                    dump = read_all(page, a.url, a.all)
+                except Exception as exc:                     # one bad cycle must not end a --loop run
+                    print(time.strftime("%H:%M:%S"), "읽기 실패:", str(exc).splitlines()[0][:200])
+                    if not (a.server and a.loop):
+                        raise
+                    time.sleep(a.loop)
+                    continue
                 with open(a.out, "w", encoding="utf-8") as f:
                     json.dump(dump, f, ensure_ascii=False, indent=1)
                 print(time.strftime("%H:%M:%S"), "읽기 완료"); summarize(dump)
