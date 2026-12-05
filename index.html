@@ -482,9 +482,23 @@
   function parseLine(rawLine) {
     const line = rawLine.trim();
     const groups = line.split("|").map((g) => g.trim());
-    const group1 = groups[0] !== undefined ? groups[0].split(":") : [];
-    const group2 = groups[1] !== undefined ? groups[1].split(":") : [];
-    const group3 = groups[2] !== undefined ? groups[2].split(":") : [];
+    // Split at the first n-1 colons only: the last field keeps everything after them, so a password
+    // (or an extra token / trailing colon) that contains ":" is shown as it is instead of being an error.
+    const splitN = (text, n) => {
+      const out = [];
+      let rest = text;
+      for (let i = 0; i < n - 1; i++) {
+        const k = rest.indexOf(":");
+        if (k < 0) break;
+        out.push(rest.slice(0, k));
+        rest = rest.slice(k + 1);
+      }
+      out.push(rest);
+      return out;
+    };
+    const group1 = groups[0] !== undefined ? splitN(groups[0], 2) : [];
+    const group2 = groups[1] !== undefined ? splitN(groups[1], 2) : [];
+    const group3 = groups[2] !== undefined ? splitN(groups[2], 4) : [];
     const field = (parts, index) => (parts[index] !== undefined ? parts[index].trim() : "");
     const record = {
       name: field(group1, 0),
