@@ -915,9 +915,15 @@ class Fleet:
     def _op_result(self, pc: int, body: dict) -> None:
         ok = bool(body.get("ok"))
         name = next((l for l, e in self.f["roster"].items() if e.get("profileId") == body.get("profile")), str(body.get("profile")))
+        ent = self.f["roster"].get(name)
         if ok:
+            if ent:
+                ent.pop("launchMsg", None)
             return
-        self.farm._log("warn", f"PC{pc} {body.get('op')} {name} failed: {body.get('error') or '?'}")
+        text = str(body.get("message") or "")[:300]
+        if ent and (text or body.get("error")):
+            ent["launchMsg"] = {"t": self._now(), "error": str(body.get("error") or "")[:40], "msg": text}
+        self.farm._log("warn", f"PC{pc} {body.get('op')} {name} failed: {body.get('error') or '?'}" + (f" | {text}" if text else ""))
         if body.get("error") in ("rate_limited", "busy"):
             self.f["issued"].pop(str(body.get("profile")), None)    # retry on the next report
 
@@ -1153,6 +1159,7 @@ class Fleet:
                         m = self._member(login, now)
                         m["bad"] = self._acct_bad(login)
                         m["note"] = (self._acct(login) or {}).get("note", "")
+                        m["launchMsg"] = self.f["roster"].get(login, {}).get("launchMsg")
                         members.append(m)
                     out["group"] = {"id": g["id"], "name": self._gname(g), "bundle": g["bundle"], "state": self._group_state(g), "seat": seat,
                                     "accounts": members, "proxy": g["proxy"], "proxyBad": g["proxy"] in self.f["proxyBad"],

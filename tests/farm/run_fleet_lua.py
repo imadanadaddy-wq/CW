@@ -59,8 +59,9 @@ function step(post)
   W.env.on_tick(1)
   local p = table.remove(W.pending, 1)
   if p then
-    if p.kind == "update" then W.proxy_of[p.id] = p.ch.proxy_id else W.running[p.id] = true end
-    W.env.on_game_profile_result(p.rid, { ok = true })
+    if p.kind == "update" then W.proxy_of[p.id] = p.ch.proxy_id elseif not W.fail_msg then W.running[p.id] = true end
+    if p.kind == "launch" and W.fail_msg then W.running[p.id] = nil; W.env.on_game_profile_result(p.rid, { ok = false, error = "failed", message = W.fail_msg })
+    else W.env.on_game_profile_result(p.rid, { ok = true }) end
   end
 end
 """)
@@ -87,4 +88,17 @@ for _ in range(40):
     T[0] += 600
     step(py_post)
 check(W.terminated, "keeper terminated itself once the scheduled client was alive")
+
+# ---- second scenario: Violet refuses the launch and sends a text -> the server keeps it for the group detail
+fl.f["issued"].clear()
+for a in farm.s["accounts"].values(): a["lastSeen"] = None
+lua.eval("setup")(src, py_post, None)
+W = lua.eval("W"); W["fail_msg"] = "Game account blocked (reason 1) test text"
+step = lua.eval("step")
+for _ in range(60):
+    T[0] += 600
+    step(py_post)
+msg = (fl.f["roster"]["user1@mail.com"].get("launchMsg") or {})
+check(msg.get("error") == "failed" and "blocked (reason 1)" in msg.get("msg", ""), f"launch refusal text reached the server (got {msg})")
+check(any("blocked (reason 1)" in str(e.get("msg", "")) for e in farm.s["events"]), "the text is also in the event log")
 sys.exit(1 if fails else 0)

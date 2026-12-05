@@ -397,6 +397,16 @@ class Cleanup(unittest.TestCase):
         self.assertEqual(fl.cleanup({"target": "proxies", "what": "items", "items": [px]})["removed"], 1)
         self.assertTrue(fl.f["undo"])
 
+    def test_launch_refusal_text_is_kept_and_cleared(self):
+        farm, fl, *_ = self.setup()
+        hello(fl)
+        pid = fl.f["roster"]["user0@mail.com"]["profileId"]
+        fl.report({"pc": 1, "event": "op_result", "op": "launch", "profile": pid, "ok": False, "error": "failed", "message": "x" * 500})
+        note = fl.f["roster"]["user0@mail.com"]["launchMsg"]
+        self.assertEqual((note["error"], len(note["msg"])), ("failed", 300))
+        fl.report({"pc": 1, "event": "op_result", "op": "launch", "profile": pid, "ok": True})
+        self.assertNotIn("launchMsg", fl.f["roster"]["user0@mail.com"])
+
     def test_dry_run_counts_without_deleting(self):
         farm, fl, _ = self.setup()
         r = fl.cleanup({"target": "accounts", "what": "all", "dry": True})

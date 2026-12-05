@@ -301,19 +301,21 @@ local function report_error(code, msg)
     end
 end
 
-local function finish_op(ok, err)
+local function finish_op(ok, err, msg)
     local o = st.op_cur
     st.op_cur = nil
     if o and not ok then
-        log_once("op", "launch of profile " .. tostring(o.profile) .. " failed: " .. tostring(err), 5000)
-        st.outbox[#st.outbox + 1] = { event = "op_result", op = o.op, profile = o.profile, ok = false, error = tostring(err) }
+        -- result.message is Violet's user-safe text (for a banned profile it may carry the reason); keep it short
+        local text = msg and tostring(msg):sub(1, 300) or nil
+        log_once("op", "launch of profile " .. tostring(o.profile) .. " failed: " .. tostring(err) .. (text and (" | " .. text) or ""), 5000)
+        st.outbox[#st.outbox + 1] = { event = "op_result", op = o.op, profile = o.profile, ok = false, error = tostring(err), message = text }
     end
 end
 
 function on_game_profile_result(request_id, result)
     local o = st.op_cur
     if o and request_id == o.req then
-        if not result.ok then return finish_op(false, result.error) end
+        if not result.ok then return finish_op(false, result.error, result.message) end
         if o.stage == "proxy" then
             o.stage, o.req, o.proxy_done = "start", nil, true      -- proxy is set, now launch
         else
