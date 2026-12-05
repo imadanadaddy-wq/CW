@@ -6,6 +6,7 @@ HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(os.pat
 sys.path.insert(0, ROOT)
 from farm import FarmStore
 from fleet import Fleet, windows, DAY
+import fleet as _fleet; _fleet.LAUNCH_VIA_WEB = False      # this test drives the tower's own launch ops
 
 src = open(os.path.join(ROOT, "lua", "farm_controller.lua"), encoding="utf-8").read().replace("local PC_ID         = 0", "local PC_ID         = 1", 1)
 T = [1_700_000_000_000]

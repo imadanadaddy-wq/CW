@@ -108,6 +108,12 @@ class Roster(unittest.TestCase):
 
 
 class Decisions(unittest.TestCase):
+    def setUp(self):
+        self._via = fleet.LAUNCH_VIA_WEB
+        fleet.LAUNCH_VIA_WEB = False                                 # these tests cover the tower's own launch ops
+    def tearDown(self):
+        fleet.LAUNCH_VIA_WEB = self._via
+
     def window_start(self, fl, slot_key, idx, clock):
         seed = fl._slot_seed(slot_key)
         slot = fl.f["slots"][slot_key]
@@ -640,10 +646,26 @@ class WebLaunch(unittest.TestCase):
         self.assertEqual(fl.web_launch(), [])                                       # banned accounts are never launched
         fl.f["roster"][login].pop("bad")
         fl.f["pcs"]["1"]["lastSeen"] = clock.t
-        self.assertEqual(fl.web_launch(), [])                                       # a tower is alive there: it launches itself
+        fl.f["issued"].clear()                                                      # (the web_sync above already handed it out once)
+        self.assertEqual(len(fl.web_launch()), 1)                                   # a tower there does not matter: the agent presses Launch
+        fl.f["issued"].clear()
+        fleet.LAUNCH_VIA_WEB = False
+        try:
+            self.assertEqual(fl.web_launch(), [])                                   # (old mode) a live tower launches by itself
+        finally:
+            fleet.LAUNCH_VIA_WEB = True
         fl.f["pcs"]["1"]["lastSeen"] = None
         fl.halt_set({"action": "halt"})
         self.assertEqual(fl.web_launch(), [])
+
+    def test_tower_gets_no_launch_ops_by_default(self):
+        farm, fl, clock = make(sessions=1, accounts=3)
+        for _ in range(400):
+            if any(fl._locate(sl, clock.t)["cur"] for sl in fl._pc_slots(1)):
+                break
+            clock.t += 60_000
+        hello(fl)
+        self.assertEqual([o for o in fl._ops(1) if o["op"] == "launch"], [])
 
     def test_web_sync_returns_the_launch_list(self):
         farm, fl, clock = self.seated_now()
