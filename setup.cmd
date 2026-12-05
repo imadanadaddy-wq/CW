@@ -348,15 +348,17 @@ foreach ($package in $Packages) {
     $results += [pscustomobject]@{ Name = $package.Name; Status = $status; Detail = $detail }
 }
 
-# Open the listed programs through their shortcuts. explorer.exe hands the shortcut to the
-# signed-in user's desktop shell, so the program does not inherit this script's
-# administrator rights.
+# Open the listed programs. Each shortcut is resolved to the program it points at and
+# that program is started directly, then checked: handing the shortcut to explorer.exe
+# reported success on a real PC without any window appearing. Started this way the
+# programs run with this script's administrator rights.
 $shortcutFolders = @(
     [Environment]::GetFolderPath('CommonPrograms'),
     [Environment]::GetFolderPath('Programs'),
     [Environment]::GetFolderPath('CommonDesktopDirectory'),
     [Environment]::GetFolderPath('DesktopDirectory')
 ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+$shortcutReader = New-Object -ComObject WScript.Shell
 foreach ($name in $LaunchAfterInstall) {
     $shortcut = Get-ChildItem -LiteralPath $shortcutFolders -Filter '*.lnk' -Recurse -ErrorAction SilentlyContinue |
         Where-Object { $_.BaseName -like "*$name*" -and $_.BaseName -notlike '*uninstall*' } |
@@ -366,8 +368,27 @@ foreach ($name in $LaunchAfterInstall) {
         continue
     }
     try {
-        Start-Process -FilePath 'explorer.exe' -ArgumentList ('"{0}"' -f $shortcut.FullName)
-        Write-Log ("LAUNCH  {0}  opened {1}" -f $name, $shortcut.FullName)
+        $link = $shortcutReader.CreateShortcut($shortcut.FullName)
+        $target = $link.TargetPath
+        if ($target -and (Test-Path -LiteralPath $target -PathType Leaf)) {
+            $launchArgs = @{ FilePath = $target }
+            if ($link.Arguments) { $launchArgs.ArgumentList = $link.Arguments }
+            if ($link.WorkingDirectory -and (Test-Path -LiteralPath $link.WorkingDirectory)) {
+                $launchArgs.WorkingDirectory = $link.WorkingDirectory
+            }
+            Start-Process @launchArgs
+            Start-Sleep -Seconds 5
+            $processName = [System.IO.Path]::GetFileNameWithoutExtension($target)
+            $running = @(Get-Process -Name $processName -ErrorAction SilentlyContinue).Count
+            if ($running -gt 0) {
+                Write-Log ("LAUNCH  {0}  started {1}, {2} process(es) named {3} running" -f $name, $target, $running, $processName)
+            } else {
+                Write-Log ("LAUNCH  {0}  started {1} but no process named {2} is running 5 seconds later" -f $name, $target, $processName)
+            }
+        } else {
+            Start-Process -FilePath $shortcut.FullName
+            Write-Log ("LAUNCH  {0}  shortcut has no direct target, opened {1} (not checked)" -f $name, $shortcut.FullName)
+        }
     } catch {
         Write-Log ("LAUNCH  {0}  failed: {1}" -f $name, $_.Exception.Message)
     }
