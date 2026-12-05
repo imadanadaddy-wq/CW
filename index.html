@@ -61,6 +61,12 @@
   table { width: 100%; border-collapse: collapse; white-space: nowrap; }
   th, td { text-align: left; padding: 11px 14px; border-bottom: 1px solid var(--line); }
   th { color: var(--muted); font-size: 12px; font-weight: 500; background: var(--panel-2); }
+  .th-input {
+    width: 100%; min-width: 70px; background: var(--bg); color: var(--accent-2);
+    border: 1px solid var(--line); border-radius: 6px; padding: 4px 7px;
+    font: inherit; font-size: 12px; font-weight: 600;
+  }
+  .th-input:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
   tr:last-child td { border-bottom: 0; }
   td.mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 13px; }
   tr.bad-row td { background: rgba(251, 113, 133, .06); }
@@ -168,11 +174,24 @@
       <textarea id="pretty" readonly spellcheck="false" placeholder="파싱하면 한 줄씩 상품명 : 수량 | 재고 : 용적 | 기타1 : 기타2 : 기타3 : 기타4 형식으로 정리돼."></textarea>
     </div>
 
+    <div class="actions" style="margin-bottom:10px">
+      <button class="btn ghost" id="save-headers">헤더 이름 저장</button>
+      <span class="dim" id="header-message" style="align-self:center;font-size:12px"></span>
+    </div>
+
     <div class="panel table-wrap">
       <table>
         <thead><tr>
-          <th>#</th><th>상품명</th><th>수량</th><th>재고</th><th>용적</th>
-          <th>기타1</th><th>기타2</th><th>기타3</th><th>기타4</th><th>상태</th>
+          <th>#</th>
+          <th><input class="th-input" id="header-0" value="상품명" maxlength="40"></th>
+          <th><input class="th-input" id="header-1" value="수량" maxlength="40"></th>
+          <th><input class="th-input" id="header-2" value="재고" maxlength="40"></th>
+          <th><input class="th-input" id="header-3" value="용적" maxlength="40"></th>
+          <th><input class="th-input" id="header-4" value="기타1" maxlength="40"></th>
+          <th><input class="th-input" id="header-5" value="기타2" maxlength="40"></th>
+          <th><input class="th-input" id="header-6" value="기타3" maxlength="40"></th>
+          <th><input class="th-input" id="header-7" value="기타4" maxlength="40"></th>
+          <th>상태</th>
         </tr></thead>
         <tbody id="p-rows"></tbody>
       </table>
@@ -416,8 +435,7 @@
 
   $("copy").addEventListener("click", async () => {
     if (!parsed.rows.length) { $("parse-message").textContent = "복사할 표가 없어. 먼저 파싱해."; return; }
-    const header = ["상품명", "수량", "재고", "용적", "기타1", "기타2", "기타3", "기타4"];
-    const lines = [header.join("\t")];
+    const lines = [currentHeaders().join("\t")];
     parsed.rows.forEach((item) => {
       const r = item.record;
       lines.push([r.name, r.qty, r.stock, r.volume, r.etc1, r.etc2, r.etc3, r.etc4].join("\t"));
@@ -449,6 +467,50 @@
     $("parse-message").textContent = "";
   });
 
+  // ---- editable column names, saved on the server ----
+  const headerIds = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => "header-" + i);
+
+  function currentHeaders() {
+    return headerIds.map((id) => $(id).value.trim());
+  }
+
+  function applyHeaders(list) {
+    if (!Array.isArray(list) || list.length !== headerIds.length) return;
+    headerIds.forEach((id, i) => { if (typeof list[i] === "string") $(id).value = list[i]; });
+  }
+
+  async function loadHeaders() {
+    try {
+      const response = await fetch("/api/headers");
+      if (!response.ok) return;
+      const data = await response.json();
+      applyHeaders(data.headers);
+    } catch (error) { /* keep the default names shown in the markup */ }
+  }
+
+  $("save-headers").addEventListener("click", async () => {
+    const names = currentHeaders();
+    if (names.some((name) => name === "")) {
+      $("header-message").textContent = "빈 헤더 이름은 저장할 수 없어."; return;
+    }
+    const headers = { "Content-Type": "application/json" };
+    const tokenValue = $("token").value.trim();
+    if (tokenValue) headers["Authorization"] = "Bearer " + tokenValue;
+    try {
+      const response = await fetch("/api/headers", {
+        method: "POST", headers, body: JSON.stringify({ headers: names })
+      });
+      if (response.status === 401) { $("header-message").textContent = "접속 토큰이 필요해 (프록시 검사 탭에서 입력)."; return; }
+      const data = await response.json();
+      if (!response.ok) { $("header-message").textContent = "저장 실패: " + (data.error || response.status); return; }
+      applyHeaders(data.headers);
+      $("header-message").textContent = "헤더 이름을 서버에 저장했어.";
+    } catch (error) {
+      $("header-message").textContent = "저장 요청에 실패했어.";
+    }
+  });
+
+  loadHeaders();
   renderCounts();
   renderParsed();
 })();

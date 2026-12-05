@@ -3,14 +3,16 @@
 GET  /                               dashboard page (index.html)
 GET  /setup.cmd                      PC setup script download, no token needed
 GET  /api/health                     no token needed, used as the deploy health check
+GET  /api/headers                    parser column names, no token needed
+POST /api/headers                    {"headers": [8 strings]} — save column names (token)
 GET  /api/ip-api?ip=1.2.3.4          ip-api.com lookup, passed = proxy is false
 GET  /api/scamalytics?ip=1.2.3.4     Scamalytics fraud score
 GET  /api/proxy-check?ip=1.2.3.4     both
 POST /api/proxy-check                {"targets": ["1.2.3.4", "host:port:user:pass", ...]}
 
-Every /api/ route except health requires "Authorization: Bearer <PROXYCHECK_TOKEN>"
-when a token is configured. Proxies are accepted only in the POST body so their
-credentials never appear in a URL.
+Every /api/ route except health and the GET of headers requires
+"Authorization: Bearer <PROXYCHECK_TOKEN>" when a token is configured. Proxies are
+accepted only in the POST body so their credentials never appear in a URL.
 """
 from __future__ import annotations
 
@@ -19,6 +21,7 @@ import ipaddress
 import json
 import os
 import sys
+import threading
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -29,9 +32,60 @@ MAX_POST_BYTES = 64 * 1024
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 PAGE_SECURITY_POLICY = "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
 
+DEFAULT_HEADERS = ["상품명", "수량", "재고", "용적", "기타1", "기타2", "기타3", "기타4"]
+HEADER_COUNT = len(DEFAULT_HEADERS)
+HEADER_MAX_LEN = 40
+
+
+class HeaderStore:
+    """The parser's eight column names, persisted as JSON. Survives restarts only when
+    its directory is on a persistent volume; otherwise it resets to the defaults."""
+
+    def __init__(self, path: str) -> None:
+        self._path = path
+        self._lock = threading.Lock()
+        self._headers = self._read_from_disk()
+
+    def _read_from_disk(self) -> list:
+        try:
+            with open(self._path, encoding="utf-8") as handle:
+                data = json.load(handle)
+        except (OSError, json.JSONDecodeError):
+            return list(DEFAULT_HEADERS)
+        headers = data.get("headers") if isinstance(data, dict) else None
+        cleaned = self.validate(headers)
+        return cleaned if cleaned is not None else list(DEFAULT_HEADERS)
+
+    @staticmethod
+    def validate(headers) -> list | None:
+        """Return the cleaned list, or None when the input is not eight usable names."""
+        if not isinstance(headers, list) or len(headers) != HEADER_COUNT:
+            return None
+        cleaned = []
+        for item in headers:
+            if not isinstance(item, str):
+                return None
+            name = item.strip()
+            if not name or len(name) > HEADER_MAX_LEN:
+                return None
+            cleaned.append(name)
+        return cleaned
+
+    def get(self) -> list:
+        with self._lock:
+            return list(self._headers)
+
+    def set(self, headers: list) -> None:
+        with self._lock:
+            tmp = self._path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as handle:
+                json.dump({"headers": headers}, handle, ensure_ascii=False)
+            os.replace(tmp, self._path)  # atomic: a crash mid-write never corrupts the file
+            self._headers = list(headers)
+
 
 def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | None, page: bytes,
-                 setup_script: bytes | None = None):
+                 setup_script: bytes | None, headers_store: HeaderStore):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, format, *args):
             pass  # request lines would otherwise be written to stderr
@@ -60,6 +114,22 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
             supplied = self.headers.get("Authorization", "")
             return hmac.compare_digest(supplied.encode("utf-8"), f"Bearer {token}".encode("utf-8"))
 
+        def _read_json_body(self):
+            """Return the parsed body, or None after already sending the error response."""
+            try:
+                length = int(self.headers.get("Content-Length", ""))
+            except ValueError:
+                self._send(411, {"error": "Content-Length required"})
+                return None
+            if not 0 < length <= MAX_POST_BYTES:
+                self._send(413, {"error": f"body must be 1..{MAX_POST_BYTES} bytes"})
+                return None
+            try:
+                return json.loads(self.rfile.read(length).decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self._send(400, {"error": "body is not valid JSON"})
+                return None
+
         def do_OPTIONS(self):
             self._send(204 if allow_origin else 404, {})
 
@@ -74,6 +144,10 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                                         {"Content-Disposition": 'attachment; filename="setup.cmd"'})
             if parsed.path == "/api/health":
                 return self._send(200, {"ok": True})
+            # Column names are plain labels, not secret, so reading them needs no token;
+            # the page loads them before the user has entered one.
+            if parsed.path == "/api/headers":
+                return self._send(200, {"headers": headers_store.get()})
             if parsed.path not in ("/api/ip-api", "/api/scamalytics", "/api/proxy-check"):
                 return self._send(404, {"error": "not_found"})
             if not self._authorized():
@@ -92,20 +166,23 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
             return self._send(200, checker.check(ip=ip))
 
         def do_POST(self):
-            if urllib.parse.urlsplit(self.path).path != "/api/proxy-check":
+            path = urllib.parse.urlsplit(self.path).path
+            if path not in ("/api/proxy-check", "/api/headers"):
                 return self._send(404, {"error": "not_found"})
             if not self._authorized():
                 return self._send(401, {"error": "unauthorized"})
-            try:
-                length = int(self.headers.get("Content-Length", ""))
-            except ValueError:
-                return self._send(411, {"error": "Content-Length required"})
-            if not 0 < length <= MAX_POST_BYTES:
-                return self._send(413, {"error": f"body must be 1..{MAX_POST_BYTES} bytes"})
-            try:
-                payload = json.loads(self.rfile.read(length).decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                return self._send(400, {"error": "body is not valid JSON"})
+            payload = self._read_json_body()
+            if payload is None:
+                return
+            if path == "/api/headers":
+                cleaned = HeaderStore.validate(payload.get("headers") if isinstance(payload, dict) else None)
+                if cleaned is None:
+                    return self._send(400, {"error": f"headers must be {HEADER_COUNT} names, each 1..{HEADER_MAX_LEN} characters"})
+                try:
+                    headers_store.set(cleaned)
+                except OSError as error:
+                    return self._send(500, {"error": f"could not save: {error}"})
+                return self._send(200, {"headers": cleaned})
             targets = payload.get("targets") if isinstance(payload, dict) else None
             if (not isinstance(targets, list) or not 0 < len(targets) <= MAX_TARGETS
                     or not all(isinstance(t, str) for t in targets)):
@@ -142,6 +219,11 @@ def main() -> None:
     if token is None and not is_loopback(host):
         sys.exit("PROXYCHECK_TOKEN must be set when listening on a non-loopback address: "
                  "without it anyone with the URL can spend the Scamalytics credits.")
+    # Persist saved data (currently the parser column names) here. Point
+    # PROXYCHECK_DATA_DIR at a persistent volume so edits survive a redeploy.
+    data_dir = os.environ.get("PROXYCHECK_DATA_DIR", "").strip() or PROJECT_DIR
+    os.makedirs(data_dir, exist_ok=True)
+    headers_store = HeaderStore(os.path.join(data_dir, "headers.json"))
     with open(os.path.join(PROJECT_DIR, "index.html"), "rb") as handle:
         page = handle.read()
     setup_path = os.path.join(PROJECT_DIR, "setup.cmd")
@@ -150,7 +232,8 @@ def main() -> None:
         with open(setup_path, "rb") as handle:
             setup_script = handle.read()
     checker = ProxyChecker(Config.from_env())
-    server = ThreadingHTTPServer((host, port), make_handler(checker, allow_origin, token, page, setup_script))
+    server = ThreadingHTTPServer((host, port),
+                                 make_handler(checker, allow_origin, token, page, setup_script, headers_store))
     print(f"proxycheck listening on http://{host}:{port}", flush=True)
     try:
         server.serve_forever()
