@@ -407,6 +407,14 @@ class Cleanup(unittest.TestCase):
         fl.report({"pc": 1, "event": "op_result", "op": "launch", "profile": pid, "ok": True})
         self.assertNotIn("launchMsg", fl.f["roster"]["user0@mail.com"])
 
+    def test_unregistered_seed_client_makes_the_pc_online(self):
+        farm, fl, clock = make()
+        fl.hello({"pc": 1, "current": 999, "profiles": [{"id": 999, "name": "seed", "running": True}], "proxies": [], "classes": [], "stage": "FIELD"})
+        pc = fl.public_state("main")["pcs"][0]
+        self.assertEqual(pc["clients"], 1)
+        clock.t += 60_000
+        self.assertEqual(fl.public_state("main")["pcs"][0]["clients"], 0)
+
     def test_dry_run_counts_without_deleting(self):
         farm, fl, _ = self.setup()
         r = fl.cleanup({"target": "accounts", "what": "all", "dry": True})
