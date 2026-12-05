@@ -335,6 +335,7 @@ def main():
     ap.add_argument("--server", default="", help="dashboard address, e.g. https://hcw.up.railway.app (token: --token or env DASH_TOKEN)")
     ap.add_argument("--token", default="")
     ap.add_argument("--headless", action="store_true", help="no visible window (never throttled, nothing to minimize); log in once without it first")
+    ap.add_argument("--auto-headless", action="store_true", help="after the visible login succeeded, restart without a window")
     ap.add_argument("--launch", action="store_true", help="really press Launch for what the dashboard asks (without it: dry run, only prints)")
     ap.add_argument("--loop", type=int, default=0, help="repeat every N seconds (needs --server); Ctrl+C to stop")
     a = ap.parse_args()
@@ -343,19 +344,33 @@ def main():
         print("--server에는 토큰이 필요합니다 (--token 값 또는 환경변수 DASH_TOKEN)."); return 2
     from playwright.sync_api import sync_playwright
     with sync_playwright() as p:
-        # background throttling off (best effort); a minimized window is "hidden" to the site, so the page also always reports itself visible
-        prefs = {"dom.min_background_timeout_value": 0, "dom.timeout.enable_budget_timer_throttling": False,
-                 "dom.timeout.background_throttling_max_budget": -1, "widget.windows.window_occlusion_tracking.enabled": False}
-        ctx = p.firefox.launch_persistent_context("firefox-profile", headless=a.headless, viewport={"width": 1500, "height": 950},
-                                                  firefox_user_prefs=prefs)
-        ctx.add_init_script(ALWAYS_VISIBLE)
-        page = ctx.pages[0] if ctx.pages else ctx.new_page()
-        goto(page, a.url)
+        def open_ctx(headless):
+            # background throttling off (best effort); a minimized window is "hidden" to the site, so the page also always reports itself visible
+            prefs = {"dom.min_background_timeout_value": 0, "dom.timeout.enable_budget_timer_throttling": False,
+                     "dom.timeout.background_throttling_max_budget": -1, "widget.windows.window_occlusion_tracking.enabled": False}
+            c = p.firefox.launch_persistent_context("firefox-profile", headless=headless, viewport={"width": 1500, "height": 950},
+                                                    firefox_user_prefs=prefs)
+            c.add_init_script(ALWAYS_VISIBLE)
+            pg = c.pages[0] if c.pages else c.new_page()
+            goto(pg, a.url)
+            return c, pg
+        ctx, page = open_ctx(a.headless)
         print("현재 주소:", page.url)
         if a.headless and not logged_in(page):
             print("헤드리스는 로그인 창이 없어요. --headless 없이 한 번 켜서 로그인한 뒤 다시 시도하세요."); ctx.close(); return 1
-        if not wait_login(page):
-            print("로그인이 확인되지 않아 종료합니다."); ctx.close(); return 1
+        if not a.headless:
+            if not wait_login(page):
+                print("로그인이 확인되지 않아 종료합니다."); ctx.close(); return 1
+            if a.auto_headless:                         # logged in: the login is saved in the profile folder, so continue without a window
+                print("로그인 확인 - 창을 닫고 백그라운드(창 없음)로 이어서 실행합니다...")
+                ctx.close()
+                ctx, page = open_ctx(True)
+                if not logged_in(page):
+                    print("창 없이는 로그인이 유지되지 않았어요. 창을 다시 열어 계속합니다.")
+                    ctx.close()
+                    ctx, page = open_ctx(False)
+                    if not wait_login(page):
+                        print("로그인이 확인되지 않아 종료합니다."); ctx.close(); return 1
         try:
             while True:
                 try:
