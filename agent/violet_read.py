@@ -76,6 +76,17 @@ def goto(page, url, tries=4):
             time.sleep(2 + 2 * i)
 
 
+def read_all_retry(page, base, include_offline, tries=4):
+    """The site may still be navigating itself ('Execution context was destroyed'): wait for it to settle and read again."""
+    for i in range(tries):
+        try:
+            return read_all(page, base, include_offline)
+        except Exception as exc:
+            if i == tries - 1 or not any(w in str(exc) for w in ("context was destroyed", "navigation", "ABORTED", "detached")):
+                raise
+            time.sleep(3 + 2 * i)
+
+
 def lines(text):
     return [l.strip() for l in (text or "").splitlines() if l.strip()]
 
@@ -161,7 +172,8 @@ def open_computer(page, base, comp, index):
         goto(page, base); time.sleep(2)
         page.locator(", ".join(f"button:text-is('{w}'), a:text-is('{w}')" for w in OPEN)).nth(index).click()
     page.wait_for_selector(", ".join(f"button:text-is('{w}'), a:text-is('{w}')" for w in LAUNCH), timeout=25000)
-    time.sleep(2)
+    settle(page)
+    time.sleep(1)
 
 
 def build_payload(dump, complete=True):
@@ -190,9 +202,18 @@ def push(server, token, payload):
         return json.loads(r.read().decode("utf-8"))
 
 
+def settle(page):
+    try:
+        page.wait_for_load_state("networkidle", timeout=15000)
+    except Exception:
+        pass
+    time.sleep(1)
+
+
 def read_all(page, base, include_offline=False):
     goto(page, base)
-    time.sleep(3)
+    settle(page)
+    time.sleep(2)
     comps = read_computers(page)
     dump = {"readAt": int(time.time()), "computers": []}
     for i, c in enumerate(comps):
@@ -242,7 +263,7 @@ def main():
         try:
             while True:
                 try:
-                    dump = read_all(page, a.url, a.all)
+                    dump = read_all_retry(page, a.url, a.all)
                 except Exception as exc:                     # one bad cycle must not end a --loop run
                     print(time.strftime("%H:%M:%S"), "읽기 실패:", str(exc).splitlines()[0][:200])
                     if not (a.server and a.loop):
