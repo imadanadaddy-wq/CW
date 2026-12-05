@@ -248,4 +248,15 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    code = 1
+    try:
+        code = main()
+    except BaseException:                       # a crash must stay on screen: print it and wait, never just close the window
+        import traceback
+        traceback.print_exc()
+    if sys.stdin and sys.stdin.isatty():
+        try:
+            input("\n끝났습니다. 위 내용을 확인하고 Enter를 누르면 창이 닫힙니다...")
+        except (EOFError, KeyboardInterrupt):
+            pass
+    sys.exit(code)
