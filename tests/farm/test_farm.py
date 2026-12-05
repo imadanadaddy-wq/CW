@@ -91,5 +91,21 @@ class FarmCycleTest(unittest.TestCase):
         self.assertEqual(sorted(b.s["accounts"]), ["1", "2"])
 
 
+class PersistTest(unittest.TestCase):
+    def test_state_survives_restart_and_write_failure_is_reported(self):
+        import tempfile
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "sub", "farm_state.json")
+        a = FarmStore(path)
+        self.assertIsNone(a.persist["writeError"])
+        a.s["classes"] = ["Hero"]
+        a.flush_now()
+        b = FarmStore(path)
+        self.assertTrue(b.persist["loaded"])
+        self.assertEqual(b.s["classes"], ["Hero"])
+        bad = FarmStore("/proc/nope/farm_state.json")
+        self.assertIsNotNone(bad.persist["writeError"])
+
+
 if __name__ == "__main__":
     unittest.main()

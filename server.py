@@ -228,7 +228,8 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 return self._send_bytes(200, "application/octet-stream", setup_script,
                                         {"Content-Disposition": 'attachment; filename="setup.cmd"'})
             if parsed.path == "/api/health":
-                return self._send(200, {"ok": True})
+                pst = farm.persist if farm is not None else {}
+                return self._send(200, {"ok": True, "saved": not pst.get("writeError"), "loaded": bool(pst.get("loaded"))})
             # Column names are plain labels, not secret, so reading them needs no token;
             # the page loads them before the user has entered one.
             if parsed.path == "/api/headers":
