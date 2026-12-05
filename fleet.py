@@ -1080,6 +1080,8 @@ class Fleet:
         out = []
         for key in sorted(self.f["pcs"], key=int):
             info, n = self.f["pcs"][key], live.get(int(key), 0)
+            if not n and info.get("lastSeen") and now - info["lastSeen"] < ALIVE_MS:
+                n = 1                      # a seed client whose profile is not in the roster still reports in: the PC is on
             item = {"pc": int(key), "sessions": info["sessions"], "clients": n}
             if not n and info.get("lastSeen"):
                 item["lastSeen"] = info["lastSeen"]       # only for an offline PC, so a live one does not change the payload every poll
