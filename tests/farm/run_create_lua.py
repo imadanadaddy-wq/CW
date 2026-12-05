@@ -63,8 +63,9 @@ function step(post)
       W.proxies[#W.proxies+1] = { id = id, name = p.o.name, ip = p.o.ip, port = p.o.port }
       W.env.on_game_profile_result(p.rid, { ok = true, proxy_id = id })
     else
-      W.profs[#W.profs+1] = { id = 300 + #W.profs, name = p.o.name }
-      W.env.on_game_profile_result(p.rid, { ok = true, profile_id = 300 + #W.profs })
+      local nid = 300 + #W.profs
+      W.profs[#W.profs+1] = { id = nid, name = p.o.name }
+      W.env.on_game_profile_result(p.rid, { ok = true, profile_id = nid })
     end
   end
 end
@@ -79,8 +80,8 @@ def check(c, m):
 created = [dict(W.created[i]) for i in range(1, len(W.created) + 1)]
 proxies = [dict(W.cproxies[i]) for i in range(1, len(W.cproxies) + 1)]
 gname = fl._gname(fl.f["groups"][0])
-check(sorted(c["name"] for c in created) == [f"{gname}_new{i}" for i in range(3)], f"3 profiles created, named group_login: {[c['name'] for c in created]}")
-check(all(c["email"] == c["name"].split("_", 1)[1] and c["password"] == "PW" + c["email"][-1] for c in created), "email = login, stored password passed to core.game_profiles.create")
+check(sorted(c["name"] for c in created) == [f"{gname}-{c}" for c in "ABC"], f"3 profiles created, named group-A/B/C: {[c['name'] for c in created]}")
+check(all(c["email"].startswith("new") and c["password"] == "PW" + c["email"][-1] for c in created), "email = login, stored password passed to core.game_profiles.create")
 check(len(proxies) == 1 and proxies[0]["username"] == "pu" and proxies[0]["type"] == "socks5", f"one proxy created, with login ({len(proxies)})")
 check(all(c.get("settings_profile_id") == 7 for c in created), "settings profile looked up by name and pinned (id 7)")
 check(len({c["proxy_id"] for c in created}) == 1, "all three profiles of the group use the group's proxy")

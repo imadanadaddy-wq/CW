@@ -665,7 +665,7 @@ class Fleet:
         marked = cleared = ambiguous = 0
         roster = self.f["roster"]
         for login, ent in roster.items():
-            cards = names.get(login)
+            cards = names.get(ent.get("profName") or login)
             if not cards:
                 continue
             if len(cards) > 1:
@@ -944,7 +944,7 @@ class Fleet:
         waiting = sum(1 for g in self.f["groups"] for l in g["accounts"]
                       if self.f["roster"].get(l, {}).get("profileId") is None and self.sec and self.sec.account_credentials(l))
         return {"on": p["on"], "pc": p["pc"], "type": p["type"], "settings": p.get("settings", ""), "left": p["left"], "done": p["done"],
-                "hour": len(recent), "hourMax": PROV_PER_HOUR, "waiting": waiting, "groups": len(self.f["groups"]), "err": p["err"],
+                "hour": len(recent), "hourMax": PROV_PER_HOUR, "settingsList": list(self.farm.s.get("profiles") or [])[:200], "waiting": waiting, "groups": len(self.f["groups"]), "err": p["err"],
                 "store": self.sec.counts() if self.sec else {"ready": False, "error": "not configured", "accounts": 0, "proxies": 0}}
 
     def _create_ops(self, pc: int) -> list:
@@ -989,7 +989,7 @@ class Fleet:
             return []
         login = pending(target)[0]
         ent, cred = self.f["roster"][login], self.sec.account_credentials(login)
-        op = {"op": "create", "login": login, "email": login, "password": cred["pw"], "name": f"{self._gname(target)}_{login}"}
+        op = {"op": "create", "login": login, "email": login, "password": cred["pw"], "name": f"{self._gname(target)}-{chr(65 + target['accounts'].index(login))}"}
         if p.get("settings"):
             op["settings"] = p["settings"]          # settings profile NAME; the controller looks its id up (core.profiles.list)
         label = target.get("proxy") or ent.get("proxy")
@@ -997,7 +997,7 @@ class Fleet:
             host, _, port = label.rpartition(":")
             pc_cred = self.sec.proxy_credentials(label) or {}
             op["proxy"] = {"ip": host, "port": int(port), "type": p["type"], "user": pc_cred.get("user", ""), "pw": pc_cred.get("pw", "")}
-        self.f["issued"]["c:" + login] = {"t": now}
+        self.f["issued"]["c:" + login] = {"t": now, "name": op["name"]}
         p["times"].append(now)
         return [op]
 
@@ -1043,7 +1043,8 @@ class Fleet:
                 ent["match"] = "ok"
                 continue
             ent["profileId"] = None
-            found = ([p for p in by_name.get(login.lower(), ()) if p["id"] not in taken]
+            found = ([p for p in by_name.get((ent.get("profName") or "").lower(), ()) if p["id"] not in taken] if ent.get("profName") else []) \
+                or ([p for p in by_name.get(login.lower(), ()) if p["id"] not in taken]
                      or [p for p in masked if p["id"] not in taken and mask_match(p["name"], login)])
             if len(found) == 1:
                 ent["profileId"], ent["match"] = found[0]["id"], "ok"
@@ -1117,6 +1118,13 @@ class Fleet:
             if ok:
                 self.f["prov"]["done"] += 1
                 pid = body.get("profileId")
+                ent = self.f["roster"].get(login)
+                rec = self.f["issued"].get("c:" + login) or {}
+                if ent is not None:
+                    if rec.get("name"):
+                        ent["profName"] = rec["name"]                      # the profile no longer carries the login in its name
+                    if isinstance(pid, (int, float)):
+                        ent["profileId"], ent["match"] = int(pid), "ok"
                 self.f["prov"]["err"] = f"{login}: 프로필 id {pid if isinstance(pid, (int, float)) else '?'} 생성 보고"
                 return
             err, text = str(body.get("error") or "?")[:40], str(body.get("message") or "")[:200]
