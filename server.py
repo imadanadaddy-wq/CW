@@ -49,12 +49,27 @@ MAX_TARGETS = 50
 MAX_POST_BYTES = 64 * 1024
 MAX_LIST_POST_BYTES = 2 * 1024 * 1024      # pasted account / proxy lists (ids and host:port only) can be long
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
-PAGE_SECURITY_POLICY = "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
+PAGE_SECURITY_POLICY = ("default-src 'self'; style-src 'unsafe-inline' https://cdn.jsdelivr.net; font-src https://cdn.jsdelivr.net; "
+                        "script-src 'unsafe-inline'")          # jsdelivr: only the Pretendard font stylesheet and its font files
 
 OLD_DEFAULT_HEADERS = ["상품명", "수량", "재고", "용적", "기타1", "기타2", "기타3", "기타4"]
 DEFAULT_HEADERS = ["계정 ID", "계정 PW", "이메일 ID", "이메일 PW", "프록시 IP", "프록시 PORT", "프록시 ID", "프록시 PW"]
 HEADER_COUNT = len(DEFAULT_HEADERS)
 HEADER_MAX_LEN = 40
+
+
+_ASSETS: dict = {}
+
+
+def _asset(name: str):
+    """A small static file next to server.py (read once)."""
+    if name not in _ASSETS:
+        try:
+            with open(os.path.join(PROJECT_DIR, name), "rb") as handle:
+                _ASSETS[name] = handle.read()
+        except OSError:
+            _ASSETS[name] = None
+    return _ASSETS[name]
 
 
 class Unlocker:
@@ -218,6 +233,10 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 body = shell if unlock is not None and shell is not None else page
                 return self._send_bytes(200, "text/html; charset=utf-8", body,
                                         {"Content-Security-Policy": PAGE_SECURITY_POLICY})
+            if parsed.path in ("/favicon.png", "/favicon.ico"):
+                icon = _asset("favicon.png")
+                if icon:
+                    return self._send_bytes(200, "image/png", icon, {"Cache-Control": "public, max-age=86400"})
             if parsed.path == "/logo.png" and logo is not None:
                 return self._send_bytes(200, "image/png", logo)
             if parsed.path == "/api/app":
