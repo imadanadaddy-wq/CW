@@ -415,6 +415,9 @@ def main() -> None:
     # FARM_MIN_MS exists only so tests can run the 72h / 1-3h timers fast. Leave it unset for real use.
     farm = FarmStore(os.path.join(data_dir, "farm_state.json"), minute_ms=int(os.environ.get("FARM_MIN_MS", "60000")))
     fleet = Fleet(farm)
+    print(f"state: loaded={farm.persist['loaded']} saved={not farm.persist['writeError']} "
+          f"accounts={len(farm.s['accounts'])} proxies={len(farm.s['proxies'])} "
+          f"roster={len(fleet.f.get('roster', []) or [])} groups={len(fleet.f.get('groups', {}) or {})}", flush=True)
     server = ThreadingHTTPServer((host, port),
                                  make_handler(checker, allow_origin, token, page, setup_script, headers_store, farm,
                                               unlock, shell, logo, fleet))
