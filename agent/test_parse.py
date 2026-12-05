@@ -58,6 +58,8 @@ with sync_playwright() as p:
         assert ps[1]["auto"] and ps[1]["pcBadge"] == t["pc"] and not ps[1]["banned"], (lang, ps[1])
         assert ps[2]["banned"] and "blocked" in ps[2]["ban"] and "2026-12-03 21:27:52" in ps[2]["ban"], (lang, ps[2])
         assert r["notes"], (lang, r["notes"])
+    pg.set_content("<body><h1>Computers</h1><h3>Your computers</h3><div>Running now</div></body>")      # English home page: logged in even before any link is drawn
+    assert v.logged_in(pg)
     pg.set_content("<body><h1>Sign in</h1><button>Log in</button></body>")
     assert not v.logged_in(pg)
     b.close()

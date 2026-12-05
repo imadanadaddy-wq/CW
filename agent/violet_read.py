@@ -27,7 +27,7 @@ ONLINE, OFFLINE = ["Online", "온라인"], ["Offline", "오프라인"]
 LAST_SEEN = ("Last seen", "마지막 접속")
 BAN_START = ("Reported suspension", "보고된 정지")
 BAN_END = ("Reported:", "보고 시각")
-HOME_MARKS = ["My computers", "My Computers", "내 컴퓨터"]
+HOME_MARKS = ["Your computers", "Running now", "Your games", "My computers", "My Computers", "내 컴퓨터"]
 ACTION_WORDS = {"Launch", "실행", "Edit", "수정", "Delete", "삭제"}
 
 # Find the "card" of every button/link whose text is one of `labels`: climb to the biggest ancestor that still contains
