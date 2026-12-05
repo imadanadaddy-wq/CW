@@ -1165,10 +1165,11 @@ class Fleet:
                 out["settings"] = farm.s["settings"]
                 out["classes"] = farm.s["classes"]
                 tally = self._group_tally()
-                unlinked = sum(1 for s in self.f["slots"].values() for m in s["members"] if m and roster.get(m, {}).get("match") != "ok")
+                # before Violet has ever reported its profiles nothing can be linked yet: that is not an alert
+                unlinked = sum(1 for s in self.f["slots"].values() for m in s["members"] if m and roster.get(m, {}).get("match") != "ok") if self.f["profiles"] else 0
                 out["alerts"] = {k: v for k, v in {
                     "ban": tally["ban"], "proxy": tally["proxy"], "short": tally["short"], "noproxy": tally["noproxy"], "noSeat": tally["noSeat"],
                     "badAccounts": sum(1 for x in roster if self._acct_bad(x)), "badProxies": len(self.f["proxyBad"]),
-                    "unlinked": unlinked, "pcsOff": sum(1 for p in pcs if not p["clients"])}.items() if v}
+                    "unlinked": unlinked}.items() if v}
                 out["groupTally"] = tally
             return out

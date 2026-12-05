@@ -125,7 +125,7 @@ def main():
         threads = [threading.Thread(target=load, args=(stop, lat), daemon=True) for _ in range(10)]
         for th in threads:
             th.start()
-        time.sleep(2)
+        time.sleep(20)          # every client has reported once: the steady state a running farm is in
         result = {"setup_s": round(setup, 2), "polls": poll([("main", "/api/fleet/state?v=main"), ("main_farm_state", "/api/farm/state"),
                                                            ("part", "/api/fleet/state?v=part&pc=1"), ("manage", "/api/fleet/state?v=manage")])}
         if "--browser" in sys.argv:
