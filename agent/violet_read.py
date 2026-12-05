@@ -235,7 +235,8 @@ JS_CLICK_LAUNCH = """([labels, name]) => {
 
 
 def do_launches(page, base, items, real):
-    """items: [{"pc": 1, "profile": "name"}] from the dashboard. Dry run (real=False) only says what would be pressed."""
+    """items: [{"pc": 1, "profile": "name"}] from the dashboard. Dry run (real=False) only says what would be pressed. Returns how many were pressed."""
+    pressed = 0
     for it in items:
         label = f"컴퓨터 {it['pc']} · 프로필 '{it['profile']}'"
         if not real:
@@ -249,9 +250,11 @@ def do_launches(page, base, items, real):
             open_computer(page, base, comps[idx], idx); settle(page)
             ok = page.evaluate(JS_CLICK_LAUNCH, [LAUNCH, it["profile"]])
             print("  Launch 눌렀음:" if ok else "  Launch 버튼 없음 (카드를 못 찾았거나 이미 실행 중):", label)
+            pressed += bool(ok)
             time.sleep(3)
         except Exception as exc:
             print("  Launch 실패:", label, str(exc).splitlines()[0][:150])
+    return pressed
 
 
 def push(server, token, payload):
@@ -320,10 +323,13 @@ def nap(a, token, page):
             continue
         if res.get("launch"):
             print(time.strftime("%H:%M:%S"), "대시보드에서 바로 켜기 요청")
-            do_launches(page, a.url, res["launch"], a.launch)
+            if do_launches(page, a.url, res["launch"], a.launch) > 0:
+                time.sleep(8)
+                return True
         if res.get("readNow"):
             print(time.strftime("%H:%M:%S"), "대시보드에서 새로 읽기 요청")
-            return
+            return False
+    return False
 
 
 def main():
@@ -371,6 +377,7 @@ def main():
                     ctx, page = open_ctx(False)
                     if not wait_login(page):
                         print("로그인이 확인되지 않아 종료합니다."); ctx.close(); return 1
+        fast = False
         try:
             while True:
                 try:
@@ -389,12 +396,16 @@ def main():
                         res = push(a.server, token, build_payload(dump))
                         print("  서버 반영:", {k: v for k, v in res.items() if k != "launch"})
                         if res.get("launch"):
-                            do_launches(page, a.url, res["launch"], a.launch)
+                            fast = do_launches(page, a.url, res["launch"], a.launch) > 0
                     except Exception as exc:
                         print("  서버 전송 실패:", exc)
                 if not (a.server and a.loop):
                     break
-                nap(a, token, page)
+                if fast:                                     # just pressed Launch: look again soon so the dashboard sees "Active on" quickly
+                    fast = False
+                    time.sleep(8)
+                else:
+                    fast = nap(a, token, page)
         except KeyboardInterrupt:
             print("중지합니다.")
         ctx.close()

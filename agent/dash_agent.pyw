@@ -42,7 +42,7 @@ class App:
             root.iconbitmap(os.path.join(HERE, "violet.ico"))
         except Exception:
             pass
-        cfg = {"server": "https://hcw.up.railway.app", "token": "", "launch": True, "hide": True, "loop": 60}
+        cfg = {"server": "https://hcw.up.railway.app", "token": "", "launch": True, "hide": True, "loop": 20}
         try:
             cfg.update(json.load(open(SETTINGS, encoding="utf-8")))
         except Exception:
@@ -134,7 +134,7 @@ class App:
                     r = subprocess.run(cmd, cwd=HERE, creationflags=flags, capture_output=True, text=True, encoding="utf-8", errors="replace")
                     if r.returncode != 0:
                         self.q.put(("bad", "설치 실패: " + (r.stderr or r.stdout)[-400:])); self.q.put(("end", "")); return
-            cmd = [py, "-u", "violet_read.py", "--server", server, "--token", token, "--all", "--loop", str(int(self.cfg.get("loop", 60)))]
+            cmd = [py, "-u", "violet_read.py", "--server", server, "--token", token, "--all", "--loop", str(int(self.cfg.get("loop", 20)))]
             if self.cfg["launch"]:
                 cmd.append("--launch")
             if self.cfg["hide"]:
