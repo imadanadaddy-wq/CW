@@ -605,6 +605,21 @@ class Provisioning(unittest.TestCase):
         clock.t += 200_000
         self.assertNotIn(op["login"], [o["login"] for o in (fl._create_ops(1) for _ in range(5)) for o in o])
 
+    def test_new_groups_prefer_accounts_and_proxies_with_stored_credentials(self):
+        import tempfile
+        from secrets_store import SecretStore
+        farm = FarmStore(None, clock=Clock())
+        fl = Fleet(farm, SecretStore(os.path.join(tempfile.mkdtemp(), "s.enc"), "tok"))
+        fl.set_pc({"pc": 1, "sessions": 2})
+        fl.import_roster({"accounts": [{"id": f"a{i}"} for i in range(6)]})            # no passwords yet
+        fl.set_proxy_pool({"proxies": ["1.1.1.1:80", "2.2.2.2:80"]})
+        fl.secrets_import({"accounts": [{"id": "a4", "pw": "x"}, {"id": "a5", "pw": "x"}, {"id": "a3", "pw": "x"}],
+                           "proxies": [{"ip": "2.2.2.2", "port": "80", "user": "u", "pw": "p"}]})
+        self.assertTrue(fl.group_action({"action": "create", "b1": 1})["ok"])
+        g = fl.f["groups"][0]
+        self.assertEqual(sorted(g["accounts"]), ["a3", "a4", "a5"])
+        self.assertEqual(g["proxy"], "2.2.2.2:80")
+
     def test_no_groups_no_start(self):
         farm, fl, clock, store = self._fl()
         fl.cleanup({"target": "groups", "what": "all"}) if False else None
