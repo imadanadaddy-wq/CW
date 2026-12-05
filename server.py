@@ -15,7 +15,11 @@ POST /api/unlock                     {"pattern": "30112"} -> {"token": ...}; 5 w
 GET  /api/farm/state                 farm dashboard state (token)
 GET  /api/fleet/state                PCs, sessions, 3-shift schedule, roster (token)
 POST /api/fleet/hello|report         Violet controller in PC mode (PC_ID >= 1): gets a command and launch ops (token)
+GET  /api/fleet/state?v=main|part|manage|group (&pc=N, &id=N)   one dashboard view; ETag + If-None-Match -> 304, gzip
+GET  /api/fleet/export               group layout as JSON: account ids and proxy host:port only (token)
 POST /api/fleet/import|pc|roster     dashboard: import account ids (no passwords), PC session counts (token)
+POST /api/fleet/proxies|group        proxy host:port list; groups: create / release / fill / replace_proxy ... (token)
+POST /api/fleet/cleanup|mark|undo|layout   bulk delete (dry run first), ban marks, one-step undo, layout import (token)
 POST /api/farm/hello|report          Violet controller (lua/farm_controller.lua) reports, gets the next command (token)
 POST /api/farm/account|settings      farm dashboard actions (token)
 
@@ -29,8 +33,10 @@ import hmac
 import ipaddress
 import json
 import os
+import signal
 import sys
 import threading
+import time
 import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
@@ -40,6 +46,7 @@ from proxycheck import Config, ProxyChecker, load_env_file, validate_public_ip
 
 MAX_TARGETS = 50
 MAX_POST_BYTES = 64 * 1024
+MAX_LIST_POST_BYTES = 2 * 1024 * 1024      # pasted account / proxy lists (ids and host:port only) can be long
 PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
 PAGE_SECURITY_POLICY = "default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'"
 
@@ -127,7 +134,9 @@ class HeaderStore:
 
 
 FARM_POST_ROUTES = {"/api/farm/hello", "/api/farm/report", "/api/farm/account", "/api/farm/settings"}
-FLEET_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/import", "/api/fleet/pc", "/api/fleet/roster", "/api/fleet/proxies", "/api/fleet/group"}
+FLEET_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/import", "/api/fleet/pc", "/api/fleet/roster", "/api/fleet/proxies",
+                     "/api/fleet/group", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/undo", "/api/fleet/layout"}
+LIST_POST_ROUTES = {"/api/fleet/import", "/api/fleet/proxies", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/layout"}
 
 
 def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | None, page: bytes,
@@ -138,11 +147,11 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
         def log_message(self, format, *args):
             pass  # request lines would otherwise be written to stderr
 
-        def _send_bytes(self, status: int, content_type: str, body: bytes, extra: dict | None = None) -> None:
+        def _send_bytes(self, status: int, content_type: str, body: bytes, extra: dict | None = None, cache: str = "no-store") -> None:
             self.send_response(status)
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            self.send_header("Cache-Control", cache)
             for name, value in (extra or {}).items():
                 self.send_header(name, value)
             if allow_origin:
@@ -162,15 +171,33 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
             supplied = self.headers.get("Authorization", "")
             return hmac.compare_digest(supplied.encode("utf-8"), f"Bearer {token}".encode("utf-8"))
 
-        def _read_json_body(self):
+        def _send_state(self, etag: str, body: bytes, packed: bytes | None) -> None:
+            """A dashboard view: 304 when the browser already has it, gzip when it accepts it."""
+            extra = {"ETag": etag, "X-Now": str(int(time.time() * 1000))}
+            if (self.headers.get("If-None-Match") or "").removeprefix("W/") == etag:
+                self.send_response(304)
+                for name, value in extra.items():
+                    self.send_header(name, value)
+                self.send_header("Cache-Control", "no-cache")
+                if allow_origin:
+                    self.send_header("Access-Control-Allow-Origin", allow_origin)
+                self.end_headers()
+                return
+            if packed is not None and "gzip" in self.headers.get("Accept-Encoding", ""):
+                extra["Content-Encoding"] = "gzip"
+                body = packed
+            extra["Vary"] = "Accept-Encoding"
+            self._send_bytes(200, "application/json; charset=utf-8", body, extra, cache="no-cache")
+
+        def _read_json_body(self, limit: int = MAX_POST_BYTES):
             """Return the parsed body, or None after already sending the error response."""
             try:
                 length = int(self.headers.get("Content-Length", ""))
             except ValueError:
                 self._send(411, {"error": "Content-Length required"})
                 return None
-            if not 0 < length <= MAX_POST_BYTES:
-                self._send(413, {"error": f"body must be 1..{MAX_POST_BYTES} bytes"})
+            if not 0 < length <= limit:
+                self._send(413, {"error": f"body must be 1..{limit} bytes"})
                 return None
             try:
                 return json.loads(self.rfile.read(length).decode("utf-8"))
@@ -218,7 +245,18 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                     pc_sel = int(q.get("pc", [""])[0])
                 except ValueError:
                     pc_sel = None
-                return self._send(200, fleet.public_state((q.get("v") or ["all"])[0], pc_sel))
+                try:
+                    gid = int(q.get("id", [""])[0])
+                except ValueError:
+                    gid = None
+                view = (q.get("v") or ["main"])[0]
+                if view not in ("main", "part", "manage", "group", "all"):
+                    return self._send(400, {"error": "unknown view"})
+                return self._send_state(*fleet.state_response(view, pc_sel, gid))
+            if parsed.path == "/api/fleet/export" and fleet is not None:
+                if not self._authorized():
+                    return self._send(401, {"error": "unauthorized"})
+                return self._send(200, fleet.export_layout())
             if parsed.path not in ("/api/ip-api", "/api/scamalytics", "/api/proxy-check"):
                 return self._send(404, {"error": "not_found"})
             if not self._authorized():
@@ -251,7 +289,7 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 return self._send(404, {"error": "not_found"})
             if not self._authorized():
                 return self._send(401, {"error": "unauthorized"})
-            payload = self._read_json_body()
+            payload = self._read_json_body(MAX_LIST_POST_BYTES if path in LIST_POST_ROUTES else MAX_POST_BYTES)
             if payload is None:
                 return
             if path in FLEET_POST_ROUTES:
@@ -263,6 +301,15 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                     if path == "/api/fleet/report":
                         return self._send(200, fleet.report(payload))
                     with farm._lock:
+                        fleet.touch()
+                        if path == "/api/fleet/cleanup":
+                            return self._send(200, fleet.cleanup(payload))
+                        if path == "/api/fleet/mark":
+                            return self._send(200, fleet.mark(payload))
+                        if path == "/api/fleet/undo":
+                            return self._send(200, fleet.undo(payload))
+                        if path == "/api/fleet/layout":
+                            return self._send(200, fleet.import_layout(payload))
                         if path == "/api/fleet/import":
                             return self._send(200, fleet.import_roster(payload))
                         if path == "/api/fleet/pc":
@@ -270,7 +317,7 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                         if path == "/api/fleet/proxies":
                             return self._send(200, fleet.set_proxy_pool(payload))
                         if path == "/api/fleet/group":
-                            return self._send(200, fleet.auto_group(payload) if payload.get("action") == "auto" else fleet.group_action(payload))
+                            return self._send(200, fleet.group_action(payload))
                         return self._send(200, fleet.roster_action(payload))
                 except (KeyError, TypeError, ValueError) as error:
                     return self._send(400, {"error": f"bad fleet request: {error}"})
@@ -282,6 +329,8 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                         return self._send(200, farm.hello(payload))
                     if path == "/api/farm/report":
                         return self._send(200, farm.report(payload))
+                    if fleet is not None:
+                        fleet.touch()
                     if path == "/api/farm/account":
                         return self._send(200, farm.account_action(payload))
                     return self._send(200, farm.update_settings(payload))
@@ -364,6 +413,10 @@ def main() -> None:
                                  make_handler(checker, allow_origin, token, page, setup_script, headers_store, farm,
                                               unlock, shell, logo, fleet))
     print(f"proxycheck listening on http://{host}:{port}", flush=True)
+
+    def stop(signum, frame):       # a redeploy sends SIGTERM: leave the loop so the last changes are written
+        raise KeyboardInterrupt
+    signal.signal(signal.SIGTERM, stop)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -34,6 +34,7 @@ DEFAULT_SETTINGS = {
 
 HARD_ERRORS = {"no_slot", "profile_missing", "bad_class"}
 MAX_EVENTS = 300
+SAVE_DELAY_S = 2.0            # changes are written at most this long after they happen (and at shutdown)
 
 
 def _new_account(account_id: str, name: str) -> dict:
@@ -56,6 +57,9 @@ class FarmStore:
         self._lock = threading.RLock()
         self._rng = random.SystemRandom()
         self._timer: threading.Timer | None = None
+        self._io_lock = threading.Lock()      # file writes happen outside the state lock
+        self._seq = 0
+        self._written = 0
         self.s = self._load()
 
     # ------------------------------------------------------------------ persistence
@@ -83,19 +87,29 @@ class FarmStore:
     def _save_soon(self) -> None:
         if not self._path or self._timer is not None:
             return
-        self._timer = threading.Timer(1.0, self._flush)
+        self._timer = threading.Timer(SAVE_DELAY_S, self._flush)
         self._timer.daemon = True
         self._timer.start()
 
     def _flush(self) -> None:
+        # Only the (fast, C-level) serialisation holds the state lock; the disk write does not, so a slow
+        # volume never blocks controller reports or dashboard requests.
         with self._lock:
             self._timer = None
+            if not self._path:
+                return
+            self._seq += 1
+            seq, text = self._seq, json.dumps(self.s, ensure_ascii=False)
+        with self._io_lock:
+            if seq < self._written:
+                return                       # a newer snapshot is already on disk
             try:
                 os.makedirs(os.path.dirname(self._path) or ".", exist_ok=True)
                 tmp = self._path + ".tmp"
                 with open(tmp, "w", encoding="utf-8") as handle:
-                    json.dump(self.s, handle, ensure_ascii=False)
+                    handle.write(text)
                 os.replace(tmp, self._path)  # atomic: a crash mid-write never corrupts the file
+                self._written = seq
             except OSError:
                 pass
 
