@@ -59,7 +59,23 @@ JS_PROFILE_CARDS = """(labels) => {
   for (const parent of new Set(cards.map((c) => c.parentElement))) {
     for (const ch of parent ? parent.children : []) if (masked.test(ch.innerText || '')) all.add(ch);
   }
-  return [...all].map((el) => ({ text: el.innerText, href: '' }));
+  // Last resort: a card in another section (e.g. "running now") that is no sibling of the Launch cards. Climb from every masked
+  // e-mail to the biggest ancestor that still holds exactly one; keep it only if it is new (same name + e-mail = same card).
+  const key = (t) => { const l = (t || '').split('\\n').map((x) => x.trim()).filter(Boolean); const m = l.find((x) => masked.test(x)) || ''; return (l[0] || '') + '|' + m; };
+  const seen = new Set([...all].map((el) => key(el.innerText)));
+  const count = (el) => ((el.innerText || '').match(/[^\\s]*\\*{2,}@[^\\s]*/g) || []).length;
+  const extra = [];
+  for (const leaf of document.querySelectorAll('body *')) {
+    if (leaf.children.length || !masked.test(leaf.innerText || '')) continue;
+    let el = leaf;
+    while (el.parentElement && el.parentElement !== document.body && count(el.parentElement) === 1) el = el.parentElement;
+    if ([...all].some((c) => c.contains(el) || el.contains(c))) continue;
+    const k = key(el.innerText);
+    if (!seen.has(k)) { seen.add(k); extra.push(el); }
+  }
+  // the card's name is the line right before its e-mail: drop section headings above it
+  const trim = (t) => { const l = (t || '').split('\\n'); const i = l.findIndex((x) => masked.test(x)); return l.slice(Math.max(0, i - 1)).join('\\n'); };
+  return [...all].map((el) => ({ text: el.innerText, href: '' })).concat(extra.map((el) => ({ text: trim(el.innerText), href: '' })));
 }"""
 JS_HAS_COMPUTER_LINK = "() => document.querySelectorAll('a[href*=\"computer=\"]').length"
 
