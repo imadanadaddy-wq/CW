@@ -73,4 +73,7 @@ assert pl == {"computers": [{"name": "1", "online": True}, {"name": "2", "online
 assert "1.2.3.4" not in str(pl)       # proxies are not sent; the masked e-mail is (ab***@x.com), as the site shows it
 dump["computers"][0]["expected"] = 3                    # the page says 3 profiles, we read 2
 assert v.build_payload(dump)["complete"] is False
+dump["computers"].append({"name": "3", "online": True, "expected": 3, "profiles": dump["computers"][0]["profiles"] + [{"name": "a3", "email": "", "banned": False, "ban": ""}]})
+bp = v.build_payload(dump)
+assert bp["complete"] is True and [p["name"] for p in bp["profiles"]] == ["a1", "a2", "a3"], bp      # the computer with the full count wins
 print("OK: English and Korean pages -> computers (with links), slots, profiles, proxy, Auto, on-PC badge, ban text, login check")
