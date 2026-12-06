@@ -26,7 +26,7 @@ class ServerTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
-        env = dict(os.environ, PROXYCHECK_HOST="127.0.0.1", PROXYCHECK_PORT=str(cls.PORT), PROXYCHECK_TOKEN=cls.TOKEN,
+        env = dict(os.environ, MARKET_URL="", PROXYCHECK_HOST="127.0.0.1", PROXYCHECK_PORT=str(cls.PORT), PROXYCHECK_TOKEN=cls.TOKEN,
                    PROXYCHECK_DATA_DIR=tempfile.mkdtemp(), FARM_UNLOCK_PATTERN=cls.PATTERN)
         env.pop("PORT", None)
         cls.srv = subprocess.Popen([sys.executable, os.path.join(ROOT, "server.py")], env=env, cwd=ROOT,

@@ -8,7 +8,7 @@ ROOT = os.path.dirname(os.path.dirname(HERE))
 PORT, TOKEN = 8797, "test-token-123"
 BASE = f"http://127.0.0.1:{PORT}"
 tmp = tempfile.mkdtemp()
-env = dict(os.environ, PROXYCHECK_HOST="127.0.0.1", PROXYCHECK_PORT=str(PORT), PROXYCHECK_TOKEN=TOKEN,
+env = dict(os.environ, MARKET_URL="", PROXYCHECK_HOST="127.0.0.1", PROXYCHECK_PORT=str(PORT), PROXYCHECK_TOKEN=TOKEN,
            PROXYCHECK_DATA_DIR=tmp, FARM_MIN_MS="1000")
 env.pop("PORT", None)
 srv = subprocess.Popen([sys.executable, os.path.join(ROOT, "server.py")], env=env, cwd=ROOT,

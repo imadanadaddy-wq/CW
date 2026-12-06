@@ -24,9 +24,12 @@ POST /api/fleet/chain                ban chain / attention tab: unhold|hold a gr
 POST /api/fleet/profiles             existing Violet profiles (game "classic"): preview|apply|retry|undo|clear|cancel a rename / proxy / settings change (token)
 POST /api/fleet/gather               집결: start {channel, map, label} | start {follow: true} (follow the tower) | release - every worker game goes to one channel + map (token)
 POST /api/fleet/xfer                 드롭 이전: start {aid, items:[item ids]} | stop - the worker drops those items on the tower's spot, the tower picks them up (token)
+POST /api/fleet/items                보유 현황: watch {ids} | unwatch {id} | ko {id, ko} | auto {on} | forget {aid} - which items are counted, their Korean names (token)
 POST /api/fleet/hold                 수동 시험: {minutes 0..60} - for that long no game is told to close (not_seated / off_shift / daily_cap); 0 = off (token)
 POST /api/fleet/tradetest            거래창 시험: start {login, tab, pos, count, meso} | stop - does core.trade.put_item work on Classic? (the worker cancels the trade; token)
 POST /api/fleet/webhook              Discord webhook: set (write-only URL) | clear | test (token)
+GET  /api/market                     item prices copied once a day from a public price file (see market.py); ETag + gzip (token)
+POST /api/market/refresh             copy the price file now (never closer than 10 minutes to the last request) (token)
 POST /api/farm/hello|report          Violet controller (lua/farm_controller.lua) reports, gets the next command (token)
 POST /api/farm/account|settings      farm dashboard actions (token)
 
@@ -49,6 +52,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from farm import FarmStore
 from fleet import Fleet
+from market import Market
 from secrets_store import SecretStore
 from notify import Notifier
 from proxycheck import Config, ProxyChecker, load_env_file, validate_public_ip
@@ -165,7 +169,7 @@ FARM_POST_ROUTES = {"/api/farm/hello", "/api/farm/report", "/api/farm/account", 
 FLEET_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/import", "/api/fleet/pc", "/api/fleet/roster", "/api/fleet/proxies",
                      "/api/fleet/group", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/undo", "/api/fleet/layout", "/api/fleet/web",
                      "/api/fleet/secrets", "/api/fleet/prov", "/api/fleet/halt", "/api/fleet/force", "/api/fleet/chain", "/api/fleet/webhook", "/api/fleet/secrets/export",
-                     "/api/fleet/profiles", "/api/fleet/gather", "/api/fleet/tradetest", "/api/fleet/hold", "/api/fleet/xfer"}
+                     "/api/fleet/profiles", "/api/fleet/gather", "/api/fleet/tradetest", "/api/fleet/hold", "/api/fleet/xfer", "/api/fleet/items"}
 AGENT_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/web", "/api/farm/hello", "/api/farm/report"}
 LIST_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/profiles", "/api/fleet/import", "/api/fleet/proxies", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/layout", "/api/fleet/web", "/api/fleet/secrets"}
 
@@ -173,7 +177,7 @@ LIST_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/profiles", "/api/fleet/impor
 def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | None, page: bytes,
                  setup_script: bytes | None, headers_store: HeaderStore, farm: FarmStore | None = None,
                  unlock: Unlocker | None = None, shell: bytes | None = None, logo: bytes | None = None,
-                 fleet: Fleet | None = None, agent_token: str | None = None):
+                 fleet: Fleet | None = None, agent_token: str | None = None, market: Market | None = None):
     class Handler(BaseHTTPRequestHandler):
         timeout = REQUEST_TIMEOUT_S
 
@@ -295,9 +299,13 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 except ValueError:
                     gid = None
                 view = (q.get("v") or ["main"])[0]
-                if view not in ("main", "part", "manage", "group", "attention", "profiles", "all"):
+                if view not in ("main", "part", "manage", "group", "attention", "profiles", "wealth", "all"):
                     return self._send(400, {"error": "unknown view"})
                 return self._send_state(*fleet.state_response(view, pc_sel, gid))
+            if parsed.path == "/api/market" and market is not None:
+                if not self._authorized():
+                    return self._send(401, {"error": "unauthorized"})
+                return self._send_state(*market.response())
             if parsed.path == "/api/fleet/find" and fleet is not None:
                 if not self._authorized():
                     return self._send(401, {"error": "unauthorized"})
@@ -334,6 +342,12 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 if outcome == "ok":
                     return self._send(200, {"token": token or ""})
                 return self._send(429 if outcome == "locked" else 403, {"error": outcome})
+            if path == "/api/market/refresh" and market is not None:
+                if not self._authorized():
+                    return self._send(401, {"error": "unauthorized"})
+                if self._read_json_body() is None:      # (the body carries nothing, but it is read so the connection ends cleanly)
+                    return
+                return self._send(200, market.refresh_now())
             if (path not in ("/api/proxy-check", "/api/headers") and not (farm is not None and path in FARM_POST_ROUTES)
                     and not (fleet is not None and path in FLEET_POST_ROUTES)):
                 return self._send(404, {"error": "not_found"})
@@ -373,6 +387,8 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                             return self._send(200, fleet.force_set(payload))
                         if path == "/api/fleet/gather":
                             return self._send(200, fleet.gather_set(payload))
+                        if path == "/api/fleet/items":
+                            return self._send(200, fleet.items_set(payload))
                         if path == "/api/fleet/xfer":
                             return self._send(200, fleet.xfer_set(payload))
                         if path == "/api/fleet/hold":
@@ -503,9 +519,24 @@ def main() -> None:
     print(f"state: loaded={farm.persist['loaded']} saved={not farm.persist['writeError']} "
           f"accounts={len(farm.s['accounts'])} proxies={len(farm.s['proxies'])} "
           f"roster={len(fleet.f.get('roster', []) or [])} groups={len(fleet.f.get('groups', {}) or {})} groupMode={fleet.f.get('groupMode')} seated={sum(1 for sl in fleet.f.get('slots', {}).values() for m in sl['members'] if m)}", flush=True)
+    # Item prices: one public price file, copied about once a day (market.py). MARKET_URL="" switches the copying off.
+    market = Market(os.path.join(data_dir, "market.json"), os.environ.get("MARKET_URL", "https://maplestory-classic.com/market.json"))
+    print(f"market: enabled={bool(market.url)} items={len(market.s['items'])} fetched={market.s['fetchedAt']}", flush=True)
+
+    def market_loop():
+        time.sleep(20)                         # not in the very moment the server starts
+        while True:
+            try:
+                if market.tick():
+                    print(f"market: copied items={len(market.s['items'])} error={market.s['error'] or '-'}", flush=True)
+            except Exception as exc:           # never let the price copy take the thread down
+                print(f"market: {type(exc).__name__}", flush=True)
+            time.sleep(600)
+    threading.Thread(target=market_loop, daemon=True).start()
+    fleet.market = market                      # 보유 현황 joins its items with these prices
     server = ThreadingHTTPServer((host, port),
                                  make_handler(checker, allow_origin, token, page, setup_script, headers_store, farm,
-                                              unlock, shell, logo, fleet, agent_token))
+                                              unlock, shell, logo, fleet, agent_token, market))
     print(f"proxycheck listening on http://{host}:{port}", flush=True)
 
     def stop(signum, frame):       # a redeploy sends SIGTERM: leave the loop so the last changes are written
