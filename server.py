@@ -22,6 +22,7 @@ POST /api/fleet/proxies|group        proxy host:port list; groups: create / rele
 POST /api/fleet/cleanup|mark|undo|layout   bulk delete (dry run first), ban marks, one-step undo, layout import (token)
 POST /api/fleet/chain                ban chain / attention tab: unhold|hold a group, release_proxy, auto_delete, delete_now|delete_cancel (token)
 POST /api/fleet/profiles             existing Violet profiles (game "classic"): preview|apply|retry|undo|clear|cancel a rename / proxy / settings change (token)
+POST /api/fleet/gather               집결: start {channel, map, label} | release - every worker game goes to one channel + map (token)
 POST /api/fleet/webhook              Discord webhook: set (write-only URL) | clear | test (token)
 POST /api/farm/hello|report          Violet controller (lua/farm_controller.lua) reports, gets the next command (token)
 POST /api/farm/account|settings      farm dashboard actions (token)
@@ -161,7 +162,7 @@ FARM_POST_ROUTES = {"/api/farm/hello", "/api/farm/report", "/api/farm/account", 
 FLEET_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/import", "/api/fleet/pc", "/api/fleet/roster", "/api/fleet/proxies",
                      "/api/fleet/group", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/undo", "/api/fleet/layout", "/api/fleet/web",
                      "/api/fleet/secrets", "/api/fleet/prov", "/api/fleet/halt", "/api/fleet/force", "/api/fleet/chain", "/api/fleet/webhook", "/api/fleet/secrets/export",
-                     "/api/fleet/profiles"}
+                     "/api/fleet/profiles", "/api/fleet/gather"}
 AGENT_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/web", "/api/farm/hello", "/api/farm/report"}
 LIST_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/profiles", "/api/fleet/import", "/api/fleet/proxies", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/layout", "/api/fleet/web", "/api/fleet/secrets"}
 
@@ -367,6 +368,8 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                             return self._send(200, fleet.pm.action(payload))
                         if path == "/api/fleet/force":
                             return self._send(200, fleet.force_set(payload))
+                        if path == "/api/fleet/gather":
+                            return self._send(200, fleet.gather_set(payload))
                         if path == "/api/fleet/halt":
                             return self._send(200, fleet.halt_set(payload))
                         if path == "/api/fleet/prov":

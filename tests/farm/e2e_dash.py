@@ -298,6 +298,29 @@ try:
         check(not any(x in pm_back for x in SECRETS) and '"email"' not in pm_back and '"password"' not in pm_back, "기존 프로필 view: no password / e-mail field in it")
         pg.click('button[data-sub="accounts"]'); pg.click('button[data-view="main"]')
 
+        # ---- MAIN › 집결: channel + map id form, start / release, "지금 위치" table ----
+        pg.wait_for_selector("#gather-box"); pg.wait_for_selector("#where-list .fkv")
+        check(pg.input_value("#gather-ch") == "38" and pg.input_value("#gather-map") == "" and pg.locator("#gather-start").is_disabled() and pg.locator("#gather-stop").is_disabled()
+              and "꺼짐" in pg.inner_text("#gather-head"), "집결: channel defaults to 38, map id is empty, start is disabled until both are valid")
+        pg.fill("#gather-map", "0"); check(pg.locator("#gather-start").is_disabled(), "집결: map id 0 keeps the button disabled")
+        pg.fill("#gather-map", "123456789"); pg.fill("#gather-ch", "999"); check(pg.locator("#gather-start").is_disabled(), "집결: channel 999 keeps the button disabled")
+        for bad in ({"channel": 0, "map": 5}, {"channel": 38, "map": "니오라호텔"}, {"channel": 38}):
+            check("error" in api("/api/fleet/gather", {"action": "start", **bad}), f"집결: the server refuses {bad} too")
+        pg.fill("#gather-ch", "38"); pg.fill("#gather-label", "커닝시티 니오라호텔"); check(pg.locator("#gather-start").is_enabled(), "집결: valid channel + map id enable the button")
+        api("/api/fleet/report", {"pc": 1, "event": "heartbeat", "account": 100, "stage": "FIELD", "level": 3, "charName": "Kim<b>", "ctl": 3, "ch": 7, "map": 104000000, "mapName": "Lith Harbor"})
+        pg.wait_for_selector("#where-list tr:has-text('104000000')", timeout=8000)
+        w = pg.inner_text("#where-list")
+        check("user0@mail.com" in w and "Lith Harbor" in w and "Kim<b>" in w and "7" in w and pg.locator("#where-list b >> text=Kim").count() == 0, "지금 위치: account, character, channel, map id and map name of a reporting game (text is escaped)")
+        dialogs.clear(); pg.click("#gather-start"); pg.wait_for_selector("#gather-head:has-text('집결 중')", timeout=6000)
+        gv = api("/api/fleet/state?v=main")["gather"]
+        check(len(dialogs) == 1 and "채널 38" in dialogs[0] and (gv["on"], gv["channel"], gv["map"], gv["label"]) == (True, 38, 123456789, "커닝시티 니오라호텔"), "집결 시작: asks once, then the target is on in the fleet state")
+        check("채널 38" in pg.inner_text("#gather-status").replace("\n", " ") and "123456789" in pg.inner_text("#gather-status") and "도착" in pg.inner_text("#gather-head") and pg.locator("#gather-stop").is_enabled(), "집결 중: target and arrived / total are shown, release is enabled")
+        check(pg.locator("#where-list th >> text=집결").count() == 1, "집결 중: the table gets a per-game status column")
+        shot(pg, "main-gather-on")
+        pg.click("#gather-stop"); pg.wait_for_selector("#gather-head:has-text('꺼짐')", timeout=6000)
+        gv = api("/api/fleet/state?v=main")["gather"]
+        check(gv["on"] is False and gv["map"] == 123456789 and pg.input_value("#gather-map") == "123456789" and pg.locator("#gather-stop").is_disabled(), "집결 해제: off, the form keeps the last target")
+
         # option B: passwords go to the server ONLY through POST /api/fleet/secrets; nowhere else, never in a URL, never back out
         outside = "".join(b for u, b in sent if not u.endswith("/api/fleet/secrets")) + "".join(urls)
         secret_posts = [b for u, b in sent if u.endswith("/api/fleet/secrets")]
