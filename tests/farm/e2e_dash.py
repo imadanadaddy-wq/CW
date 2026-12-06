@@ -390,12 +390,19 @@ try:
         check(pg.locator("#xf-batch").is_enabled(), "일괄 이전: the button is there and enabled with a worker on the tower's map")
         api("/api/fleet/items", {"action": "watch", "ids": [4000000]})
         dialogs.clear(); pg.click("#xf-batch"); pg.wait_for_selector("#xf-batch-st .xb", timeout=6000)
-        check(len(dialogs) == 1 and "1명" in dialogs[0] and "일괄 이전" in pg.inner_text("#xf-batch-st") and "0 / 1" in pg.inner_text("#xf-batch-st"), "일괄 이전 시작: asks once, shows the queue")
+        check(len(dialogs) == 1 and "1명" in dialogs[0] and "일괄 드롭 이전" in pg.inner_text("#xf-batch-st") and "0 / 1" in pg.inner_text("#xf-batch-st"), "일괄 이전 시작: asks once, shows the queue")
         xv = api("/api/fleet/state?v=main")["gather"]["xfer"]
         api("/api/fleet/report", dict(WK, xfer={"id": xv["t"], "st": "done", "n": 7, "drops": 1}))
         pg.wait_for_selector("#xf-batch-st:has-text('1 / 1')", timeout=8000)
         check("7" in pg.inner_text("#xf-batch-st"), "일괄 이전 끝: done count and moved items")
         api("/api/fleet/items", {"action": "unwatch", "id": 4000000})
+        pg.fill("#mx-keep", "100000"); dialogs.clear(); pg.click("#mx-start"); pg.wait_for_selector("#xf-result:has-text('상점')", timeout=6000)
+        xv = api("/api/fleet/state?v=main")["gather"]["xfer"]
+        cmd = api("/api/fleet/report", dict(WK, ctl=10))["cmd"]
+        check(len(dialogs) == 1 and xv["kind"] == "meso" and xv["keep"] == 100000 and cmd["action"] == "shopxfer" and cmd["target"] == "TowerChar", "메소 이전: asks once, the worker is told to buy from the tower's shop, keeping 100,000")
+        api("/api/fleet/report", dict(WK, ctl=10, xfer={"id": xv["t"], "st": "done", "n": 2300000, "drops": 3}))
+        pg.wait_for_selector("#xf-result:has-text('230만')", timeout=8000)
+        check("옮긴 메소" in pg.inner_text("#xf-result"), "메소 이전 끝: the meso moved is shown in 만 units")
         shot(pg, "meso-move")
 
         # option B: passwords go to the server ONLY through POST /api/fleet/secrets; nowhere else, never in a URL, never back out

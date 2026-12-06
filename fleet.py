@@ -77,6 +77,7 @@ BOOT_GRACE_MS = 5 * 60_000     # after a server start, games without a seat are 
 HOLD_CTL = 7                   # controllers from this version on report their meso and their bag (보유 현황)
 NAMES_CTL = 8                  # ... and from this one they also count the items the server lists by NAME, and send an equip's option lines
 HOLD_MAX_MIN = 60             # 수동 시험: the longest the server may be told not to close games (it ends by itself)
+SHOP_CTL = 10                  # controllers from this version on know `shopxfer` (메소 이전: the worker buys from the tower's FM shop)
 XFER_CTL = 5                   # controllers from this version on know the `dropxfer` action; they also report x / y, and a tower loots when told to
 XFER_MAX_MS = 10 * 60_000      # a drop transfer ends by itself after this long
 XFER_MAX_ITEMS = 60            # item ids per transfer (일괄 이전 takes the watched items of 보유 현황)
@@ -1613,7 +1614,7 @@ class Fleet:
         its feet); a game that reports its bag is told when the server wants it again and which ids / names to count."""
         if body.get("role") == "tower":
             x = self._xfer
-            if x and (x["on"] or self._now() - (x["end"] or 0) < 20_000):      # (a little longer: the last drops are still on the ground)
+            if x and x.get("kind", "drop") == "drop" and (x["on"] or self._now() - (x["end"] or 0) < 20_000):      # (a little longer: the last drops are still on the ground)
                 out["loot"] = True
         aid = body.get("account") if body.get("account") is not None else body.get("current")
         try:
@@ -1689,11 +1690,11 @@ class Fleet:
                 items.append(n)
         return items if 0 < len(items) <= XFER_MAX_ITEMS else None
 
-    def _xfer_start(self, aid: str, items: list, tw: dict, w: dict, now: int) -> None:
+    def _xfer_start(self, aid: str, items: list, tw: dict, w: dict, now: int, kind: str = "drop", keep: int = 0) -> None:
         login = self._pc_login(aid) or self.farm.s["accounts"][aid]["name"]
         self._xfer = {"on": True, "t": now, "aid": aid, "login": login, "char": w["char"], "target": tw["char"], "items": items,
-                      "st": "sent", "why": "", "n": 0, "drops": 0, "end": None}
-        self._audit(f"드롭 이전 시작: {login} → {tw['char']} (아이템 {len(items)}종)")
+                      "kind": kind, "keep": keep, "st": "sent", "why": "", "n": 0, "drops": 0, "end": None}
+        self._audit(f"드롭 이전 시작: {login} → {tw['char']} (아이템 {len(items)}종)" if kind == "drop" else f"메소 이전 시작: {login} → {tw['char']}의 상점 ({keep} 남김)")
 
     def _xfer_ended(self, now: int) -> None:
         """A single transfer is over: in a batch, note it and start the next worker still on the tower's map."""
@@ -1711,8 +1712,11 @@ class Fleet:
             if w is None:
                 q["res"].append({"login": self._pc_login(aid) or aid, "st": "skipped", "why": why2, "n": 0})
                 continue
+            if q.get("only") == "complete" and (self.farm.s["accounts"].get(aid) or {}).get("state") != "COMPLETE":
+                q["res"].append({"login": self._pc_login(aid) or aid, "st": "skipped", "why": "not_complete", "n": 0})
+                continue
             q["cur"] = aid
-            self._xfer_start(aid, q["items"], tw, w, now)
+            self._xfer_start(aid, q["items"], tw, w, now, q.get("kind", "drop"), q.get("keep", 0))
             return
         q.update(on=False, end=now)
         self._audit(f"일괄 이전 끝: {len(q['res'])}명 · 아이템 {sum(r['n'] for r in q['res'])}개")
@@ -1734,10 +1738,17 @@ class Fleet:
             return {"ok": True}
         if act not in ("start", "batch"):
             return {"error": "unknown action"}
+        kind = "meso" if body.get("kind") == "meso" else "drop"
+        keep = self._whole(body.get("keep") if body.get("keep") is not None else 0, 0, 10 ** 13)
+        if keep is None:
+            return {"error": "bad keep"}
         if act == "start":
             aid = str(body.get("aid"))
             if aid not in self.farm.s["accounts"]:
                 return {"error": "no such account"}
+        if kind == "meso":
+            items = []                                       # 메소 이전: nothing is dropped; the worker buys from the tower's shop
+        elif act == "start":
             items = self._xfer_items(body.get("items"))
         else:
             items = self._xfer_items(body["items"]) if body.get("items") else self._xfer_items(self.hold.it["watch"][:XFER_MAX_ITEMS])
@@ -1755,14 +1766,16 @@ class Fleet:
             if not w:
                 return {"error": why}
             self._xq = None
-            self._xfer_start(aid, items, tw, w, now)
+            self._xfer_start(aid, items, tw, w, now, kind, keep)
             return {"ok": True}
+        only = "complete" if body.get("only") == "complete" else None
         aids = sorted((a for a in self._where if a in self.farm.s["accounts"] and self._on_tower_map(a, tw, now)[0]
-                       and self._where[a]["char"] != tw["char"]), key=lambda a: (len(a), a))
+                       and self._where[a]["char"] != tw["char"]
+                       and (only is None or self.farm.s["accounts"][a].get("state") == "COMPLETE")), key=lambda a: (len(a), a))
         if not aids:
             return {"error": "no_workers"}
-        self._xq = {"on": True, "t": now, "aids": aids, "i": 0, "cur": None, "items": items, "res": [], "end": None}
-        self._audit(f"일괄 이전 시작: 워커 {len(aids)}명 → {tw['char']} (아이템 {len(items)}종)")
+        self._xq = {"on": True, "t": now, "aids": aids, "i": 0, "cur": None, "items": items, "kind": kind, "keep": keep, "only": only, "res": [], "end": None}
+        self._audit(f"일괄 {'메소' if kind == 'meso' else '드롭'} 이전 시작: 워커 {len(aids)}명 → {tw['char']}")
         self._xfer_ended(now)
         return {"ok": True, "workers": len(aids)}
 
@@ -1781,7 +1794,7 @@ class Fleet:
             ctl = int(body.get("ctl") or 0)
         except (TypeError, ValueError):
             ctl = 0
-        if ctl < XFER_CTL:
+        if ctl < (SHOP_CTL if x.get("kind") == "meso" else XFER_CTL):
             x.update(on=False, st="old", end=now)
             self._xfer_ended(now)
             return None
@@ -1789,6 +1802,8 @@ class Fleet:
         if not tw or tw.get("x") is None or tw.get("y") is None:
             x["st"], x["why"] = "wait", "tower"                # the tower stopped reporting: nothing is dropped where nobody picks it up
             return None
+        if x.get("kind") == "meso":
+            return {"action": "shopxfer", "id": x["t"], "target": tw["char"], "ch": tw["ch"], "map": tw["map"], "keep": x.get("keep", 0)}
         return {"action": "dropxfer", "id": x["t"], "items": x["items"], "x": tw["x"], "y": tw["y"], "ch": tw["ch"], "map": tw["map"], "allow": self._own_chars(now)}
 
     def _note_xfer(self, aid: str, body: dict, now: int) -> None:
@@ -1798,22 +1813,23 @@ class Fleet:
         x["st"] = re.sub(r"[^a-z_]", "", str(r.get("st") or ""))[:20] or x["st"]
         x["why"] = re.sub(r"[\x00-\x1f]", " ", str(r.get("why") or ""))[:60]
         for key in ("n", "drops"):
-            v = self._whole(r.get(key), 0, 10 ** 9)
+            v = self._whole(r.get(key), 0, 10 ** 13)
             if v is not None:
                 x[key] = v
         if x["on"] and x["st"] in ("done", "failed"):
             x.update(on=False, end=now)
-            self._audit(f"드롭 이전 끝: {x['login']} · {x['st']}" + (f" ({x['why']})" if x["why"] else "") + f" · 아이템 {x['n']}개 / {x['drops']}번")
+            what = f"메소 {x['n']} / 구매 {x['drops']}번" if x.get("kind") == "meso" else f"아이템 {x['n']}개 / {x['drops']}번"
+            self._audit(f"{'메소' if x.get('kind') == 'meso' else '드롭'} 이전 끝: {x['login']} · {x['st']}" + (f" ({x['why']})" if x["why"] else "") + f" · {what}")
             self._xfer_ended(now)
 
     def _xfer_view(self, now: int):
         self._xfer_tick(now)
         x, q = self._xfer, self._xq
-        out = {k: x[k] for k in ("on", "login", "char", "target", "items", "st", "why", "n", "drops", "t", "end")} if x else None
+        out = dict({k: x[k] for k in ("on", "login", "char", "target", "items", "st", "why", "n", "drops", "t", "end")}, kind=x.get("kind", "drop"), keep=x.get("keep", 0)) if x else None
         if q and out is not None:
             out = dict(out, items=x["items"][:12], nItems=len(x["items"]))
         if q:
-            out = dict(out or {}, batch={"on": q["on"], "total": len(q["aids"]), "done": len(q["res"]), "items": len(q["items"]),
+            out = dict(out or {}, batch={"on": q["on"], "kind": q.get("kind", "drop"), "total": len(q["aids"]), "done": len(q["res"]), "items": len(q["items"]),
                                          "res": q["res"][-40:], "t": q["t"], "end": q["end"],
                                          "moved": sum(r["n"] for r in q["res"])})
         return out
