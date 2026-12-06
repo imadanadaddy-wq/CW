@@ -162,3 +162,9 @@ SDK 문서에서 `core.trade.put_item` / `put_item_by_id` / `put_meso`는 **GMS 
 - API: `POST /api/fleet/tradetest` `{action: "start", login, tab, pos, count, meso}` / `{action: "stop"}`, 상태는 `GET /api/fleet/state?v=main`의 `gather.tradetest`(메모리에만 있어요).
 - 테스트: `python tests/farm/run_tradetest_lua.py`(실제 컨트롤러 + 가짜 Violet: 요청 한 번 · 열리면 올리기 한 번 · 항상 취소 · 수락 호출 없음 · 함수 없음/오류 보고 · 타워 허용 목록), `python tests/farm/test_gather.py`(서버 쪽).
 - **실제 게임에서는 아직 돌려 보지 않았어요.** 함수가 없다고 나오거나 거절되면 Classic에서는 거래창을 API로 채울 수 없다는 뜻이에요(그때는 아이템 전달 기능을 만들지 않아요).
+
+### 수동 시험 (종료 보류)
+
+워커 파일은 "서버가 지금 차례라고 한 계정"만 켜 둬요. 손으로 켠 게임은 자리 없음 · 차례 아님 · 오늘 한도 이유로 바로 닫혀요.
+스크립트를 시험하려면 MAIN › 수동 시험에서 30분 켜기를 눌러요. 그동안 서버는 종료 대신 idle을 답해요(`POST /api/fleet/hold {minutes 0..60}`).
+메모리에만 있고 시간이 지나면 저절로 꺼져요. 전체 정지는 그대로 닫아요.
