@@ -252,6 +252,7 @@
     <button class="tab" role="tab" aria-selected="true" data-view="main">MAIN</button>
     <button class="tab" role="tab" aria-selected="false" data-view="part">PART</button>
     <button class="tab" role="tab" aria-selected="false" data-view="manage">관리</button>
+    <button class="tab" role="tab" aria-selected="false" data-view="proxy">프록시 검사</button>
   </div>
 
   <!-- ================= 관리: 계정 · 프록시 · 그룹 ================= -->
@@ -357,8 +358,10 @@
       </div>
       <details class="panel" id="audit-box"><summary>변경 기록</summary><div class="farm-log" id="audit-log"></div></details>
     </section>
-  <div hidden id="legacy">
-    <section id="view-proxy">
+  </section>
+
+  <!-- ================= 프록시 검사 ================= -->
+  <section class="view" id="view-proxy" role="tabpanel" hidden>
     <div class="grid">
       <div class="panel">
         <label for="targets">검사 대상 (한 줄에 하나: IP 또는 host:port / host:port:user:pass / http://...)</label>
@@ -396,6 +399,7 @@
     </div>
   </section>
 
+  <div hidden id="legacy">
   <!-- ================= Parser view ================= -->
   <section id="view-parser">
     <div class="grid">
@@ -465,7 +469,6 @@
   </section>
 
   </div>
-  </section>
 
   <!-- ================= MAIN (총괄) ================= -->
   <section class="view" id="view-main" role="tabpanel">

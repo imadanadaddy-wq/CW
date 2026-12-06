@@ -28,7 +28,7 @@ try:
         pg.on("dialog", lambda d: (dialogs.append(d.message), d.accept()))
         pg.add_init_script(f"localStorage.setItem('proxycheck-token','{TOKEN}')")
         pg.goto(BASE + "/")
-        check([t.inner_text() for t in pg.locator(".tab").all()] == ["MAIN", "PART", "관리"], "tabs are MAIN / PART / 관리")
+        check([t.inner_text() for t in pg.locator(".tab").all()] == ["MAIN", "PART", "관리", "프록시 검사"], "tabs are MAIN / PART / 관리 / 프록시 검사")
         check(pg.locator("#view-main").is_visible(), "MAIN opens first")
         pg.wait_for_selector("#main-alerts .guide"); check("처음이면" in pg.inner_text("#main-alerts"), "MAIN: empty state shows the setup steps")
 
@@ -166,6 +166,9 @@ try:
         check(api("/api/fleet/state?v=main")["halt"]["on"] and pg.locator("#main-halt").is_hidden(), "MAIN: manual halt stops the fleet and shows the banner")
         pg.click("#halt-resume"); pg.wait_for_selector("#main-alerts:has-text('전체 정지 중')", state="detached", timeout=8000)
         check(not api("/api/fleet/state?v=main")["halt"]["on"] and pg.locator("#main-halt").is_visible(), "MAIN: resume brings the button back")
+        pg.click('button[data-view="proxy"]')
+        check(pg.locator("#view-proxy").is_visible() and pg.locator("#run").is_visible() and pg.locator("#view-main").is_hidden(), "프록시 검사 탭: opens with the check form")
+        pg.click('button[data-view="main"]')
         pg.click('button[data-view="manage"]'); pg.click('button[data-sub="groups"]')
         pg.check("#group-auto"); pg.wait_for_selector("#group-msg:has-text('자동 보충을 켰어요')", timeout=6000)
         check(api("/api/fleet/state?v=manage")["autoRefill"] is True, "그룹: 자동 보충 switch reaches the server")
