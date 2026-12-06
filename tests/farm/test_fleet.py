@@ -186,8 +186,12 @@ class Decisions(unittest.TestCase):
 
     def test_pc_is_required(self):
         farm, fl, _ = make()
+        with self.assertRaises(ValueError):                          # neither a PC number nor an account to place it by
+            fl.report({"event": "heartbeat"})
         with self.assertRaises(ValueError):
-            fl.report({"event": "heartbeat", "account": "1"})
+            fl.report({"pc": 0, "event": "heartbeat", "account": "1"})   # a number that is given must be 1..999
+        r = fl.report({"event": "heartbeat", "account": "1"})        # no number: placed by the account's seat (here: it has none)
+        self.assertEqual(r["ops"], [])
 
 
 class ProxyPool(unittest.TestCase):

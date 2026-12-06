@@ -23,14 +23,14 @@ class Roles(unittest.TestCase):
             self.assertNotIn("Set \"tower\" on the tower's script only", text)
             gen = text.splitlines()
             extra = [l for l in gen if l not in src]
-            self.assertEqual(len(extra), 4, extra)                  # name, description, the generated note, the ROLE line
+            self.assertEqual(len(extra), 5, extra)                  # name, description, the generated note, the PC_ID line, the ROLE line
             self.assertGreaterEqual(len(gen), len(src) - 3)
 
     def test_both_files_keep_the_placeholders_and_compile(self):
         for role in ("worker", "tower"):
             text = read(f"farm_{role}.lua")
             self.assertIn('local TOKEN         = "PASTE_PROXYCHECK_TOKEN"', text)
-            self.assertIn("local PC_ID         = 0", text)
+            self.assertIn("local PC_ID         = " + ("-1" if role == "worker" else "1") + " ", text)
             self.assertTrue(text.startswith("plugin = {"))
             try:
                 from lupa.lua51 import LuaRuntime

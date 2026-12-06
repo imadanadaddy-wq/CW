@@ -1,0 +1,82 @@
+"""Workers without a PC number (farm_worker.lua: PC_ID = -1): the server finds the PC from the seat of the account.
+Run: python3 tests/farm/test_nopc.py"""
+import os, sys, unittest
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+from farm import FarmStore
+from fleet import Fleet
+from test_gather import Clock
+
+
+def make():
+    """Two PCs: PC 1 has 2 seats (accounts 0-5), PC 2 has 1 seat (accounts 6-8); every account has a Violet profile 100+i; account 9 has no seat."""
+    clock = Clock()
+    farm = FarmStore(None, clock=clock)
+    fl = Fleet(farm)
+    fl.set_pc({"pc": 1, "sessions": 2})
+    fl.set_pc({"pc": 2, "sessions": 1})
+    fl.import_roster({"accounts": [{"id": f"user{i}@mail.com"} for i in range(10)]})
+    profs = [{"id": 100 + i, "name": f"user{i}@mail.com", "running": False} for i in range(10)]
+    fl.hello({"pc": 1, "role": "tower", "current": 999, "profiles": profs, "proxies": [], "classes": ["Hero"], "stage": "LOGIN", "ctl": 4})
+    return farm, fl, clock, profs
+
+
+class Placement(unittest.TestCase):
+    def test_a_worker_without_a_number_is_placed_by_its_seat(self):
+        farm, fl, clock, _ = make()
+        for pid, pc in ((100, 1), (105, 1), (106, 2), (108, 2)):
+            fl.hello({"current": pid, "stage": "LOGIN", "classes": ["Hero"], "ctl": 4, "role": "worker"})
+            self.assertEqual(farm.s["accounts"][str(pid)]["pc"], pc, pid)
+        fl.report({"event": "heartbeat", "account": 106, "stage": "FIELD", "level": 2, "charName": "C6", "ctl": 4, "role": "worker"})
+        self.assertEqual(farm.s["accounts"]["106"]["pc"], 2)
+        self.assertEqual(fl.f["pcs"]["2"]["lastSeen"], clock.t)                      # the PC shows as alive through its workers
+
+    def test_an_account_without_a_seat_is_on_no_pc_and_nothing_breaks(self):
+        farm, fl, _, _ = make()
+        r = fl.hello({"current": 109, "stage": "LOGIN", "classes": ["Hero"], "ctl": 4, "role": "worker"})
+        self.assertNotIn("pc", farm.s["accounts"]["109"])
+        self.assertEqual(r["ops"], [])
+        self.assertEqual(r["cmd"]["action"], "finish")                                # (not seated: closes, like before)
+        self.assertEqual(r["cmd"]["reason"], "not_seated")
+        r = fl.report({"event": "heartbeat", "account": 109, "stage": "FIELD", "ctl": 4, "role": "worker"})
+        self.assertEqual(r["ops"], [])
+
+    def test_workers_without_a_number_never_get_ops_but_the_tower_and_numbered_workers_do(self):
+        farm, fl, _, _ = make()
+        fl._ops = lambda pc, trusted=True, ctl=False: [{"op": "x", "pc": pc}]
+        self.assertEqual(fl.hello({"current": 100, "stage": "LOGIN", "classes": ["Hero"], "ctl": 4, "role": "worker"})["ops"], [])
+        self.assertEqual(fl.report({"event": "heartbeat", "account": 100, "stage": "FIELD", "ctl": 4, "role": "worker"})["ops"], [])
+        self.assertEqual(fl.hello({"pc": 1, "role": "tower", "current": 999, "profiles": [], "stage": "FIELD", "ctl": 4})["ops"], [{"op": "x", "pc": 1}])
+        self.assertEqual(fl.report({"pc": 1, "role": "tower", "event": "heartbeat", "account": 999, "stage": "FIELD", "ctl": 4})["ops"], [{"op": "x", "pc": 1}])
+        self.assertEqual(fl.report({"pc": 2, "event": "heartbeat", "account": 106, "stage": "FIELD", "ctl": 3})["ops"], [{"op": "x", "pc": 2}])   # an older worker with its number
+
+    def test_a_given_number_still_wins_and_is_validated(self):
+        farm, fl, _, _ = make()
+        fl.report({"pc": 2, "event": "heartbeat", "account": 100, "stage": "FIELD", "ctl": 3})
+        self.assertEqual(farm.s["accounts"]["100"]["pc"], 2)
+        with self.assertRaises(ValueError):
+            fl.report({"pc": 1000, "event": "heartbeat", "account": 100})
+        with self.assertRaises(ValueError):
+            fl.hello({"stage": "LOGIN"})
+
+    def test_when_the_seat_goes_away_the_last_pc_is_kept(self):
+        farm, fl, clock, _ = make()
+        fl.report({"event": "heartbeat", "account": 106, "stage": "FIELD", "ctl": 4, "role": "worker"})
+        fl.set_pc({"pc": 2, "action": "delete"})                                      # PC 2 is removed: its seats disappear
+        clock.t += 60_000
+        fl.report({"event": "heartbeat", "account": 106, "stage": "FIELD", "ctl": 4, "role": "worker"})
+        self.assertEqual(farm.s["accounts"]["106"].get("pc"), 2)                      # (kept, shown; the PC itself is gone from the list)
+        self.assertNotIn("2", fl.f["pcs"])
+
+    def test_a_new_profile_link_is_picked_up_within_seconds(self):
+        farm, fl, clock, profs = make()
+        fl.f["roster"]["user3@mail.com"]["profileId"] = None
+        fl._pid_login = None
+        fl.hello({"current": 103, "stage": "LOGIN", "classes": ["Hero"], "ctl": 4, "role": "worker"})
+        fl.f["roster"]["user3@mail.com"]["profileId"] = 103
+        clock.t += 11_000                                                             # the map is rebuilt at most every 10 s
+        self.assertEqual(fl._pc_of_account(103), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
