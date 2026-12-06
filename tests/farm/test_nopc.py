@@ -214,5 +214,15 @@ class HeldGameGathers(unittest.TestCase):
         self.assertEqual(fl.report(dict(hb))["cmd"], {"action": "idle", "reason": "hold"})
 
 
+
+class UnloadIsLogged(unittest.TestCase):
+    def test_the_event_log_says_why_the_script_stopped(self):
+        farm, fl, clock, _ = make()
+        fl.hello({"current": 100, "stage": "FIELD", "classes": ["Hero"], "ctl": 4, "role": "worker"})
+        fl.report({"event": "unload", "reason": "disabled", "profile": "Thief", "account": 100, "ctl": 4, "role": "worker"})
+        msg = farm.s["events"][-1]["msg"]
+        self.assertIn("루아 중단", msg); self.assertIn("Thief", msg)
+
+
 if __name__ == "__main__":
     unittest.main()

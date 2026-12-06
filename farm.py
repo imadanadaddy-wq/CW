@@ -428,6 +428,10 @@ class FarmStore:
                 if body.get("class") and not a.get("run"):     # a run's class is fixed by the server
                     a["class"] = str(body["class"])[:64]
                 self._log("info", f"character created: {a['charName']} ({a['class']})", aid)
+            elif event == "unload":                    # the controller script stopped (see on_unload): say why, the game goes on without it
+                why = {"disabled": "스크립트가 꺼졌어요", "panic": "패닉 모드", "deleted": "스크립트가 삭제됐어요"}.get(str(body.get("reason")), str(body.get("reason"))[:20])
+                prof = str(body.get("profile") or "")[:60]
+                self._log("warn", f"루아 중단: {why}" + (f" · 지금 설정 프로필 '{prof}' (이 프로필에 스크립트가 켜져 있는지 확인)" if prof and body.get("reason") == "disabled" else ""), aid)
             elif event == "profile_set":
                 a["note"] = f"profile: {str(body.get('profile'))[:100]}"
                 self._log("info", f"settings profile applied: {str(body.get('profile'))[:100]}", aid)
