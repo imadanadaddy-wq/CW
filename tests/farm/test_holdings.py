@@ -271,6 +271,40 @@ class ByName(unittest.TestCase):
         self.assertEqual(next(i for i in fl.public_state("wealth")["wealth"]["items"] if i["en"] == "Work Gloves")["opts"], [{"o": "Critical Damage +1", "n": 2}])
 
 
+class GroupProfit(unittest.TestCase):
+    def test_each_group_is_worth_its_accounts_and_the_change_per_day_is_kept(self):
+        farm, fl, clock = setup()
+        fl.f["groups"] = [{"id": 7, "bundle": 1, "n": 1, "accounts": ["user0@mail.com", "user1@mail.com", "user2@mail.com"], "proxy": "1.1.1.1:1"},
+                          {"id": 8, "bundle": 1, "n": 2, "accounts": ["user3@mail.com"], "proxy": "1.1.1.2:1"}]
+        hat = [{"id": 2040002, "n": 2, "nm": "Hat Accuracy Scroll: Greater"}]       # 4,000 each
+        fl.report(hb(100, meso=10_000, inv=hat)); fl.report(hb(101, meso=5_000, inv=[]))
+        w = fl.public_state("wealth")["wealth"]
+        g = {r["name"]: r for r in w["groups"]}
+        self.assertEqual((g["1-1"]["meso"], g["1-1"]["items"], g["1-1"]["total"], g["1-1"]["seen"], g["1-1"]["n"]), (15_000, 8_000, 23_000, 2, 3))
+        self.assertEqual((g["1-2"]["total"], g["1-2"]["seen"], g["1-1"]["d1"]), (0, 0, None))
+        self.assertEqual([r["name"] for r in w["groups"]], ["1-1", "1-2"])              # the most valuable first
+        clock.t += 24 * 3600_000
+        fl.report(hb(100, meso=40_000, inv=hat)); fl.report(hb(101, meso=5_000, inv=[]))
+        w = fl.public_state("wealth")["wealth"]
+        g = {r["name"]: r for r in w["groups"]}
+        self.assertEqual((g["1-1"]["total"], g["1-1"]["d1"]), (53_000, 30_000))
+        self.assertEqual([h["meso"] for h in w["hist"]], [15_000, 45_000])
+        farm2 = FarmStore(None, clock=clock); farm2.s = json.loads(json.dumps(farm.s))
+        self.assertEqual(len(Fleet(farm2).f["items"]["hist"]), 2)                    # the history survives a restart
+
+    def test_lookup_puts_together_what_is_known_about_an_account(self):
+        farm, fl, clock = setup()
+        fl.f["groups"] = [{"id": 7, "bundle": 2, "n": 3, "accounts": ["user0@mail.com"], "proxy": "1.1.1.1:1"}]
+        fl.report(hb(100, meso=12_345, inv=[{"id": 2040002, "n": 1, "nm": "Hat Accuracy Scroll: Greater"}]))
+        self.assertEqual(fl.lookup("u"), {"error": "bad search"})
+        r = fl.lookup("USER0")
+        row = r["rows"][0]
+        self.assertEqual((r["total"], row["login"], row["group"], row["meso"], row["items"], row["level"], row["char"], row["bad"]),
+                         (1, "user0@mail.com", "2-3", 12_345, 4_000, 20, "C100", False))
+        self.assertEqual(fl.lookup("mail.com")["total"], 10)
+        self.assertEqual(len(fl.lookup("mail.com")["rows"]), 10)
+
+
 class Names(unittest.TestCase):
     def test_korean_labels_for_scrolls(self):
         self.assertEqual(scroll_ko("Hat Accuracy Scroll: Greater"), "투구 명중 주문서 10%")          # the form NiaDB's Korean pages use

@@ -266,7 +266,7 @@ class DropTransfer(unittest.TestCase):
 
     def test_start_command_progress_and_end(self):
         farm, fl, clock, tw, hb = self.setup()
-        for bad in ([], ["x"], [0], list(range(1, 12)), None):
+        for bad in ([], ["x"], [0], list(range(1, 62)), None):
             self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": bad}), {"error": "bad items"})
         self.assertEqual(fl.xfer_set({"action": "start", "aid": "nope", "items": [4000000]}), {"error": "no such account"})
         self.assertNotIn("loot", fl.report(dict(tw)))
@@ -307,6 +307,40 @@ class DropTransfer(unittest.TestCase):
         fl.xfer_set({"action": "stop"})
         self.assertEqual(fl._gather_view(clock.t)["xfer"]["st"], "stopped")
 
+
+    def test_batch_goes_through_the_workers_on_the_tower_map_one_by_one(self):
+        farm, fl, clock, tw, hb = self.setup()
+        fl.farm.s["accounts"]["701"] = dict(fl.farm.s["accounts"]["100"], id="701", name="두번째")
+        fl.farm.s["accounts"]["702"] = dict(fl.farm.s["accounts"]["100"], id="702", name="딴맵")
+        hb2 = dict(hb, account=701, charName="Second")
+        fl.report(dict(hb2)); fl.report(dict(hb, account=702, charName="Far", map=1))
+        fl.f["items"]["watch"] = [2040002, 2044701]
+        r = fl.xfer_set({"action": "batch"})
+        self.assertEqual(r, {"ok": True, "workers": 2})                        # the one on another map is not taken
+        self.assertEqual(fl.xfer_set({"action": "batch"}), {"error": "busy"})
+        cmd = fl.report(dict(hb))["cmd"]
+        self.assertEqual((cmd["action"], cmd["items"]), ("dropxfer", [2040002, 2044701]))   # the watched items of 보유 현황
+        self.assertEqual(fl.report(dict(hb2))["cmd"]["action"], "idle")        # the second one waits its turn
+        fl.report(dict(hb, xfer={"id": cmd["id"], "st": "done", "n": 9, "drops": 2}))
+        cmd2 = fl.report(dict(hb2))["cmd"]
+        self.assertEqual(cmd2["action"], "dropxfer")
+        fl.report(dict(hb2, xfer={"id": cmd2["id"], "st": "done", "n": 4, "drops": 1}))
+        b = fl._gather_view(clock.t)["xfer"]["batch"]
+        self.assertEqual((b["on"], b["total"], b["done"], b["moved"]), (False, 2, 2, 13))
+        self.assertEqual(fl.xfer_set({"action": "batch", "items": ["x"]}), {"error": "bad items"})
+
+    def test_batch_skips_a_worker_that_left_and_a_silent_one_times_out(self):
+        farm, fl, clock, tw, hb = self.setup()
+        fl.farm.s["accounts"]["701"] = dict(fl.farm.s["accounts"]["100"], id="701", name="두번째")
+        fl.report(dict(hb, account=701, charName="Second"))
+        fl.f["items"]["watch"] = [2040002]
+        fl.xfer_set({"action": "batch"})
+        fl.report(dict(hb, account=701, charName="Second", map=5))             # the second walks away meanwhile
+        clock.t += 11 * 60_000
+        fl.report(dict(tw))
+        b = fl._gather_view(clock.t)["xfer"]["batch"]
+        self.assertEqual((b["on"], [r["st"] for r in b["res"]]), (False, ["timeout", "skipped"]))
+        fl.xfer_set({"action": "stop"})
 
     def test_items_only_meso_cannot_be_dropped(self):
         farm, fl, clock, tw, hb = self.setup()

@@ -43,8 +43,11 @@ try:
         imgs = pg.evaluate("Array.from(document.images).filter((i) => i.offsetParent !== null).map((i) => [i.getAttribute('src'), i.complete && i.naturalWidth > 0])")
         check({"/logo.png", "/hyeong.png", "/meso.png"} <= {s for s, ok in imgs} and all(ok for s, ok in imgs), f"the Violet mark, the owner's symbol and the meso icon load ({imgs})")
         check([b.inner_text().strip() for b in pg.locator("#view-profile [data-sub]").all()] == ["계정", "프록시", "그룹", "기존 프로필", "밴 관리", "프록시 검사"]
-              and [b.inner_text().strip() for b in pg.locator("#view-meso [data-sub]").all()] == ["보유", "시세", "이전"]
-              and [b.inner_text().strip() for b in pg.locator("#view-sched [data-sub]").all()] == ["하루 흐름", "PC · 세션", "진행", "설정"], "inner tabs: PROFILE holds 밴 관리 and 프록시 검사, MESO holds 보유 / 시세 / 이전")
+              and [b.inner_text().strip() for b in pg.locator("#view-meso [data-sub]").all()] == ["보유", "그룹 수익", "시세", "이전"]
+              and [b.inner_text().strip() for b in pg.locator("#view-sched [data-sub]").all()] == ["하루 흐름", "PC · 세션", "진행", "설정"], "inner tabs: PROFILE holds 밴 관리 and 프록시 검사, MESO holds 보유 / 그룹 수익 / 시세 / 이전")
+        check(pg.locator("#copy-token").count() == 0, "no token copy button")
+        pg.click("#mark", click_count=3); pg.wait_for_selector("#toast.on")
+        check(pg.inner_text("#toast") in ("토큰 복사됨", "복사 실패"), "the logo clicked three times copies the token")
         check(pg.locator("#tt-box, #tt-start, #xf-meso, #xf-keep").count() == 0, "the trade-window test and the meso drop are gone from the page")
         check(pg.locator("#view-main").is_visible(), "MAIN opens first")
         pg.wait_for_selector("#main-alerts .guide"); check("처음이면" in pg.inner_text("#main-alerts"), "MAIN: empty state shows the setup steps")
@@ -376,6 +379,15 @@ try:
         pg.wait_for_selector("#xf-result:has-text('끝')", timeout=8000)
         r = pg.inner_text("#xf-result")
         check("150" in r and "메소" not in r and pg.locator("#xf-start").is_enabled() and pg.locator("#nav-move").inner_text() == "", "드롭 이전 끝: the count is shown, nothing about meso")
+        check(pg.locator("#xf-batch").is_enabled(), "일괄 이전: the button is there and enabled with a worker on the tower's map")
+        api("/api/fleet/items", {"action": "watch", "ids": [4000000]})
+        dialogs.clear(); pg.click("#xf-batch"); pg.wait_for_selector("#xf-batch-st .xb", timeout=6000)
+        check(len(dialogs) == 1 and "1명" in dialogs[0] and "일괄 이전" in pg.inner_text("#xf-batch-st") and "0 / 1" in pg.inner_text("#xf-batch-st"), "일괄 이전 시작: asks once, shows the queue")
+        xv = api("/api/fleet/state?v=main")["gather"]["xfer"]
+        api("/api/fleet/report", dict(WK, xfer={"id": xv["t"], "st": "done", "n": 7, "drops": 1}))
+        pg.wait_for_selector("#xf-batch-st:has-text('1 / 1')", timeout=8000)
+        check("7" in pg.inner_text("#xf-batch-st"), "일괄 이전 끝: done count and moved items")
+        api("/api/fleet/items", {"action": "unwatch", "id": 4000000})
         shot(pg, "meso-move")
 
         # option B: passwords go to the server ONLY through POST /api/fleet/secrets; nowhere else, never in a URL, never back out
@@ -417,6 +429,14 @@ try:
         api("/api/fleet/report", {"pc": 1, "role": "tower", "event": "heartbeat", "account": 999, "stage": "FIELD", "ctl": 9, "charName": "Tower", "meso": 2000000,
                                   "inv": [{"id": 2040002, "n": 4, "nm": "Hat Accuracy Scroll: Greater"}, {"id": 2040002, "n": 3, "nm": "Hat Accuracy Scroll: Greater"}, {"id": 2000000, "n": 9, "nm": "<i id=inj2>Potion</i>"},
                                           {"id": 91, "n": 1, "nm": "Work Gloves"}, {"id": 91, "n": 2, "nm": "Work Gloves", "o": "Critical Damage +1 <b id=inj3>x</b>"}]})
+        pg.click('[data-sub="wealth"]'); pg.wait_for_selector("#wl-chars tbody tr")
+        pg.fill("#look-q", "user0@"); pg.wait_for_selector("#look-pop .look-row")
+        lk = pg.inner_text("#look-pop")
+        check("user0@mail.com" in lk and "마지막 신호" in lk, f"계정 검색: one line with what is known about the account ({lk[:80]!r})")
+        pg.keyboard.press("Escape"); pg.wait_for_selector("#look-pop", state="hidden")
+        pg.click('[data-sub="groupv"]'); pg.wait_for_selector("#gv-list table, #gv-list .fkv")
+        gvt = pg.inner_text("#sub-groupv")
+        check("그룹 수익" in gvt and ("합계" in gvt or "그룹이 없어요" in gvt) and pg.locator("#gv-chart svg, #gv-chart .fkv").count() >= 1, "MESO › 그룹 수익: groups with their value and a per-day chart")
         pg.click('[data-sub="wealth"]'); pg.wait_for_selector("#wl-chars tbody tr")
         check(pg.locator("#wl-sum .wl-card.gold").count() == 3 and pg.locator('#wl-sum img[src="/meso.png"]').count() == 1 and pg.locator('#wl-sum img[src="/scroll.png"]').count() == 1
               and pg.locator('#wl-items tr[data-id="2040002"] img[src="/scroll.png"]').count() == 1 and "메소 200만" in pg.inner_text("#page-sub"), "MESO: the meso pouch and scroll icons are used, and the title line carries the totals")
