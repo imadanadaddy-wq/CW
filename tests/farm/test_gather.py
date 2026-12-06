@@ -40,7 +40,7 @@ class Rig:
         n = sessions * 3
         self.farm, self.fl, self.clock = make(sessions, n, path)
         self.profs = [{"id": 100 + i, "name": f"user{i}@mail.com", "running": False} for i in range(n)]
-        self.fl.hello({"pc": 1, "current": 999, "profiles": self.profs, "proxies": [], "classes": ["Hero"], "stage": "LOGIN", "ctl": 3})
+        self.fl.hello({"pc": 1, "current": 999, "profiles": self.profs, "proxies": [], "classes": ["Hero"], "stage": "LOGIN", "ctl": 4})
         self.curs = settle(self.fl, self.clock)
         self.pids = []
         for slot, cur in zip(self.fl._pc_slots(1), self.curs):
@@ -54,11 +54,11 @@ class Rig:
 
     def start(self, pid, fl=None):
         fl = fl or self.fl
-        fl.hello({"pc": 1, "current": pid, "profiles": self.profs, "proxies": [], "classes": ["Hero"], "stage": "LOGIN", "ctl": 3})
-        fl.report({"pc": 1, "event": "char_created", "account": pid, "charName": f"C{pid}", "class": "Hero", "ctl": 3})
+        fl.hello({"pc": 1, "current": pid, "profiles": self.profs, "proxies": [], "classes": ["Hero"], "stage": "LOGIN", "ctl": 4})
+        fl.report({"pc": 1, "event": "char_created", "account": pid, "charName": f"C{pid}", "class": "Hero", "ctl": 4})
 
     def hb(self, pid, ch=1, map_id=100000000, fl=None, **kw):
-        body = {"pc": 1, "event": "heartbeat", "account": pid, "stage": "FIELD", "level": 3, "charName": f"C{pid}", "ctl": 3,
+        body = {"pc": 1, "event": "heartbeat", "account": pid, "stage": "FIELD", "level": 3, "charName": f"C{pid}", "ctl": 4,
                 "ch": ch, "map": map_id, **kw}
         return (fl or self.fl).report({k: v for k, v in body.items() if v is not None})["cmd"]
 
@@ -180,7 +180,7 @@ class Commands(unittest.TestCase):
         r = Rig()
         a, b = r.pids
         r.go()
-        self.assertEqual(r.fl.report({"pc": 1, "event": "heartbeat", "account": a, "stage": "LOGIN", "ctl": 3})["cmd"]["action"], "level")
+        self.assertEqual(r.fl.report({"pc": 1, "event": "heartbeat", "account": a, "stage": "LOGIN", "ctl": 4})["cmd"]["action"], "level")
         self.assertEqual(r.fl._gst[str(a)], {"t": r.clock.t, "st": "wait", "why": "not_field"})
         self.assertEqual(r.hb(a, charName="Other")["action"], "level")                    # first the right character
         self.assertEqual(r.fl._gst[str(a)]["why"], "character")
@@ -270,7 +270,7 @@ class Arrival(unittest.TestCase):
         self.assertEqual((rows[r.login(a)]["ch"], rows[r.login(a)]["map"], rows[r.login(a)]["mapName"], rows[r.login(a)]["st"]), (7, 104000000, "Lith Harbor", None))
         self.assertEqual((rows[r.login(b)]["mapName"], rows[r.login(b)]["seat"]), (None, "1-2"))
         # a game that left the field has no position; junk values are not kept
-        r.fl.report({"pc": 1, "event": "heartbeat", "account": a, "stage": "LOGIN", "ctl": 3})
+        r.fl.report({"pc": 1, "event": "heartbeat", "account": a, "stage": "LOGIN", "ctl": 4})
         r.hb(b, "x", {"a": 1})
         self.assertEqual(r.view()["n"], 0)
         # an account the server does not know (the tower's own profile) is never listed
@@ -284,7 +284,7 @@ class Arrival(unittest.TestCase):
         r.hb(a, CH, MAP, mapName="Kerning City")
         blob = json.dumps(r.farm.s, ensure_ascii=False)
         self.assertNotIn("Kerning City", blob)
-        self.assertEqual(set(r.fl.f["gather"]), {"on", "channel", "map", "label", "t"})
+        self.assertEqual(set(r.fl.f["gather"]), {"on", "follow", "channel", "map", "label", "t"})
 
 
 class Persistence(unittest.TestCase):
@@ -315,7 +315,7 @@ class Persistence(unittest.TestCase):
     def test_state_from_before_the_feature_and_a_broken_entry_load(self):
         farm = FarmStore(None, clock=Clock())
         farm.s["fleet"] = {"seed": "abc"}
-        self.assertEqual(Fleet(farm).f["gather"], {"on": False, "channel": 38, "map": None, "label": "", "t": None})
+        self.assertEqual(Fleet(farm).f["gather"], {"on": False, "follow": False, "channel": 38, "map": None, "label": "", "t": None})
         farm.s["fleet"]["gather"] = "junk"
         self.assertEqual(Fleet(farm).f["gather"]["on"], False)
 
@@ -328,6 +328,153 @@ class Persistence(unittest.TestCase):
         self.assertNotIn("gather", r.fl.f["undo"]["data"])
         r.fl.undo()
         self.assertTrue(r.fl.f["gather"]["on"])                                              # an undo of a roster change does not switch it off
+
+
+class TowerFollow(unittest.TestCase):
+    TOWER = 1000
+
+    def tower_hb(self, r, ch=38, map_id=MAP, **kw):
+        body = {"pc": 1, "event": "heartbeat", "account": self.TOWER, "stage": "FIELD", "charName": "TowerChar", "ctl": 4, "role": "tower",
+                "ch": ch, "map": map_id, "mapName": "Kerning City", **kw}
+        return r.fl.report(body)
+
+    def test_follow_without_a_tower_position_waits_and_workers_keep_their_work(self):
+        r = Rig()
+        a, _ = r.pids
+        self.assertEqual(r.fl.gather_set({"action": "start", "follow": True})["ok"], True)
+        g = r.fl.f["gather"]
+        self.assertEqual((g["on"], g["follow"], g["map"]), (True, True, None))
+        r.clock.t += GATHER_SPREAD_MS
+        self.assertEqual(r.hb(a)["action"], "level")                                    # nothing to follow yet
+        self.assertIsNone(r.view()["tower"])
+
+    def test_follow_takes_the_tower_position_and_moves_with_it(self):
+        r = Rig()
+        a, _ = r.pids
+        self.tower_hb(r, 38, MAP)
+        r.fl.gather_set({"action": "start", "follow": True})
+        g = r.fl.f["gather"]
+        self.assertEqual((g["channel"], g["map"]), (38, MAP))
+        r.clock.t += GATHER_SPREAD_MS
+        self.assertEqual(r.hb(a), {"action": "gather", "channel": 38, "map": MAP, "id": g["t"]})
+        t0 = g["t"]
+        r.clock.t += 5000
+        self.tower_hb(r, 5, MAP + 1)                                                    # the tower walks to another map / channel
+        self.assertEqual((g["channel"], g["map"]), (5, MAP + 1))
+        self.assertGreater(g["t"], t0)                                                  # a new target: spread out again
+        self.assertEqual(r.hb(a)["action"], "level")                                    # first the worker's own turn (spread)
+        r.clock.t += GATHER_SPREAD_MS
+        self.assertEqual(r.hb(a), {"action": "gather", "channel": 5, "map": MAP + 1, "id": g["t"]})
+        v = r.view()
+        self.assertEqual((v["follow"], v["tower"]["ch"], v["tower"]["map"], v["tower"]["char"], v["tower"]["mapName"]), (True, 5, MAP + 1, "TowerChar", "Kerning City"))
+        self.assertTrue(any("타워가 옮겨감" in x["msg"] for x in r.fl.f["audit"]))
+
+    def test_a_fixed_target_is_not_moved_by_the_tower_and_the_tower_is_no_worker(self):
+        r = Rig()
+        r.go()
+        before = (r.fl.f["gather"]["channel"], r.fl.f["gather"]["map"])
+        self.tower_hb(r, 7, 999)
+        self.assertEqual((r.fl.f["gather"]["channel"], r.fl.f["gather"]["map"]), before)
+        self.assertEqual(r.fl._where.get(str(self.TOWER)), None)                         # the tower never shows up in the worker table
+        self.assertEqual([w["login"] for w in r.view()["workers"] if w["char"] == "TowerChar"], [])
+
+    def test_the_tower_position_needs_the_field_and_both_numbers(self):
+        r = Rig()
+        self.tower_hb(r, 38, MAP)
+        self.tower_hb(r, None, None)
+        self.tower_hb(r, 38, MAP + 5, stage="LOADING")
+        self.assertEqual((r.fl._tower["ch"], r.fl._tower["map"]), (38, MAP))            # between two maps the last position stays
+        self.assertIsNone(Rig().fl._tower)
+
+
+class TradeTest(unittest.TestCase):
+    TOWER = 1000
+
+    def rig(self, same_map=True):
+        r = Rig()
+        a, b = r.pids
+        r.fl.report({"pc": 1, "event": "heartbeat", "account": self.TOWER, "stage": "FIELD", "charName": "TowerChar", "ctl": 4, "role": "tower", "ch": 38, "map": MAP})
+        r.hb(a, 38, MAP if same_map else MAP + 1)
+        r.hb(b, 38, MAP)
+        return r, a, b
+
+    def start(self, r, a, **kw):
+        return r.fl.tradetest_set({"action": "start", "login": r.login(a), "tab": 4, "pos": 3, "count": 2, "meso": 1, **kw})
+
+    def test_start_needs_tower_worker_same_map_and_sane_numbers(self):
+        r, a, b = self.rig(same_map=False)
+        self.assertEqual(self.start(r, a), {"error": "not_same_map"})
+        self.assertEqual(r.fl.tradetest_set({"action": "start", "login": "nobody"}), {"error": "no such account"})
+        for key, bad in (("tab", 0), ("tab", 6), ("pos", 0), ("count", 70000), ("meso", -1), ("meso", "1.5"), ("count", True)):
+            self.assertEqual(self.start(r, b, **{key: bad}), {"error": "bad " + key}, (key, bad))
+        r2 = Rig()
+        self.assertEqual(r2.fl.tradetest_set({"action": "start", "login": r2.login(r2.pids[0]), "tab": 4, "pos": 1, "count": 1, "meso": 0}), {"error": "tower_unknown"})
+        r.fl.halt_set({"action": "halt"})
+        self.assertEqual(self.start(r, b), {"error": "halt"})
+        self.assertIsNone(r.fl._tt)
+
+    def test_the_worker_gets_the_command_and_the_tower_gets_only_that_name(self):
+        r, a, b = self.rig()
+        self.assertEqual(self.start(r, a), {"ok": True})
+        self.assertEqual(self.start(r, b), {"error": "busy"})
+        tt = r.fl._tt
+        self.assertEqual(r.hb(a), {"action": "tradetest", "target": "TowerChar", "tab": 4, "pos": 3, "count": 2, "meso": 1, "id": tt["t"]})
+        self.assertEqual(r.hb(b)["action"], "level")                                       # nobody else is touched
+        tower = r.fl.report({"pc": 1, "event": "heartbeat", "account": self.TOWER, "stage": "FIELD", "charName": "TowerChar", "ctl": 4, "role": "tower", "ch": 38, "map": MAP})
+        self.assertEqual(tower["allow"], [f"C{a}"])
+        worker = r.fl.report({"pc": 1, "event": "heartbeat", "account": a, "stage": "FIELD", "charName": f"C{a}", "ctl": 4, "ch": 38, "map": MAP})
+        self.assertNotIn("allow", worker)                                                  # only the tower is told the list
+
+    def test_results_are_kept_cleaned_and_the_test_ends(self):
+        r, a, b = self.rig()
+        self.start(r, a)
+        tt = r.fl._tt
+        r.hb(a, 38, MAP, tradetest={"id": tt["t"], "st": "check", "open": True, "res": {
+            "request": {"ok": True}, "item": {"raised": True, "ok": False, "err": "attempt to call a nil value\nx" + "y" * 400},
+            "meso": {"missing": True, "ok": False}, "evil": {"ok": True}}})
+        v = r.view()["tradetest"]
+        self.assertEqual((v["on"], v["st"], v["open"]), (True, "check", True))
+        self.assertEqual(set(v["res"]), {"request", "item", "meso"})
+        self.assertTrue(v["res"]["request"]["ok"] and v["res"]["item"]["raised"] and v["res"]["meso"]["missing"])
+        self.assertLessEqual(len(v["res"]["item"]["err"]), 160)
+        self.assertNotIn("\n", v["res"]["item"]["err"])
+        r.hb(a, 38, MAP, tradetest={"id": tt["t"] + 1, "st": "done", "res": {}})            # another run's id: ignored
+        self.assertTrue(r.view()["tradetest"]["on"])
+        r.hb(a, 38, MAP, tradetest={"id": tt["t"], "st": "done", "res": {"item": {"ok": False, "err": "not allowed"}, "cancel": {"ok": True}}})
+        v = r.view()["tradetest"]
+        self.assertEqual((v["on"], v["st"]), (False, "done"))
+        self.assertEqual(r.hb(a)["action"], "level")                                       # the worker is released
+        tower = r.fl.report({"pc": 1, "event": "heartbeat", "account": self.TOWER, "stage": "FIELD", "charName": "TowerChar", "ctl": 4, "role": "tower", "ch": 38, "map": MAP})
+        self.assertEqual(tower["allow"], [])
+
+    def test_timeout_old_controller_and_stop(self):
+        r, a, b = self.rig()
+        self.start(r, a)
+        def again():                                    # fresh positions of the tower and the worker (they report every 5 s)
+            r.fl.report({"pc": 1, "event": "heartbeat", "account": self.TOWER, "stage": "FIELD", "charName": "TowerChar", "ctl": 4, "role": "tower", "ch": 38, "map": MAP})
+            r.hb(a, 38, MAP)
+        r.clock.t += fleet.TRADETEST_MAX_MS + 1000
+        self.assertEqual(r.hb(a, 38, MAP)["action"], "level")
+        self.assertEqual((r.view()["tradetest"]["on"], r.view()["tradetest"]["st"]), (False, "timeout"))
+        r.clock.t += 1000
+        again()
+        self.assertEqual(self.start(r, a), {"ok": True})
+        self.assertEqual(r.hb(a, ctl=3)["action"], "level")                                 # a controller that does not know the action keeps working
+        self.assertEqual(r.view()["tradetest"]["st"], "old")
+        r.clock.t += 1000
+        again()
+        self.assertEqual(self.start(r, a), {"ok": True})
+        r.fl.tradetest_set({"action": "stop"})
+        self.assertEqual((r.view()["tradetest"]["on"], r.view()["tradetest"]["st"]), (False, "stopped"))
+        self.assertEqual(r.fl.tradetest_set({"action": "x"}), {"error": "unknown action"})
+
+    def test_the_test_is_never_written_to_the_state_file(self):
+        r, a, b = self.rig()
+        self.start(r, a)
+        saved = {k: v for k, v in r.fl.f.items() if k != "audit"}                           # the audit line names the account and the character
+        blob = json.dumps(saved, ensure_ascii=False)
+        self.assertNotIn("TowerChar", blob)
+        self.assertNotIn("tradetest", blob.lower())
 
 
 if __name__ == "__main__":

@@ -17,7 +17,8 @@ local RETRY_MS      = 10000
 local ROLE          = "worker"                            -- "worker" = a farm session (follows the server's commands, closes when told).
                                                          -- "tower"  = the game that only reads/edits profiles for the dashboard: it NEVER follows
                                                          -- finish / switch / level / rest commands, so the server cannot close it. Set "tower" on the tower's script only.
-local CTL           = 3                                   -- what this script can do, told to the server: 2 = knows the `update` op, 3 = also the `gather` action
+local CTL           = 4                                   -- what this script can do, told to the server: 2 = knows the `update` op, 3 = also the `gather` action,
+                                                         -- 4 = also the `tradetest` action; the tower reports its own position (집결 can follow it)
 local GATHER_RETRY_MS  = 15000                            -- 집결: a channel change / rush is asked again no sooner than this (+ up to GATHER_JITTER_MS)
 local GATHER_JITTER_MS = 5000
 local GATHER_CH_TRIES  = 6                                -- channel changes asked before the worker reports a failure
@@ -32,9 +33,11 @@ local GATHER_RUSH_TRIES = 3                               -- rushes asked before
 -- core.game_profiles.update, only the fields that differ, only when the profile of that id still has the name the server saw and no
 -- game runs from it. For that the hello also lists each profile's game and settings profile id, each proxy's managed flag and the
 -- settings profiles with their ids (all from core.game_profiles.list / proxies and core.profiles.list).
--- A worker (not the tower) in the field also sends its channel number, map id and, when Violet's session list names it, the map name
--- (core.get_channel_id, map:get_id, core.get_active_sessions). Command `gather` (dashboard: 집결): go to the given channel
--- (core.change_channel) and map (core.rusher.rush); nothing else is changed, no other auto is touched.
+-- A game in the field also sends its channel number, map id and, when Violet's session list names it, the map name
+-- (core.get_channel_id, map:get_id, core.get_active_sessions); the tower also says role = "tower" (집결 can follow it).
+-- Command `gather` (dashboard: 집결): go to the given channel (core.change_channel) and map (core.rusher.rush); nothing else is changed, no other auto is touched.
+-- Command `tradetest` (dashboard: 거래창 시험): ask the tower for a trade, try core.trade.put_item / put_meso once, report the API's answer and
+-- cancel the trade. Nothing is accepted and nothing is handed over. The tower only auto-accepts that one character (core.trade.allowlist).
 local FLEET = PC_ID >= 1
 local API   = FLEET and "/api/fleet" or "/api/farm"
 
@@ -172,6 +175,8 @@ local st = {
     rehello_at = nil,                      -- after `update` ops: send the profile list again soon, so the server can check the outcome
     g_ch_last = -1e9, g_rush_last = -1e9,  -- when this script last asked for a channel change / a rush (kept across gather commands)
     g = nil,                               -- 집결 in progress: { id, ch, map, state, why, ch_tries, ch_next, rush_tries, rush_at, failed }
+    tt = nil,                              -- trade-window test in progress: { id, step, t0, res, req_n, req_at, open, done }
+    allow_key = nil,                       -- tower: the allowlist this script last set (as one string)
 }
 
 local function now_ms() return core.get_update_time() end
@@ -269,6 +274,22 @@ local function queue_op(op)
     end
 end
 
+-- The tower: character names the server allows to open a trade with it (the one being tested); core.trade.allowlist accepts only those.
+local function apply_allow(names)
+    local list, seen = {}, {}
+    for _, n in ipairs(names) do
+        if type(n) == "string" and n ~= "" and not seen[n] and #list < 5 then seen[n] = true; list[#list + 1] = n end
+    end
+    table.sort(list)
+    local key = table.concat(list, "|")
+    if key == st.allow_key then return end
+    if type(core.trade) ~= "table" or type(core.trade.allowlist) ~= "table" then return end
+    pcall(core.trade.allowlist.clear)
+    for _, n in ipairs(list) do pcall(core.trade.allowlist.add, n) end
+    st.allow_key = key
+    log("trade allowlist: " .. (key == "" and "(empty)" or key))
+end
+
 local function post(path, body)
     local t = now_ms()
     if st.inflight and t - st.inflight_at < HTTP_TIMEOUT then return false end
@@ -294,6 +315,7 @@ local function post(path, body)
         if ok and type(data) == "table" and type(data.ops) == "table" then
             for _, op in ipairs(data.ops) do queue_op(op) end
         end
+        if ok and ROLE == "tower" and type(data) == "table" and type(data.allow) == "table" then apply_allow(data.allow) end
     end)
     return true
 end
@@ -314,7 +336,7 @@ end
 
 -- Where this worker stands: channel, map id, map name (only when Violet's own session list names the map we are on).
 local function add_where(body, stage)
-    if not FLEET or ROLE == "tower" or stage ~= core.stage.FIELD then return end
+    if not FLEET or stage ~= core.stage.FIELD then return end
     local p = core.object_manager.get_local_player()
     if not p or not p:is_valid() then return end
     body.charName = p:get_name()
@@ -352,7 +374,7 @@ local function send_hello(stage)
         local ok, classes = pcall(core.autochar.get_classes)
         local body = {
             pc = PC_ID, current = st.account.id, profiles = profs, proxies = proxies, settingsProfiles = settings, settingsList = slist,
-            classes = ok and classes or {}, stage = stage_name(stage), ctl = CTL,
+            classes = ok and classes or {}, stage = stage_name(stage), ctl = CTL, role = ROLE,
             profilesCut = (plist and plist[1] and plist[1].truncated) and true or nil,   -- Violet cut the list (more than 512)
         }
         local player = (stage == core.stage.FIELD) and core.object_manager.get_local_player() or nil
@@ -378,7 +400,7 @@ local function send_hello(stage)
 end
 
 local function send_heartbeat(stage)
-    local body = { event = "heartbeat", account = st.account.id, stage = stage_name(stage), pc = FLEET and PC_ID or nil, ctl = FLEET and CTL or nil }
+    local body = { event = "heartbeat", account = st.account.id, stage = stage_name(stage), pc = FLEET and PC_ID or nil, ctl = FLEET and CTL or nil, role = FLEET and ROLE or nil }
     if stage == core.stage.FIELD then
         local p = core.object_manager.get_local_player()
         if p and p:is_valid() then
@@ -389,6 +411,8 @@ local function send_heartbeat(stage)
     add_where(body, stage)
     local g = st.g
     if g and st.cmd and st.cmd.action == "gather" then body.gather = { id = g.id, st = g.state, why = g.why } end
+    local tt = st.tt
+    if tt and st.cmd and st.cmd.action == "tradetest" then body.tradetest = { id = tt.id, st = tt.step, res = tt.res, open = tt.open } end
     return post(API .. "/report", body)
 end
 
@@ -708,6 +732,10 @@ local function play_gather(cmd)
         g.state, g.why = "arrived", nil
         return
     end
+    if type(core.is_auto_selling) == "function" and core.is_auto_selling() then   -- Violet's own auto-sell trip has the character: no move is asked until it is over
+        g.state, g.why = "wait", "selling"
+        return
+    end
     if core.is_evading() then                            -- evasion is busy with the character: no move is asked until it is over
         g.state, g.why = "wait", "evading"
         return
@@ -760,6 +788,52 @@ local function play_gather(cmd)
     log("gather: rush to map " .. tostring(map_id) .. " (try " .. tostring(g.rush_tries) .. ")")
 end
 
+---------------------------------------------------------------- 거래창 시험 (trade window test): put_item / put_meso on Classic?
+local function tt_try(fn, ...)
+    if type(fn) ~= "function" then return { missing = true, ok = false } end       -- the function does not exist on this client
+    local r = { pcall(fn, ...) }
+    if not r[1] then return { raised = true, ok = false, err = tostring(r[2]):sub(1, 160) } end
+    return { ok = r[2] == true, err = r[3] ~= nil and tostring(r[3]):sub(1, 160) or nil }
+end
+
+local function tt_end(s, step, why)
+    s.step, s.done = step, true
+    if why then s.res.reason = { ok = false, err = why } end
+    if type(core.trade) == "table" and type(core.trade.is_open) == "function" and core.trade.is_open() then
+        s.res.cancel = tt_try(core.trade.cancel)                                    -- the test never completes a trade
+    end
+    log("tradetest " .. step .. (why and (": " .. why) or ""))
+end
+
+local function play_tradetest(cmd)
+    if type(core.trade) ~= "table" then return end
+    local s = st.tt
+    if not s or s.id ~= cmd.id then
+        s = { id = cmd.id, step = "start", t0 = now_ms(), res = {}, req_n = 0, req_at = -1e9, open = false }
+        st.tt = s
+    end
+    if s.done then return end
+    local t = now_ms()
+    s.open = core.trade.is_open() and true or false
+    if t - s.t0 > 60000 then return tt_end(s, "timeout", "timeout") end
+    if s.step == "start" then
+        if s.open then s.step = "open"; return end
+        if t - s.req_at < 8000 then return end
+        if s.req_n >= 3 then return tt_end(s, "failed", "trade_not_opened") end
+        s.req_n, s.req_at = s.req_n + 1, t
+        s.res.request = tt_try(core.trade.request, cmd.target)
+        log("tradetest: trade request to " .. tostring(cmd.target) .. " (try " .. tostring(s.req_n) .. ")")
+    elseif s.step == "open" then
+        if not s.open then return tt_end(s, "failed", "trade_closed") end
+        s.res.item = tt_try(core.trade.put_item, cmd.tab, cmd.pos, cmd.count)
+        if cmd.meso and cmd.meso > 0 then s.res.meso = tt_try(core.trade.put_meso, cmd.meso) end
+        s.step, s.wait_at = "check", t
+    elseif s.step == "check" then
+        if t - s.wait_at < 2500 then return end          -- the window answers a moment later
+        tt_end(s, "done")
+    end
+end
+
 local function act(stage)
     local cmd = st.cmd
     if not cmd then return end
@@ -768,6 +842,7 @@ local function act(stage)
     if a ~= "finish" then st.finishing = false end
     if a ~= "switch" then st.sw_sent = nil end
     if a ~= "gather" and st.g then gather_end() end
+    if a ~= "tradetest" and st.tt and not st.tt.done then tt_end(st.tt, "failed", "stopped") end
     if a == "finish" then
         do_finish(cmd)
     elseif a == "switch" then
@@ -777,6 +852,8 @@ local function act(stage)
         elseif stage == core.stage.FIELD then play_field(cmd) end
     elseif a == "gather" then
         if stage == core.stage.FIELD then play_gather(cmd) end      -- any other stage (loading, login, cash shop): wait
+    elseif a == "tradetest" then
+        if stage == core.stage.FIELD then play_tradetest(cmd) end
     end
 end
 

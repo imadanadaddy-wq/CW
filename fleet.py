@@ -70,6 +70,8 @@ GATHER_CH_MAX = 200            # 집결: a channel number above this is a typing
 GATHER_MAP_MAX = 999_999_999   # map ids are 9 digits at most
 GATHER_SPREAD_MS = 60_000      # load spreading: each worker gets the gather command a fixed per-account 0..60 s after the button
 GATHER_CTL = 3                 # controllers from this version on know the `gather` action and report channel / map
+TRADETEST_CTL = 4              # controllers from this version on know the `tradetest` action; a tower of this version reports its position + role
+TRADETEST_MAX_MS = 90_000      # a trade-window test ends by itself after this long (the worker always cancels the trade at the end)
 WHERE_KEEP_MS = 600_000
 PROXY_RE = re.compile(r"^[A-Za-z0-9.\-]{1,100}:\d{1,5}$")
 
@@ -220,10 +222,12 @@ class Fleet:
         g0 = f.get("gather")             # 집결: every worker game goes to one channel + map until it is released (one target at a time)
         if not isinstance(g0, dict) or not isinstance(g0.get("on"), bool):
             g0 = {}
-        f["gather"] = {"on": False, "channel": 38, "map": None, "label": "", "t": None, **g0}
+        f["gather"] = {"on": False, "channel": 38, "map": None, "label": "", "t": None, "follow": False, **g0}
         self.f = f
         self._where = {}                 # account id -> {"t","pc","ch","map","mapName","char","stage"}: last reported position (memory only)
         self._gst = {}                   # account id -> {"t","st","why"}: where each worker is on its way to the gather target (memory only)
+        self._tower = None               # {"t","pc","ch","map","mapName","char"}: where the tower game (ROLE = "tower") stands (memory only)
+        self._tt = None                  # trade-window test (put_item / put_meso on Classic): one worker, one run (memory only)
         self.hook = None                 # notify.Notifier | None (Discord webhook); set by the server
         self.agent_token = False         # the server has a separate FARM_AGENT_TOKEN: ops that carry passwords go only to its holder
         self._boot = farm._now()         # launches after a restart are spread out from this moment (never saved)
@@ -1434,17 +1438,23 @@ class Fleet:
     def gather_set(self, body: dict) -> dict:
         g, now = self.f["gather"], self._now()
         if body.get("action") == "start":
-            ch, mp = self._whole(body.get("channel"), 1, GATHER_CH_MAX), self._whole(body.get("map"), 1, GATHER_MAP_MAX)
-            if ch is None:
-                return {"error": "bad channel"}
-            if mp is None:
-                return {"error": "bad map"}
+            follow = body.get("follow") is True               # 타워 따라가기: the target is wherever the tower game stands
+            if follow:
+                tw = self._tower if self._tower and now - self._tower["t"] < ALIVE_MS else None
+                ch, mp = (tw["ch"], tw["map"]) if tw else (g["channel"], None)      # no tower position yet: workers keep their normal work until it reports
+            else:
+                ch, mp = self._whole(body.get("channel"), 1, GATHER_CH_MAX), self._whole(body.get("map"), 1, GATHER_MAP_MAX)
+                if ch is None:
+                    return {"error": "bad channel"}
+                if mp is None:
+                    return {"error": "bad map"}
             if self.f["halt"]["on"]:
                 return {"error": "halt"}
             label = re.sub(r"[\x00-\x1f]", " ", str(body.get("label") or "")).strip()[:60]
-            g.update(on=True, channel=ch, map=mp, label=label, t=now)      # a new start replaces the old target: one target at a time
+            g.update(on=True, follow=follow, channel=ch, map=mp, label=label, t=now)      # a new start replaces the old target: one target at a time
             self._gst = {}
-            self._audit(f"집결 시작: 채널 {ch} · 맵 {mp}" + (f" ({label})" if label else ""))
+            self._audit("집결 시작: 타워 따라가기" + (f" → 채널 {ch} · 맵 {mp}" if mp else " (타워 위치 대기)") if follow else
+                        f"집결 시작: 채널 {ch} · 맵 {mp}" + (f" ({label})" if label else ""))
         elif body.get("action") == "release":
             if g["on"]:
                 self._audit("집결 해제")
@@ -1457,7 +1467,7 @@ class Fleet:
 
     def _note_where(self, aid: str, body: dict, pc: int, now: int) -> None:
         """Channel and map a worker reported (heartbeat / hello). Kept in memory only; a game that is not on a map has no position."""
-        if aid not in self.farm.s["accounts"] or not body.get("stage"):
+        if aid not in self.farm.s["accounts"] or not body.get("stage") or body.get("role") == "tower":
             return
         ch, mp = self._whole(body.get("ch"), 0, 10_000), self._whole(body.get("map"), 0, GATHER_MAP_MAX)
         if body["stage"] != "FIELD" or (ch is None and mp is None):
@@ -1468,11 +1478,121 @@ class Fleet:
                             "mapName": re.sub(r"[\x00-\x1f]", " ", name)[:60] if isinstance(name, str) and name else None,
                             "char": str(body["charName"])[:64] if isinstance(body.get("charName"), str) else None}
 
+    def _note_tower(self, body: dict, pc: int, now: int) -> None:
+        """The tower game reports its own channel / map (role = "tower"): 집결 can follow it. Between two maps the last position stays."""
+        if body.get("role") != "tower" or body.get("stage") != "FIELD":
+            return
+        ch, mp = self._whole(body.get("ch"), 0, GATHER_CH_MAX), self._whole(body.get("map"), 1, GATHER_MAP_MAX)
+        if ch is None or mp is None:
+            return
+        name, char = body.get("mapName"), body.get("charName")
+        self._tower = {"t": now, "pc": pc, "ch": ch, "map": mp,
+                       "mapName": re.sub(r"[\x00-\x1f]", " ", name)[:60] if isinstance(name, str) and name else None,
+                       "char": re.sub(r"[\x00-\x1f]", " ", char)[:64] if isinstance(char, str) and char else None}
+        g = self.f["gather"]
+        if g["on"] and g.get("follow") and (g["channel"], g["map"]) != (ch, mp):
+            g.update(channel=ch, map=mp, t=now)          # a new target: the workers are spread out again
+            self._gst = {}
+            self._audit(f"집결: 타워가 옮겨감 → 채널 {ch} · 맵 {mp}")
+
+    # -------- 거래창 시험: does core.trade.put_item / put_meso work on Classic? (the docs say GMS only)
+    # One worker next to the tower asks the tower for a trade, tries to put one item (and 1+ mesos) into the open window, reports what the API
+    # answered and cancels the trade. The tower only auto-accepts that worker (core.trade.allowlist) and never accepts the offer: nothing is handed over.
+    def _reply(self, out: dict, body: dict) -> dict:
+        """The tower also gets the character names it may auto-accept a trade invitation from (only the one being tested)."""
+        if body.get("role") == "tower":
+            tt = self._tt
+            out["allow"] = [tt["char"]] if tt and tt["on"] and tt.get("char") else []
+        return out
+
+    def tradetest_set(self, body: dict) -> dict:
+        now, tt = self._now(), self._tt
+        if body.get("action") == "stop":
+            if tt and tt["on"]:
+                tt.update(on=False, st="stopped", end=now)
+                self._audit("거래창 시험 중단")
+            return {"ok": True}
+        if body.get("action") != "start":
+            return {"error": "unknown action"}
+        login = str(body.get("login") or "")[:120]
+        ent = self.f["roster"].get(login)
+        if not ent or ent.get("profileId") is None:
+            return {"error": "no such account"}
+        aid = str(ent["profileId"])
+        tab, pos = self._whole(body.get("tab"), 1, 5), self._whole(body.get("pos"), 1, 200)
+        cnt, meso = self._whole(body.get("count"), 1, 65535), self._whole(body.get("meso"), 0, 9_999_999_999_999)
+        for key, v in (("tab", tab), ("pos", pos), ("count", cnt), ("meso", meso)):
+            if v is None:
+                return {"error": "bad " + key}
+        if self.f["halt"]["on"]:
+            return {"error": "halt"}
+        if tt and tt["on"] and now - tt["t"] < TRADETEST_MAX_MS:
+            return {"error": "busy"}
+        tw = self._tower if self._tower and now - self._tower["t"] < ALIVE_MS else None
+        if not tw or not tw.get("char"):
+            return {"error": "tower_unknown"}                 # the tower script (ROLE = "tower", CTL 4) has not reported its position
+        w = self._where.get(aid)
+        if not w or now - w["t"] >= ALIVE_MS or not w.get("char"):
+            return {"error": "worker_unknown"}
+        if (w["ch"], w["map"]) != (tw["ch"], tw["map"]):
+            return {"error": "not_same_map"}                  # a trade invitation only reaches a character on the same map
+        self._tt = {"on": True, "t": now, "login": login, "aid": aid, "char": w["char"], "target": tw["char"], "tab": tab, "pos": pos,
+                    "count": cnt, "meso": meso, "st": "sent", "res": {}, "open": False, "end": None}
+        self._audit(f"거래창 시험 시작: {login} → {tw['char']} (탭 {tab} · 위치 {pos} · {cnt}개 · 메소 {meso})")
+        return {"ok": True}
+
+    def _tt_cmd(self, aid: str, cmd: dict, body: dict, now: int):
+        """The command for the worker being tested (only while it would level / rest, and only a controller that knows the action)."""
+        tt = self._tt
+        if not tt or not tt["on"] or tt["aid"] != aid:
+            return None
+        if now - tt["t"] > TRADETEST_MAX_MS:
+            tt.update(on=False, st="timeout", end=now)
+            return None
+        if not isinstance(cmd, dict) or cmd.get("action") not in ("level", "rest") or (body.get("stage") or "") != "FIELD":
+            return None
+        try:
+            ctl = int(body.get("ctl") or 0)
+        except (TypeError, ValueError):
+            ctl = 0
+        if ctl < TRADETEST_CTL:
+            tt.update(on=False, st="old", end=now)
+            return None
+        return {"action": "tradetest", "target": tt["target"], "tab": tt["tab"], "pos": tt["pos"], "count": tt["count"], "meso": tt["meso"], "id": tt["t"]}
+
+    def _note_tt(self, aid: str, body: dict, now: int) -> None:
+        tt, r = self._tt, body.get("tradetest")
+        if not tt or tt["aid"] != aid or not isinstance(r, dict) or r.get("id") != tt["t"]:
+            return
+        tt["st"] = re.sub(r"[^a-z_]", "", str(r.get("st") or ""))[:20] or tt["st"]
+        tt["open"] = r.get("open") is True
+        res, clean = r.get("res"), {}
+        for key in ("request", "item", "meso", "cancel", "reason"):
+            v = res.get(key) if isinstance(res, dict) else None
+            if isinstance(v, dict):
+                err = v.get("err")
+                clean[key] = {"ok": v.get("ok") is True, "raised": v.get("raised") is True, "missing": v.get("missing") is True,
+                              "err": re.sub(r"[\x00-\x1f]", " ", err)[:160] if isinstance(err, str) else None}
+        tt["res"] = clean
+        if tt["on"] and tt["st"] in ("done", "failed", "timeout"):
+            tt.update(on=False, end=now)
+            self._audit(f"거래창 시험 끝: {tt['login']} · {tt['st']}")
+
+    def _tt_view(self, now: int):
+        tt = self._tt
+        if not tt:
+            return None
+        return {k: tt[k] for k in ("on", "login", "char", "target", "tab", "pos", "count", "meso", "st", "res", "open", "t", "end")}
+
     def _gather_cmd(self, aid: str, cmd: dict, body: dict) -> dict:
         """While 집결 is on, a worker that would level or rest in the field goes to the target instead. Everything that closes or
         holds a client (halt, finish, off shift, idle) keeps its command, and so does a game that still has to reach its character."""
         g, now = self.f["gather"], self._now()
         a = self.farm.s["accounts"].get(aid)
+        test = self._tt_cmd(aid, cmd, body, now)
+        if test is not None:                             # the worker under a trade-window test stays where it is
+            self._gst.pop(aid, None)
+            return test
         if not g["on"] or g.get("map") is None or a is None or not isinstance(cmd, dict) or cmd.get("action") not in ("level", "rest"):
             self._gst.pop(aid, None)
             return cmd
@@ -1535,8 +1655,11 @@ class Fleet:
             rows.append({"login": by_pid.get(aid) or a["name"], "pc": a.get("pc"), "seat": f"{slot['pc']}-{slot['n']}" if slot else None,
                          "char": (w or {}).get("char") or a.get("charName"), "ch": (w or {}).get("ch"), "map": (w or {}).get("map"),
                          "mapName": (w or {}).get("mapName"), "st": live["st"] if live else None, "why": live["why"] if live else ""})
-        return {"on": g["on"], "channel": g["channel"], "map": g["map"], "label": g["label"], "t": g["t"], "chMax": GATHER_CH_MAX,
-                "arrived": arrived, "total": total, "n": len(rows), "workers": rows[:300]}
+        tw = self._tower
+        tower = ({"ch": tw["ch"], "map": tw["map"], "mapName": tw["mapName"], "char": tw["char"], "pc": tw["pc"], "age": now - tw["t"]}
+                 if tw and now - tw["t"] < WHERE_KEEP_MS else None)
+        return {"on": g["on"], "follow": bool(g.get("follow")), "channel": g["channel"], "map": g["map"], "label": g["label"], "t": g["t"], "chMax": GATHER_CH_MAX,
+                "arrived": arrived, "total": total, "n": len(rows), "workers": rows[:300], "tower": tower, "tradetest": self._tt_view(now)}
 
     def _audit(self, msg: str) -> None:
         log = self.f["audit"]
@@ -2053,13 +2176,15 @@ class Fleet:
                 if a is not None:
                     a["pc"] = pc
                     self._tick_play(a, self._now())
+            self._note_tower(body, pc, self._now())
             if current is not None:
                 self._note_where(str(current), body, pc, self._now())
+                self._note_tt(str(current), body, self._now())
             res = self.farm.hello(farm_body, decide=lambda aid: self._gather_cmd(aid, self._decide(aid, pc), body))
             if current is not None and str(current) in self.farm.s["accounts"]:
                 self.farm.s["accounts"][str(current)]["pc"] = pc
             self._save()
-            return {"cmd": res["cmd"], "ops": self._ops(pc, trusted, ctl)}
+            return self._reply({"cmd": res["cmd"], "ops": self._ops(pc, trusted, ctl)}, body)
 
     def report(self, body: dict, trusted: bool = True) -> dict:
         with self.farm._lock:
@@ -2070,11 +2195,13 @@ class Fleet:
                 self._tick_play(self.farm.s["accounts"][aid], self._now())
             if body.get("event") == "op_result":
                 self._op_result(pc, body)
+            self._note_tower(body, pc, self._now())
             if aid is not None:
                 self._note_where(aid, body, pc, self._now())
+                self._note_tt(aid, body, self._now())
             res = self.farm.report(body, decide=lambda x: self._gather_cmd(x, self._decide(x, pc), body))
             self._save()
-            return {"cmd": res["cmd"], "ops": self._ops(pc, trusted, self.pm.seen(body, self._now()))}
+            return self._reply({"cmd": res["cmd"], "ops": self._ops(pc, trusted, self.pm.seen(body, self._now()))}, body)
 
     def _op_result(self, pc: int, body: dict) -> None:
         ok = bool(body.get("ok"))
