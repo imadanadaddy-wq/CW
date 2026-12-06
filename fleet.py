@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import hmac
 import json
 import random
 import re
@@ -1593,6 +1594,29 @@ class Fleet:
         return {"ok": True, "added": max(0, len(pool) - before), "total": len(pool)}
 
     # -------- credentials (option B): stored encrypted, write-only, used to create Violet profiles
+    def secrets_export(self, body: dict, export_key: str | None) -> dict:
+        """The stored accounts as "id:password" lines, for the owner's own backup. Guarded by a SEPARATE key (EXPORT_KEY, set in the
+        service variables): the dashboard token alone, which the logo unlock hands out, never opens this. No key configured = disabled.
+        Five wrong keys in 15 minutes lock it for the rest of that window. The passwords are never written to a log or the audit
+        trail (only that an export happened and how many lines)."""
+        if not self.sec or not self.sec.ready:
+            return {"error": "secret store unavailable"}
+        if not export_key:
+            return {"error": "export_disabled"}
+        now = self._now()
+        fails = [t for t in getattr(self, "_exp_fail", []) if now - t < 15 * 60_000]
+        self._exp_fail = fails
+        if len(fails) >= 5:
+            return {"error": "locked"}
+        given = str(body.get("key") or "")
+        if not hmac.compare_digest(given.encode("utf-8"), export_key.encode("utf-8")):
+            fails.append(now)
+            return {"error": "bad_key"}
+        self._exp_fail = []
+        lines = [f"{login}:{rec.get('pw', '')}" for login, rec in self.sec.data["accounts"].items() if rec.get("pw")]
+        self._audit(f"저장된 계정 {len(lines)}개 내보내기")
+        return {"ok": True, "count": len(lines), "text": "\n".join(lines) + ("\n" if lines else "")}
+
     def secrets_import(self, body: dict) -> dict:
         """Records [{id, pw, og, ogpw, proxy: {ip, port, user, pw}}]. Registers the account and the proxy label
         in the roster/pool exactly like the plain import does, and keeps the passwords in the secret store only."""

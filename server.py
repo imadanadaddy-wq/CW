@@ -159,7 +159,7 @@ class HeaderStore:
 FARM_POST_ROUTES = {"/api/farm/hello", "/api/farm/report", "/api/farm/account", "/api/farm/settings"}
 FLEET_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/import", "/api/fleet/pc", "/api/fleet/roster", "/api/fleet/proxies",
                      "/api/fleet/group", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/undo", "/api/fleet/layout", "/api/fleet/web",
-                     "/api/fleet/secrets", "/api/fleet/prov", "/api/fleet/halt", "/api/fleet/force", "/api/fleet/chain", "/api/fleet/webhook"}
+                     "/api/fleet/secrets", "/api/fleet/prov", "/api/fleet/halt", "/api/fleet/force", "/api/fleet/chain", "/api/fleet/webhook", "/api/fleet/secrets/export"}
 AGENT_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/web", "/api/farm/hello", "/api/farm/report"}
 LIST_POST_ROUTES = {"/api/fleet/import", "/api/fleet/proxies", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/layout", "/api/fleet/web", "/api/fleet/secrets"}
 
@@ -354,6 +354,9 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                             return self._send(200, fleet.mark(payload))
                         if path == "/api/fleet/secrets":
                             return self._send(200, fleet.secrets_import(payload))
+                        if path == "/api/fleet/secrets/export":
+                            out = fleet.secrets_export(payload, os.environ.get("EXPORT_KEY", "").strip() or None)
+                            return self._send(200, out)       # errors travel in the body: the page shows a specific message
                         if path == "/api/fleet/chain":
                             return self._send(200, fleet.chain_action(payload))
                         if path == "/api/fleet/webhook":

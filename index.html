@@ -312,6 +312,7 @@
           <label class="filelbl" for="acct-file">TXT 열기</label><input id="acct-file" type="file" accept=".txt,text/plain" hidden>
           <button id="acct-ban" type="button" title="붙여넣은 계정을 밴으로 표시해요">밴 표시</button>
           <button id="acct-unban" type="button" title="붙여넣은 계정의 밴/오류 표시를 풀어요">밴 해제</button>
+          <button id="acct-export" type="button" title="서버에 저장된 계정을 id:비밀번호 TXT로 내려받아요. 서버 변수 EXPORT_KEY가 필요해요">저장된 계정 TXT 내보내기</button>
           <span class="fkv">비밀번호가 있는 줄은 서버(Railway) 암호화 저장소에 저장돼요. 저장된 값은 화면/내보내기/로그에 다시 나오지 않아요.</span>
         </div>
         <div class="fkv msg" id="fleet-import-msg" role="status"></div>
@@ -1393,6 +1394,15 @@
     } catch (e) { $(msgId).textContent = e.message; }
   }
   $("acct-ban").addEventListener("click", () => markPasted("accounts", true, "fleet-import-msg"));
+  $("acct-export").addEventListener("click", async () => {
+    const key = prompt("내보내기 키(서버 변수 EXPORT_KEY)를 입력하세요. 비밀번호가 파일로 내려갑니다.");
+    if (!key) return;
+    const r = await farmPost("/api/fleet/secrets/export", { key });
+    const msg = { export_disabled: "서버에 EXPORT_KEY가 설정돼 있지 않아 꺼져 있어요.", bad_key: "키가 달라요.", locked: "너무 많이 틀렸어요. 15분 뒤에 다시 해 주세요." };
+    if (r.error) { $("fleet-import-msg").textContent = msg[r.error] || ("내보내지 못했어요: " + r.error); return; }
+    downloadText("accounts.txt", r.text);
+    $("fleet-import-msg").textContent = "계정 " + r.count + "개를 accounts.txt로 내려받았어요. 쓰고 나면 파일을 꼭 지우세요.";
+  });
   $("acct-unban").addEventListener("click", () => markPasted("accounts", false, "fleet-import-msg"));
   $("proxy-ban").addEventListener("click", () => markPasted("proxies", true, "pool-msg"));
   $("proxy-unban").addEventListener("click", () => markPasted("proxies", false, "pool-msg"));
