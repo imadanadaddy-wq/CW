@@ -106,6 +106,57 @@ class PersistTest(unittest.TestCase):
         bad = FarmStore("/proc/nope/farm_state.json")
         self.assertIsNotNone(bad.persist["writeError"])
 
+class TwentyOneRunTest(unittest.TestCase):
+    """READY (ON) account: new character, class picked by the server once and pinned for the whole run, main untouched."""
+
+    def setUp(self):
+        self.t = 1_700_000_000_000
+        self.store = FarmStore(None, clock=lambda: self.t)
+        self.store.hello({"accounts": [{"id": 1, "name": "a1"}], "classes": CLASSES, "current": 1, "stage": "LOGIN"})
+        self.store.report({"account": 1, "event": "char_created", "charName": "MAIN", "class": "Hero"})
+        self.store.report({"account": 1, "event": "heartbeat", "level": 15, "charName": "MAIN", "stage": "FIELD"})
+
+    def rep(self, event, **kw):
+        return self.store.report({"account": 1, "event": event, **kw})["cmd"]
+
+    def test_run_is_pinned_and_holds_at_21(self):
+        a = self.store.s["accounts"]["1"]
+        self.assertEqual(a["state"], "WAIT")
+        self.t += 73 * H
+        cmd = self.rep("heartbeat", level=15, charName="MAIN", stage="FIELD")
+        self.assertEqual(a["state"], "ON")
+        self.assertEqual(a["mainChar"], "MAIN")
+        self.assertEqual((cmd["action"], cmd["target"], cmd["needCreate"]), ("level", 21, True))
+        self.assertNotEqual(cmd["class"], "Bishop")                               # mage never
+        pinned = cmd["class"]
+        self.assertEqual(cmd["profile"], pinned)
+        self.rep("char_created", charName="ALT1", **{"class": "Bowmaster" if pinned != "Bowmaster" else "Hero"})
+        self.assertEqual(a["class"], pinned)                                       # a different class report cannot move the run
+        for lv in (5, 20):
+            cmd = self.rep("heartbeat", level=lv, charName="ALT1", stage="FIELD")
+            self.assertEqual((cmd["action"], cmd["class"], cmd["target"]), ("level", pinned, 21))
+        self.rep("heartbeat", level=300, charName="MAIN", stage="FIELD")           # the main's level never ends the run
+        self.assertTrue(a["run"])
+        cmd = self.rep("heartbeat", level=21, charName="ALT1", stage="FIELD")
+        self.assertTrue(a["runDone"])
+        self.assertIsNone(a["run"])
+        self.assertEqual(a["runs"], 1)
+        self.assertNotEqual(cmd["action"], "level")                               # holds: storage/delete are by hand
+        self.assertEqual(a["mainChar"], "MAIN")
+
+    def test_next_run_picks_again_and_needs_ready(self):
+        a = self.store.s["accounts"]["1"]
+        self.assertIn("error", self.store.account_action({"id": 1, "action": "next_run"}))   # still WAIT
+        self.t += 73 * H
+        self.rep("heartbeat", level=15, charName="MAIN", stage="FIELD")
+        self.rep("char_created", charName="ALT1")
+        self.rep("heartbeat", level=21, charName="ALT1", stage="FIELD")
+        self.assertTrue(a["runDone"])
+        self.assertEqual(self.store.account_action({"id": 1, "action": "next_run"}), {"ok": True})
+        cmd = self.rep("heartbeat", level=21, charName="ALT1", stage="FIELD")
+        self.assertEqual((cmd["action"], cmd["needCreate"], cmd["target"]), ("level", True, 21))
+        self.assertEqual(a["run"]["n"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()
