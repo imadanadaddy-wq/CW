@@ -3,7 +3,15 @@ import json, os, subprocess, sys, tempfile, time, urllib.request
 from playwright.sync_api import sync_playwright
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))); PORT = 8796; TOKEN = "tok-abc"; BASE = f"http://127.0.0.1:{PORT}"
 SHOTS = sys.argv[sys.argv.index("--shots") + 1] if "--shots" in sys.argv else None
-env = dict(os.environ, PROXYCHECK_HOST="127.0.0.1", PROXYCHECK_PORT=str(PORT), PROXYCHECK_TOKEN=TOKEN, PROXYCHECK_DATA_DIR=tempfile.mkdtemp()); env.pop("PORT", None); env.pop("FARM_UNLOCK_PATTERN", None)
+DATA = tempfile.mkdtemp()
+with open(os.path.join(DATA, "market.json"), "w", encoding="utf-8") as fh:      # prices as the server stored them after a copy (no network in this test)
+    json.dump({"v": 1, "fetchedAt": int(time.time() * 1000) - 3600_000, "updatedAt": "2026-12-05T15:00:56+00:00", "items": [
+        {"n": "Iron Ore", "s": "iron-ore", "k": "Etc", "p": 240, "p25": 222, "p75": 250, "sold": 59415, "asks": 4477, "ask": 249, "sellers": 928, "last": "2026-12-05T14:31:09Z"},
+        {"n": "Orange Potion", "s": "orange-potion", "k": "Use", "p": 139, "p25": 135, "p75": 140, "sold": 43860, "asks": 601, "ask": 139, "sellers": 835},
+        {"n": "Emerald Earrings", "s": "emerald-earrings", "k": "Equips", "p": 9999, "sold": 32188},
+        {"n": "Hat Accuracy Scroll: Greater", "k": "Use", "p": 4000, "p25": 3400, "p75": 4999, "sold": 35008},
+        {"n": "<b id=inj>Bold</b>", "k": "Etc", "p": 5, "sold": 1}]}, fh)
+env = dict(os.environ, MARKET_URL="", PROXYCHECK_HOST="127.0.0.1", PROXYCHECK_PORT=str(PORT), PROXYCHECK_TOKEN=TOKEN, PROXYCHECK_DATA_DIR=DATA); env.pop("PORT", None); env.pop("FARM_UNLOCK_PATTERN", None)
 srv = subprocess.Popen([sys.executable, "server.py"], cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 for _ in range(50):
     try: urllib.request.urlopen(BASE + "/api/health", timeout=1); break
@@ -29,7 +37,7 @@ try:
         pg.on("dialog", lambda d: (dialogs.append(d.message), d.accept()))
         pg.add_init_script(f"localStorage.setItem('proxycheck-token','{TOKEN}')")
         pg.goto(BASE + "/")
-        check([t.inner_text() for t in pg.locator(".tab").all()] == ["MAIN", "PART", "관리", "주의", "프록시 검사"], "tabs are MAIN / PART / 관리 / 주의 / 프록시 검사")
+        check([t.inner_text() for t in pg.locator(".tab").all()] == ["MAIN", "PART", "관리", "주의", "보유", "시세", "프록시 검사"], "tabs are MAIN / PART / 관리 / 주의 / 보유 / 시세 / 프록시 검사")
         check(pg.locator("#view-main").is_visible(), "MAIN opens first")
         pg.wait_for_selector("#main-alerts .guide"); check("처음이면" in pg.inner_text("#main-alerts"), "MAIN: empty state shows the setup steps")
 
@@ -361,6 +369,36 @@ try:
         check(len(hook_posts) == 1 and all(u.endswith("/api/fleet/webhook") for u, b in sent if "z" * 30 in b) and "z" * 30 not in back and not any("z" * 30 in u for u in urls),
               "the webhook address was sent once, to /api/fleet/webhook only, never in a URL")
         check('"id":"user0@mail.com"' in "".join(b for u, b in sent).replace(" ", "") and "9.9.9.1:8080" in outside, "account ids and proxy IP:PORT were sent")
+        # ---- 시세: prices copied from a public price file ----
+        pg.click('button[data-view="market"]'); pg.wait_for_selector("#mkt-list table")
+        rows = [r.inner_text() for r in pg.locator("#mkt-list tbody tr").all()]
+        check(len(rows) == 5 and rows[0].startswith("Iron Ore") and "240" in rows[0] and "222 ~ 250" in rows[0] and "59,415" in rows[0], "시세: the stored prices are listed, most sold first")
+        check("maplestory-classic.com" in pg.inner_text("#mkt-src") and pg.locator('#mkt-src a[href="https://maplestory-classic.com/market"][rel~="noopener"]').count() == 1, "시세: the source is named and linked")
+        check(pg.locator("#inj").count() == 0 and "<b id=inj>Bold</b>" in pg.inner_text("#mkt-list"), "시세: an item name from the file is shown as text, never as markup")
+        pg.fill("#mkt-q", "potion"); pg.wait_for_selector("#mkt-count:text-is('1개')")
+        check("Orange Potion" in pg.inner_text("#mkt-list") and "1개" in pg.inner_text("#mkt-count"), "시세: search by name")
+        pg.fill("#mkt-q", ""); pg.select_option("#mkt-cat", "Equips"); pg.wait_for_selector("#mkt-list tbody tr:first-child:has-text('Emerald')")
+        check("Emerald Earrings" in pg.inner_text("#mkt-list"), "시세: filter by category")
+        pg.select_option("#mkt-cat", ""); pg.wait_for_selector("#mkt-list tbody tr:first-child:has-text('Iron Ore')"); pg.select_option("#mkt-sort", "pd"); pg.wait_for_selector("#mkt-list tbody tr:first-child:has-text('Emerald')")
+        check(True, "시세: sort by price")
+        pg.click("#mkt-refresh"); pg.wait_for_selector("#mkt-msg:has-text('꺼져')")
+        check(True, "시세: the fetch-now button says the copying is switched off (MARKET_URL empty in this test)")
+        # ---- 보유: meso + watched items of the reporting games, with prices ----
+        api("/api/fleet/report", {"pc": 1, "role": "tower", "event": "heartbeat", "account": 999, "stage": "FIELD", "ctl": 7, "charName": "Tower", "meso": 2000000,
+                                  "inv": [{"id": 2040002, "n": 4, "nm": "Hat Accuracy Scroll: Greater"}, {"id": 2040002, "n": 3, "nm": "Hat Accuracy Scroll: Greater"}, {"id": 2000000, "n": 9, "nm": "<i id=inj2>Potion</i>"}]})
+        pg.click('button[data-view="wealth"]'); pg.wait_for_selector("#wl-chars tbody tr")
+        cards = pg.inner_text("#wl-sum")
+        check("2,000,000" in cards and "28,000" in cards and "2,028,000" in cards, "보유: meso, item value (7 x 4,000) and their sum are shown")
+        row = pg.locator('#wl-items tr[data-id="2040002"]').inner_text()
+        check("투구 명중 주문서 10%" in row and "자동" in row and "Hat Accuracy Scroll: Greater" in row and "4,000" in row and "28,000" in row, "보유: the scroll with its Korean label, count, price and value")
+        check(pg.locator("#wl-items tbody tr").count() == 23 and pg.locator("#wl-items tbody tr").first.get_attribute("data-id") == "2040002", "보유: the owner's 23 scrolls are listed, the one worth the most first")
+        chars = pg.inner_text("#wl-chars")
+        check("타워" in chars and "Tower" in chars and "투구 명중 주문서 10% ×7" in chars and "켜짐" in chars, "보유: the tower's row with its meso and items")
+        pg.fill("#wl-add", "2000000"); pg.click("#wl-add-btn"); pg.wait_for_selector('#wl-items tr[data-id="2000000"]')
+        check(pg.locator("#inj2").count() == 0 and "<i id=inj2>Potion</i>" in pg.inner_text('#wl-items tr[data-id="2000000"]'), "보유: an item added by id shows the remembered name, as text")
+        pg.click('#wl-items tr[data-id="2000000"] button[data-act="unwatch"]'); pg.wait_for_selector('#wl-items tr[data-id="2000000"]', state="detached")
+        pg.click('#wl-chars button[data-act="forget"]'); pg.wait_for_selector("#wl-chars tbody tr", state="detached")
+        check("아직 없어요" in pg.inner_text("#wl-chars"), "보유: unwatch and forget work")
         check(not errs, f"js errors: {errs}")
         b.close()
 finally:

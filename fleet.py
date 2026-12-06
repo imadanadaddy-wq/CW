@@ -27,6 +27,7 @@ import time
 from functools import lru_cache
 
 from profmgr import ProfileManager
+from holdings import Holdings
 
 HOUR = 3_600_000
 DAY = 24 * HOUR
@@ -73,6 +74,7 @@ GATHER_MAP_MAX = 999_999_999   # map ids are 9 digits at most
 GATHER_SPREAD_MS = 60_000      # load spreading: each worker gets the gather command a fixed per-account 0..60 s after the button
 GATHER_CTL = 3                 # controllers from this version on know the `gather` action and report channel / map
 BOOT_GRACE_MS = 5 * 60_000     # after a server start, games without a seat are left alone this long (time to switch 수동 시험 back on)
+HOLD_CTL = 7                   # controllers from this version on report their meso and their bag (보유 현황)
 HOLD_MAX_MIN = 60             # 수동 시험: the longest the server may be told not to close games (it ends by itself)
 TRADETEST_CTL = 4              # controllers from this version on know the `tradetest` action; a tower of this version reports its position + role
 XFER_CTL = 5                   # controllers from this version on know the `dropxfer` action; they also report x / y, and a tower loots when told to
@@ -261,6 +263,8 @@ class Fleet:
         if f["groupsUsed"] and not f["groupMode"]:      # state saved while "last group deleted" still meant "fill the seats from the queue"
             f["groupMode"] = True
             self.assign()
+        self.market = None               # market.Market | None: the price file copied once a day; set by the server
+        self.hold = Holdings(self)       # 보유 현황: meso + watched items of every reporting game, item names by id (saved in f["items"])
         self.pm = ProfileManager(self)   # 기존 프로필 관리: rename / proxy / settings profile of existing profiles (memory only)
         if first_chain:                  # state written before the ban chain existed: apply the rule to the bans already known
             old = [x for g in f["groups"] for x in g["accounts"] if (f["roster"].get(x) or {}).get("badSrc") == "web"]
@@ -1571,7 +1575,29 @@ class Fleet:
             out["allow"] = [tt["char"]] if tt and tt["on"] and tt.get("char") else []
             if x and (x["on"] or self._now() - (x["end"] or 0) < 20_000):      # (a little longer: the last drops are still on the ground)
                 out["loot"] = True
+        aid = body.get("account") if body.get("account") is not None else body.get("current")
+        try:
+            ctl = int(body.get("ctl") or 0)
+        except (TypeError, ValueError):
+            ctl = 0
+        if aid is not None and ctl >= HOLD_CTL and self.hold.wants_inv(str(aid), self._now()):
+            out["wantInv"] = True                # 보유 현황: the server has no bag of this game (a restart, a new game, a changed list)
         return out
+
+    def _note_hold(self, aid: str, body: dict, now: int) -> None:
+        """보유 현황: the meso / bag a controller reported. A game that is no account of the dashboard and no tower is not counted."""
+        if body.get("role") == "tower":
+            return self.hold.note(aid, body, "tower", "타워", now)
+        a = self.farm.s["accounts"].get(aid)
+        login = self._pc_login(aid) or (a["name"] if a else "")
+        if login:
+            self.hold.note(aid, body, "worker", login, now)
+
+    def items_set(self, body: dict) -> dict:
+        with self.farm._lock:
+            out = self.hold.action(body)
+            self.touch()
+            return out
 
     # -------- 드롭 이전: a worker stands on the tower's spot and drops the named items; the tower picks them up.
     # Official SDK only: core.inventory.change_slot_position(tab, pos, 0, count) drops, core.input.loot() picks up, map:get_players()
@@ -2435,6 +2461,7 @@ class Fleet:
                 self._note_where(str(current), body, pc, self._now())
                 self._note_tt(str(current), body, self._now())
                 self._note_xfer(str(current), body, self._now())
+                self._note_hold(str(current), body, self._now())
             res = self.farm.hello(farm_body, decide=self._tower_cmd(body, lambda aid: self._gather_cmd(aid, self._decide(aid, pc), body)))
             if current is not None and str(current) in self.farm.s["accounts"]:
                 if pc:
@@ -2457,6 +2484,7 @@ class Fleet:
                 self._note_where(aid, body, pc, self._now())
                 self._note_tt(aid, body, self._now())
                 self._note_xfer(aid, body, self._now())
+                self._note_hold(aid, body, self._now())
             res = self.farm.report(body, decide=self._tower_cmd(body, lambda x: self._gather_cmd(x, self._decide(x, pc), body)))
             self._save()
             return self._reply({"cmd": res["cmd"], "ops": self._ops(pc, trusted, self.pm.seen(body, self._now())) if self._gets_ops(body) else []}, body)
@@ -2849,6 +2877,8 @@ class Fleet:
                 out["attention"] = self._attention(now)
             if view == "profiles":
                 out["pm"] = self.pm.view(now)
+            if view == "wealth":
+                out["wealth"] = self.hold.view(now)
 
             if view in ("all", "part"):
                 if view == "part" and not any(p["pc"] == pc_sel for p in pcs):

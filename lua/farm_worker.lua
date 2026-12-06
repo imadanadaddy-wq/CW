@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Worker",
-    version = "0.4.1",
+    version = "0.5.0",
     author = "VXNQR",
     description = "Farm session: creates the character, levels, reports to the dashboard, follows its commands (gather, close, switch).",
     load = true,
@@ -16,10 +16,11 @@ local HELLO_MS      = 60000
 local HTTP_TIMEOUT  = 15000
 local RETRY_MS      = 10000
 local ROLE          = "worker"                            -- FIXED in this file: a farm session. Follows the server's commands (level, gather, finish ...).
-local CTL           = 6                                   -- what this script can do, told to the server: 2 = knows the `update` op, 3 = also the `gather` action,
+local CTL           = 7                                   -- what this script can do, told to the server: 2 = knows the `update` op, 3 = also the `gather` action,
                                                          -- 4 = also the `tradetest` action; the tower reports its own position (집결 can follow it);
                                                          -- 5 = also the `dropxfer` action, x / y in the position, and a tower that picks up when told to;
-                                                         -- 6 = dropxfer can also drop meso (through the game's own "how many will you drop" window)
+                                                         -- 6 = dropxfer can also drop meso (through the game's own "how many will you drop" window);
+                                                         -- 7 = reports its meso and its bag (보유 현황)
 local GATHER_RETRY_MS  = 15000                            -- 집결: a channel change / rush is asked again no sooner than this (+ up to GATHER_JITTER_MS)
 local GATHER_JITTER_MS = 5000
 local GATHER_CH_TRIES  = 6                                -- channel changes asked before the worker reports a failure
@@ -36,6 +37,8 @@ local GATHER_RUSH_TRIES = 3                               -- rushes asked before
 -- settings profiles with their ids (all from core.game_profiles.list / proxies and core.profiles.list).
 -- A game in the field also sends its channel number, map id and, when Violet's session list names it, the map name
 -- (core.get_channel_id, map:get_id, core.get_active_sessions); the tower also says role = "tower" (집결 can follow it).
+-- 보유 현황: a game in the field also sends its meso (player:get_meso) with every report, and its bag added up by item id
+-- (core.inventory.get_all_items: id, count, name; slots do not matter) when the bag changed or the server asks for it.
 -- Command `gather` (dashboard: 집결): go to the given channel (core.change_channel) and map (core.rusher.rush); nothing else is changed, no other auto is touched.
 -- Command `tradetest` (dashboard: 거래창 시험): ask the tower for a trade, try core.trade.put_item / put_meso once, report the API's answer and
 -- Command `dropxfer` (dashboard: 드롭 이전): walk to the tower's spot and drop the named items (core.inventory.change_slot_position to
@@ -167,6 +170,7 @@ local st = {
     accounts = nil,
     cmd = nil,            -- latest command from the server
     inflight = false, inflight_at = 0,
+    inv_checked = -1e9, inv_sent = -1e9, inv_sig = nil, inv_want = false,   -- 보유 현황: when the bag was last looked at / sent, what was sent, the server asked for it
     sent_hello = false, last_hello = -1e9, last_hb = -1e9,
     due = {},             -- throttle timestamps by key
     create_state = nil,   -- nil | "started" | "reported"
@@ -340,6 +344,7 @@ local function post(path, body)
         end
         if ok and ROLE == "tower" and type(data) == "table" and type(data.allow) == "table" then apply_allow(data.allow) end
         if ok and ROLE == "tower" and type(data) == "table" and data.loot == true then st.loot_until = now_ms() + 15000 end
+        if ok and type(data) == "table" and data.wantInv == true then st.inv_want = true end      -- 보유 현황: the server has no bag of this game
     end)
     return true
 end
@@ -380,6 +385,46 @@ local function add_where(body, stage)
             if s.is_current and s.map_id == body.map and type(s.map_name) == "string" then body.mapName = s.map_name end
         end
     end
+end
+
+-- 보유 현황: meso with every report in the field; the bag, added up by item id, when it changed (looked at once a minute), when the
+-- server asks, and at least every ten minutes. Returns the bag's signature when the bag is in this report.
+local INV_LOOK_MS, INV_RESEND_MS, INV_MAX_IDS = 60000, 600000, 400
+local function add_wealth(body, stage)
+    if not FLEET or stage ~= core.stage.FIELD then return nil end
+    local p = core.object_manager.get_local_player()
+    if not p or not p:is_valid() then return nil end
+    if type(p.get_meso) == "function" then
+        local ok, m = pcall(p.get_meso, p)
+        if ok and type(m) == "number" then body.meso = m end
+    end
+    local t = now_ms()
+    if not st.inv_want and t - st.inv_checked < INV_LOOK_MS then return nil end
+    st.inv_checked = t
+    if type(core.inventory) ~= "table" or type(core.inventory.get_all_items) ~= "function" then return nil end
+    local ok, list = pcall(core.inventory.get_all_items)
+    if not ok or type(list) ~= "table" then return nil end
+    local by, order = {}, {}
+    for _, it in ipairs(list) do
+        if type(it) == "table" and type(it.id) == "number" then
+            local e = by[it.id]
+            if not e and #order < INV_MAX_IDS then
+                e = { id = it.id, n = 0, nm = type(it.name) == "string" and string.sub(it.name, 1, 80) or nil }
+                by[it.id] = e
+                order[#order + 1] = e
+            end
+            if e then e.n = e.n + (type(it.count) == "number" and it.count > 0 and it.count or 1) end
+        end
+    end
+    table.sort(order, function(a, b) return a.id < b.id end)
+    local parts = {}
+    for i, e in ipairs(order) do parts[i] = tostring(e.id) .. ":" .. tostring(e.n) end
+    local sig = table.concat(parts, ",")
+    if st.inv_want or sig ~= st.inv_sig or t - st.inv_sent >= INV_RESEND_MS then
+        body.inv = order
+        return sig
+    end
+    return nil
 end
 
 local function send_hello(stage)
@@ -443,7 +488,10 @@ local function send_heartbeat(stage)
     if tt and st.cmd and st.cmd.action == "tradetest" then body.tradetest = { id = tt.id, st = tt.step, res = tt.res, open = tt.open } end
     local x = st.x
     if x and st.cmd and st.cmd.action == "dropxfer" then body.xfer = { id = x.id, st = x.state, why = x.why, n = x.n, drops = x.drops, meso = x.meso, dump = x.dump, step = x.step } end
-    return post(API .. "/report", body)
+    local sig = add_wealth(body, stage)
+    local sent = post(API .. "/report", body)
+    if sent and sig then st.inv_sig, st.inv_sent, st.inv_want = sig, now_ms(), false end
+    return sent
 end
 
 local function report(tbl)

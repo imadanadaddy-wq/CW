@@ -1,0 +1,230 @@
+"""보유 현황: what the reporting games hold (meso + the watched items), item names remembered by id, prices from market.py.
+
+A worker / tower controller (CTL 7) reports its meso with every heartbeat and its bag, added up by item id (slots do not matter),
+when the bag changed. The server keeps
+  - names: item id -> the English name the game shows (every id ever reported; the owner's own Korean name may be put next to it),
+  - watch: the item ids the dashboard counts (the owner's list; items whose name says "Scroll" join it by themselves while auto is on),
+  - last:  per game the last meso and the counts of the watched items (kept after the game closes: the meso is still on the account).
+Prices come from the public price file (market.py), matched by the item's English name: that file has names, no ids.
+
+Korean names: the game is English. For scrolls a Korean label is MADE from the English name with a fixed word list, in the form
+NiaDB uses for the ones it has translated ("Hat Accuracy Scroll: Greater" = "투구 명중 주문서 10%"). It is a display aid, marked as
+automatic in the dashboard, and the owner's own name always wins.
+"""
+from __future__ import annotations
+
+import re
+
+ALIVE_MS = 30_000
+KEEP_MS = 30 * 24 * 3600_000          # a game not seen for this long is dropped from the list
+MAX_NAMES = 4000
+MAX_WATCH = 400
+MAX_INV = 400                         # item ids taken from one report
+SEED = {                              # the owner's first list (id -> the name the game shows), as pasted from the game's inventory view
+    2040602: "Bottomwear DEF Scroll: Greater", 2043102: "One-Handed Axe Attack Scroll: Greater", 2048000: "Pet Equip Speed Scroll: Lesser",
+    2041008: "Cape STR Scroll: Lesser", 2041002: "Cape Weapon Def. Scroll: Greater", 2048002: "Pet Equip Speed Scroll: Greater",
+    2043101: "One-Handed Axe Attack Scroll: Intermediate", 2040001: "Hat Accuracy Scroll: Intermediate", 2044301: "Spear Attack Scroll: Intermediate",
+    2044201: "Two-handed Blunt Weapon Attack Scroll: Intermediate", 2044001: "Two-handed Sword Attack Scroll: Intermediate",
+    2044501: "Bow Attack Scroll: Intermediate", 2044402: "Polearm Attack Scroll: Greater",
+    2044202: "Two-handed Blunt Weapon Attack Scroll: Greater", 2041004: "Cape Magic Def. Scroll: Lesser",
+    2044101: "Two-handed Axe Attack Scroll: Intermediate", 2043001: "One-Handed Sword Attack Scroll: Intermediate",
+    2044701: "Claw Attack Scroll: Intermediate", 2040000: "Hat Accuracy Scroll: Lesser",
+    2043701: "Wand Magic Attack Scroll: Intermediate", 2044401: "Polearm Attack Scroll: Intermediate",
+    2040002: "Hat Accuracy Scroll: Greater", 2040810: "Gloves Accuracy Scroll: Greater",
+}                                     # ("Overall Armor DEF Scroll: Intermediate" was in the list without its id: it joins by itself when a game reports it)
+
+# ---- Korean label for a scroll name ("<equipment> <stat> Scroll: <tier>")
+TIER_KO = {"lesser": "100%", "intermediate": "60%", "greater": "10%", "chaos": "혼돈 10%"}
+STAT_KO = [("magic attack", "마력"), ("magic def.", "마법방어력"), ("magic def", "마법방어력"), ("weapon def.", "물리방어력"), ("weapon def", "물리방어력"),
+           ("attack", "공격력"), ("accuracy", "명중"), ("avoidability", "회피"), ("speed", "이동속도"), ("jump", "점프력"),
+           ("def.", "방어력"), ("def", "방어력"), ("hp", "HP"), ("mp", "MP"), ("str", "힘"), ("dex", "민첩"), ("int", "지력"), ("luk", "행운")]
+EQUIP_KO = {"hat": "투구", "cape": "망토", "gloves": "장갑", "shoes": "신발", "topwear": "상의", "bottomwear": "하의", "overall armor": "전신 갑옷",
+            "overall": "전신 갑옷", "shield": "방패", "earring": "귀고리", "earrings": "귀고리", "face accessory": "얼굴 장식", "eye accessory": "눈 장식",
+            "belt": "벨트", "ring": "반지", "pendant": "펜던트", "pet equip": "펫 장비",
+            "one-handed sword": "한손검", "one-handed axe": "한손도끼", "one-handed blunt weapon": "한손둔기", "one-handed bw": "한손둔기",
+            "two-handed sword": "두손검", "two-handed axe": "두손도끼", "two-handed blunt weapon": "두손둔기", "two-handed bw": "두손둔기",
+            "spear": "창", "polearm": "폴암", "bow": "활", "crossbow": "석궁", "claw": "아대", "dagger": "단검", "wand": "완드", "staff": "스태프",
+            "knuckle": "너클", "gun": "건"}
+
+
+def scroll_ko(en: str):
+    """'Hat Accuracy Scroll: Greater' -> '투구 명중 주문서 10%'; None when the name is not of that form or a word is not in the list."""
+    m = re.fullmatch(r"\s*(.+?)\s+scroll\s*:\s*(\w+)\s*", (en or "").lower())
+    if not m or m.group(2) not in TIER_KO:
+        return None
+    body = m.group(1)
+    for stat, ko in STAT_KO:
+        if body.endswith(" " + stat):
+            equip = EQUIP_KO.get(body[: -len(stat) - 1].strip())
+            return f"{equip} {ko} 주문서 {TIER_KO[m.group(2)]}" if equip else None
+    return None
+
+
+def _whole(v, lo: int, hi: int):
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, float) and v == int(v):
+        v = int(v)
+    if isinstance(v, str) and re.fullmatch(r"\d{1,14}", v.strip()):
+        v = int(v.strip())
+    return v if isinstance(v, int) and lo <= v <= hi else None
+
+
+def _text(v, cap: int) -> str:
+    return re.sub(r"[\x00-\x1f\x7f]", " ", v).strip()[:cap] if isinstance(v, str) else ""
+
+
+class Holdings:
+    def __init__(self, fl) -> None:
+        self.fl = fl
+        it = fl.f.get("items")
+        if not isinstance(it, dict):
+            it = fl.f["items"] = {"names": {str(i): {"en": n} for i, n in SEED.items()}, "watch": list(SEED), "auto": True, "last": {}}
+        it.setdefault("names", {}); it.setdefault("watch", []); it.setdefault("auto", True); it.setdefault("last", {})
+        self.it = it
+        self._asked = {}                  # game id -> when it was last asked to send its bag again (memory only)
+        self._ask_all = 0                 # the watch list changed at this time: every game sends its bag once more
+        self._px = (None, {})             # (price file version, english name lowercased -> price row)
+
+    # -------- from the controllers
+    def note(self, aid: str, body: dict, role: str, login: str, now: int) -> None:
+        meso, inv = _whole(body.get("meso"), 0, 10 ** 13), body.get("inv")
+        if meso is None and not isinstance(inv, list):
+            return
+        rec = self.it["last"].get(aid)
+        if rec is None:
+            if len(self.it["last"]) >= 2000:
+                return
+            rec = self.it["last"][aid] = {"role": role, "login": login, "char": "", "meso": None, "t": now, "items": {}, "invT": None}
+        rec.update(role=role, login=_text(login, 120) or rec.get("login") or "", t=now)
+        char = _text(body.get("charName"), 64)
+        if char:
+            rec["char"] = char
+        if meso is not None:
+            rec["meso"] = meso
+        if isinstance(inv, list):
+            names, watch, counts = self.it["names"], self.it["watch"], {}
+            for row in inv[:MAX_INV]:
+                if not isinstance(row, dict):
+                    continue
+                iid, n = _whole(row.get("id"), 1, 99_999_999), _whole(row.get("n"), 0, 10 ** 9)
+                if iid is None or n is None:
+                    continue
+                counts[iid] = counts.get(iid, 0) + n
+                en = _text(row.get("nm"), 80)
+                if en:
+                    ent = names.get(str(iid))
+                    if ent is None:
+                        if len(names) < MAX_NAMES:
+                            names[str(iid)] = {"en": en}
+                    elif ent.get("en") != en:
+                        ent["en"] = en                   # the game's name wins over an older one
+                    if self.it["auto"] and iid not in watch and len(watch) < MAX_WATCH and "scroll" in en.lower():
+                        watch.append(iid)                # 주문서: joins the list by itself
+            rec["items"] = {str(i): counts[i] for i in watch if counts.get(i)}
+            rec["invT"] = now
+            self._asked[aid] = now
+
+    def wants_inv(self, aid: str, now: int) -> bool:
+        """The controller is asked for its bag when the server has none of it (a restart, a new game) or the watch list changed."""
+        rec = self.it["last"].get(aid)
+        if rec is not None and rec.get("invT") and rec["invT"] >= self._ask_all:
+            return False
+        if now - self._asked.get(aid, -10 ** 15) < 60_000:      # asked a moment ago: the answer is on its way
+            return False
+        self._asked[aid] = now
+        return True
+
+    # -------- dashboard actions
+    def action(self, body: dict) -> dict:
+        it, act, now = self.it, body.get("action"), self.fl._now()
+        if act == "watch":
+            ids = body.get("ids") if isinstance(body.get("ids"), list) else []
+            good = [i for i in (_whole(v, 1, 99_999_999) for v in ids[:60]) if i is not None]
+            if not good or len(good) != len(ids):
+                return {"error": "bad ids"}
+            added = 0
+            for i in good:
+                if i not in it["watch"] and len(it["watch"]) < MAX_WATCH:
+                    it["watch"].append(i); added += 1
+            self._ask_all = now                                   # counts of the new ids come with the next bag report
+            self.fl._audit(f"보유 현황: 아이템 {added}개 추가")
+        elif act == "unwatch":
+            i = _whole(body.get("id"), 1, 99_999_999)
+            if i not in it["watch"]:
+                return {"error": "not watched"}
+            it["watch"].remove(i)
+            for rec in it["last"].values():
+                rec["items"].pop(str(i), None)
+            self.fl._audit(f"보유 현황: 아이템 {i} 제외")
+        elif act == "ko":
+            i = _whole(body.get("id"), 1, 99_999_999)
+            if i is None:
+                return {"error": "bad id"}
+            ko = _text(body.get("ko"), 60)
+            ent = it["names"].setdefault(str(i), {"en": ""})
+            if ko:
+                ent["ko"] = ko
+            else:
+                ent.pop("ko", None)
+        elif act == "auto":
+            it["auto"] = body.get("on") is True
+        elif act == "forget":
+            if it["last"].pop(str(body.get("aid")), None) is None:
+                return {"error": "no such game"}
+        else:
+            return {"error": "unknown action"}
+        self.fl._save()
+        return {"ok": True}
+
+    # -------- for the dashboard
+    def _prices(self) -> dict:
+        mk = getattr(self.fl, "market", None)
+        if mk is None:
+            return {}
+        if self._px[0] != mk.s["fetchedAt"]:
+            self._px = (mk.s["fetchedAt"], {row["n"].lower(): row for row in mk.s["items"]})
+        return self._px[1]
+
+    def view(self, now: int) -> dict:
+        it, px = self.it, self._prices()
+        for aid in [a for a, r in it["last"].items() if now - r["t"] > KEEP_MS]:
+            del it["last"][aid]
+        chars, meso = [], {"tower": 0, "workers": 0}
+        per = {i: {"tower": 0, "workers": 0, "holders": 0} for i in it["watch"]}
+        price_of = {}
+        for i in it["watch"]:
+            en = (it["names"].get(str(i)) or {}).get("en") or ""
+            price_of[i] = px.get(en.lower()) if en else None
+        for aid, r in it["last"].items():
+            side = "tower" if r["role"] == "tower" else "workers"
+            meso[side] += r["meso"] or 0
+            value = 0
+            for key, n in r["items"].items():
+                i = int(key)
+                if i in per:
+                    per[i][side] += n
+                    per[i]["holders"] += 1
+                    p = price_of.get(i)
+                    value += n * p["p"] if p else 0
+            chars.append({"aid": aid, "role": r["role"], "login": r["login"], "char": r["char"], "meso": r["meso"], "age": now - r["t"],
+                          "live": now - r["t"] < ALIVE_MS, "items": {k: v for k, v in r["items"].items() if int(k) in per},
+                          "value": value, "inv": bool(r.get("invT"))})
+        chars.sort(key=lambda c: (c["role"] != "tower", -(c["meso"] or 0), c["login"]))
+        items, items_value = [], 0
+        for i in it["watch"]:
+            ent = it["names"].get(str(i)) or {}
+            en, ko, p = ent.get("en") or "", ent.get("ko") or "", price_of[i]
+            auto_ko = "" if ko else (scroll_ko(en) or "")
+            total = per[i]["tower"] + per[i]["workers"]
+            value = total * p["p"] if p else None
+            items_value += value or 0
+            items.append({"id": i, "en": en, "ko": ko or auto_ko, "koAuto": bool(auto_ko), "total": total, "tower": per[i]["tower"], "workers": per[i]["workers"],
+                          "holders": per[i]["holders"], "value": value,
+                          "price": {k: p[k] for k in ("p", "p25", "p75", "ask", "sold") if k in p} if p else None})
+        items.sort(key=lambda r: (-(r["value"] or 0), -r["total"], r["en"]))
+        mk = getattr(self.fl, "market", None)
+        return {"meso": {"tower": meso["tower"], "workers": meso["workers"], "total": meso["tower"] + meso["workers"]},
+                "itemsValue": items_value, "grand": meso["tower"] + meso["workers"] + items_value, "items": items, "chars": chars[:600],
+                "live": sum(1 for c in chars if c["live"]), "n": len(chars), "auto": bool(it["auto"]), "names": len(it["names"]),
+                "priceAt": mk.s["fetchedAt"] if mk is not None else None, "priceSource": "maplestory-classic.com" if mk is not None else None}
