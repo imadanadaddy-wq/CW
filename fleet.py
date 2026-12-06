@@ -75,6 +75,7 @@ GATHER_SPREAD_MS = 60_000      # load spreading: each worker gets the gather com
 GATHER_CTL = 3                 # controllers from this version on know the `gather` action and report channel / map
 BOOT_GRACE_MS = 5 * 60_000     # after a server start, games without a seat are left alone this long (time to switch 수동 시험 back on)
 HOLD_CTL = 7                   # controllers from this version on report their meso and their bag (보유 현황)
+NAMES_CTL = 8                  # ... and from this one they also count the items the server lists by NAME, and send an equip's option lines
 HOLD_MAX_MIN = 60             # 수동 시험: the longest the server may be told not to close games (it ends by itself)
 TRADETEST_CTL = 4              # controllers from this version on know the `tradetest` action; a tower of this version reports its position + role
 XFER_CTL = 5                   # controllers from this version on know the `dropxfer` action; they also report x / y, and a tower loots when told to
@@ -1586,6 +1587,8 @@ class Fleet:
                 out["wantInv"] = True            # 보유 현황: the server has no bag of this game (a restart, a new game, a changed list)
             if want or body.get("event") is None:
                 out["invIds"] = self.hold.extra_ids()      # ... and which ids to count besides the scrolls (with every hello: once a minute)
+                if ctl >= NAMES_CTL:
+                    out["invNames"] = self.hold.extra_names()   # ... and the items wanted by name whose id no game has shown yet
         return out
 
     def _note_hold(self, aid: str, body: dict, now: int) -> None:

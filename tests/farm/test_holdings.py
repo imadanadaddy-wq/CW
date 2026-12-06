@@ -5,7 +5,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 from farm import FarmStore
 from fleet import Fleet
-from holdings import scroll_ko, SEED
+from holdings import scroll_ko, SEED, DEFAULT_NAMES
 from test_nopc import make
 
 
@@ -40,7 +40,7 @@ class Counting(unittest.TestCase):
     def test_the_owners_list_is_there_from_the_start(self):
         farm, fl, clock = setup()
         w = fl.public_state("wealth")["wealth"]
-        self.assertEqual({i["id"] for i in w["items"]}, set(SEED))
+        self.assertEqual({i["id"] for i in w["items"] if i["id"] is not None}, set(SEED))
         row = next(i for i in w["items"] if i["id"] == 2040002)
         self.assertEqual((row["en"], row["ko"], row["koAuto"], row["total"]), ("Hat Accuracy Scroll: Greater", "투구 명중 주문서 10%", True, 0))
         self.assertEqual(row["price"], {"p": 4000, "p25": 3400, "p75": 4999, "ask": 3999, "sold": 35008})      # matched by the English name
@@ -181,6 +181,94 @@ class Actions(unittest.TestCase):
         w = fl2.public_state("wealth")["wealth"]
         self.assertEqual((w["meso"]["total"], w["chars"][0]["items"], w["chars"][0]["login"]), (777, {"2040002": 7}, "user0@mail.com"))
         self.assertEqual(fl2.f["items"]["names"]["2000000"], {"en": "Red Potion", "ko": "빨간 포션"})
+
+
+class ByName(unittest.TestCase):
+    """Items wanted by name: shown from the start with their price, bound to the id the first report shows. No id is guessed."""
+    def test_the_21_run_items_are_listed_from_the_start_without_made_up_ids(self):
+        farm, fl, clock = setup()
+        fl.market.s["items"] += [{"n": "Pan Lid", "p": 180000, "p25": 120000, "p75": 239999, "sold": 11214}, {"n": "Earring INT Scroll: Intermediate", "p": 149999.5},
+                                 {"n": "Dagger Attack Scroll: Intermediate", "p": 699999}]
+        self.assertEqual(len(DEFAULT_NAMES), 20)                                        # Jane's 14 + 4 earring scrolls + Pan Lid + Work Gloves
+        w = fl.public_state("wealth")["wealth"]
+        pend = {i["en"]: i for i in w["items"] if i["id"] is None}
+        self.assertEqual(len(w["items"]), 23 + 10)                                      # 10 of the 20 names are in the owner's list already (by id): no second row
+        self.assertEqual(set(pend), {"One-Handed Blunt Weapon Attack Scroll: Intermediate", "Dagger Attack Scroll: Intermediate", "Crossbow Attack Scroll: Intermediate",
+                                     "Staff Magic Attack Scroll: Intermediate", "Earring INT Scroll: Intermediate", "Earring STR Scroll: Intermediate",
+                                     "Earring DEX Scroll: Intermediate", "Earring LUK Scroll: Intermediate", "Pan Lid", "Work Gloves"})
+        lid = pend["Pan Lid"]
+        self.assertEqual((lid["ko"], lid["koAuto"], lid["total"], lid["value"], lid["price"]["p"], lid["pending"]), ("냄비 뚜껑", True, 0, 0, 180000, True))
+        self.assertEqual((pend["Earring INT Scroll: Intermediate"]["ko"], pend["Work Gloves"]["ko"], pend["Work Gloves"]["price"], pend["Work Gloves"]["value"]),
+                         ("귀고리 지력 주문서 60%", "노가다 목장갑", None, None))
+        self.assertEqual(pend["Dagger Attack Scroll: Intermediate"]["ko"], "단검 공격력 주문서 60%")
+        self.assertEqual(w["itemsValue"], 0)
+
+    def test_a_reported_item_with_a_wanted_name_gets_its_id_even_with_auto_off(self):
+        farm, fl, clock = setup()
+        fl.market.s["items"] += [{"n": "Pan Lid", "p": 180000}, {"n": "Earring LUK Scroll: Intermediate", "p": 150000}]
+        fl.items_set({"action": "auto", "on": False})
+        fl.report(hb(100, meso=1, ctl=8, inv=[{"id": 91, "n": 2, "nm": "Pan Lid"}, {"id": 92, "n": 3, "nm": "Earring LUK Scroll: Intermediate"},
+                                               {"id": 93, "n": 1, "nm": "Some Other Scroll: Lesser"}]))
+        w = fl.public_state("wealth")["wealth"]
+        by = {i["en"]: i for i in w["items"]}
+        self.assertEqual((by["Pan Lid"]["id"], by["Pan Lid"]["total"], by["Pan Lid"]["value"]), (91, 2, 360000))
+        self.assertEqual((by["Earring LUK Scroll: Intermediate"]["id"], by["Earring LUK Scroll: Intermediate"]["value"]), (92, 450000))
+        self.assertNotIn("Some Other Scroll: Lesser", by)                               # auto is off and nobody asked for it
+        self.assertEqual(len([i for i in w["items"] if i["en"] == "Pan Lid"]), 1)        # the name row became the id row
+        self.assertEqual(w["itemsValue"], 810000)
+
+    def test_the_reply_names_what_to_count_by_name_only_to_new_scripts(self):
+        farm, fl, clock = setup()
+        clock.t += 61_000
+        r = fl.hello({"current": 100, "stage": "FIELD", "classes": ["Hero"], "ctl": 8, "role": "worker"})
+        self.assertEqual((r["invIds"], r["invNames"]), ([], ["pan lid", "work gloves"]))       # the scrolls need no naming: a controller sends those by itself
+        self.assertNotIn("invNames", fl.hello({"current": 101, "stage": "FIELD", "classes": ["Hero"], "ctl": 7, "role": "worker"}))
+        fl.report(hb(100, meso=1, ctl=8, inv=[{"id": 91, "n": 1, "nm": "Pan Lid"}]))
+        clock.t += 61_000
+        r = fl.hello({"current": 100, "stage": "FIELD", "classes": ["Hero"], "ctl": 8, "role": "worker"})
+        self.assertEqual((r["invIds"], r["invNames"]), ([91], ["work gloves"]))          # known now: asked for by its id
+
+    def test_names_can_be_added_and_taken_off_and_stay_off(self):
+        farm, fl, clock = setup()
+        for bad in ({"action": "watch", "names": []}, {"action": "watch", "names": ["123"]}, {"action": "watch", "names": [5]}, {"action": "unname", "name": "Nope"}):
+            self.assertIn("error", fl.items_set(bad), bad)
+        self.assertEqual(fl.items_set({"action": "watch", "names": ["Ilbi Throwing-Stars"]}), {"ok": True})
+        self.assertIn("ilbi throwing-stars", fl.hold.extra_names())
+        fl.report(hb(100, meso=1, ctl=8, inv=[{"id": 2000000, "n": 5, "nm": "Red Potion"}]))
+        fl.items_set({"action": "watch", "names": ["red potion"]})                      # its id is known from an earlier report: watched at once
+        self.assertIn(2000000, fl.f["items"]["watch"])
+        self.assertEqual(fl.items_set({"action": "unname", "name": "pan lid"}), {"ok": True})
+        self.assertNotIn("Pan Lid", {i["en"] for i in fl.public_state("wealth")["wealth"]["items"]})
+        fl.report(hb(100, meso=1, ctl=8, inv=[{"id": 91, "n": 1, "nm": "Work Gloves"}]))
+        fl.items_set({"action": "unwatch", "id": 91})                                    # taken off by its id: the name does not come back as an empty row
+        self.assertNotIn("Work Gloves", {i["en"] for i in fl.public_state("wealth")["wealth"]["items"]})
+        farm2 = FarmStore(None, clock=clock); farm2.s = json.loads(json.dumps(farm.s))
+        fl2 = Fleet(farm2); fl2.market = Prices()
+        names = {i["en"] for i in fl2.public_state("wealth")["wealth"]["items"]}
+        self.assertTrue("Pan Lid" not in names and "Work Gloves" not in names and "Ilbi Throwing-Stars" in names)      # ... also after a restart
+        fl2.items_set({"action": "watch", "names": ["Pan Lid"]})                         # the owner puts it back
+        self.assertIn("Pan Lid", {i["en"] for i in fl2.public_state("wealth")["wealth"]["items"]})
+
+    def test_a_state_saved_before_this_version_gets_the_names_once(self):
+        farm, fl, clock = setup()
+        it = fl.f["items"]
+        for k in ("wantNames", "skipNames", "namesV"):
+            it.pop(k)
+        farm2 = FarmStore(None, clock=clock); farm2.s = json.loads(json.dumps(farm.s))
+        fl2 = Fleet(farm2)
+        self.assertEqual(fl2.f["items"]["wantNames"], list(DEFAULT_NAMES))
+
+    def test_equips_that_differ_in_their_options_are_shown_apart(self):
+        farm, fl, clock = setup()
+        fl.market.s["items"] += [{"n": "Work Gloves", "p": 1999}]
+        fl.report(hb(100, meso=1, ctl=8, inv=[{"id": 91, "n": 3, "nm": "Work Gloves"}, {"id": 91, "n": 1, "nm": "Work Gloves", "o": "Critical Damage +1"},
+                                               {"id": 91, "n": 1, "nm": "Work Gloves", "o": "+2"}]))
+        fl.report({**TOWER, "ctl": 8, "meso": 5, "inv": [{"id": 91, "n": 2, "nm": "Work Gloves", "o": "Critical Damage +1"}]})
+        wg = next(i for i in fl.public_state("wealth")["wealth"]["items"] if i["en"] == "Work Gloves")
+        self.assertEqual((wg["total"], wg["tower"], wg["workers"], wg["value"]), (7, 2, 5, 7 * 1999))
+        self.assertEqual(wg["opts"], [{"o": "Critical Damage +1", "n": 3}, {"o": "+2", "n": 1}])
+        fl.report(hb(100, meso=1, ctl=8, inv=[{"id": 91, "n": 3, "nm": "Work Gloves"}]))                   # the special ones left this bag
+        self.assertEqual(next(i for i in fl.public_state("wealth")["wealth"]["items"] if i["en"] == "Work Gloves")["opts"], [{"o": "Critical Damage +1", "n": 2}])
 
 
 class Names(unittest.TestCase):
