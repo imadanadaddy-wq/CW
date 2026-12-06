@@ -248,6 +248,7 @@
   #view-wealth table { margin: 0; white-space: nowrap; } #view-wealth td.num, #view-wealth th.num { text-align: right; }
   #view-wealth .wl-edit { padding: 0 7px; font-size: 11px; border-radius: 6px; margin-left: 4px; color: var(--muted); background: transparent; border: 1px solid var(--line); cursor: pointer; }
   #view-wealth .wl-edit:hover { color: var(--text); border-color: var(--accent-2); }
+  #view-wealth .wl-opts { color: var(--accent-2); font-size: 11px; margin-top: 2px; }
   .gather-wrap { max-height: 320px; overflow: auto; margin-top: 8px; } #gather-box { margin-bottom: 16px; } #gather-box table { margin: 0; white-space: nowrap; }
   .list-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
   .lv-row { display: grid; grid-template-columns: minmax(0, 1.2fr) 70px minmax(60px, 1fr) 64px; gap: 10px; align-items: center; font-size: 13px; padding: 4px 0; }
@@ -498,7 +499,7 @@
       <div class="panel">
         <div class="list-head"><b>아이템 · 주문서</b><span class="fkv" id="wl-items-head"></span></div>
         <div class="farm-row">
-          <input id="wl-add" class="findin" type="text" autocomplete="off" inputmode="numeric" placeholder="아이템 ID 추가 (쉼표로 여러 개)" style="max-width:280px">
+          <input id="wl-add" class="findin" type="text" autocomplete="off" placeholder="아이템 ID 또는 게임 안 이름 (쉼표로 여러 개)" title="예: 2040002, Pan Lid — 이름은 게임에 보이는 영문 이름 그대로 넣어 주세요. 그 이름의 아이템을 가진 게임이 보고하면 ID가 저절로 붙어요." style="max-width:320px">
           <button type="button" id="wl-add-btn">추가</button>
           <label class="fkv" title="워커나 타워의 가방에서 이름에 Scroll이 들어간 아이템이 보이면 이 목록에 저절로 들어와요"><input type="checkbox" id="wl-auto" style="width:auto"> 주문서(이름에 Scroll)는 자동으로 추가</label>
           <label class="fkv">정렬 <select id="wl-sort"><option value="price">비싼 순 (시세)</option><option value="value">평가액 큰 순</option><option value="total">많이 가진 순</option><option value="name">이름 순</option></select></label>
@@ -2190,20 +2191,27 @@
     put("wl-head", w.n ? "게임 " + w.n + "개 · 지금 켜져 있는 것 " + w.live + "개" : "");
     put("wl-sum", card("메소 합계", w.meso.total) + card("타워 메소", w.meso.tower) + card("워커 메소", w.meso.workers) + card("아이템 평가액", w.itemsValue) + card("메소 + 아이템", w.grand, "big"));
     put("wl-note", (w.n ? "" : "아직 보고한 게임이 없어요. 워커 · 타워 스크립트가 v0.5.0 이상이어야 메소와 가방을 보내요.<br>") +
-      "메소는 5초마다, 가방은 바뀔 때마다 들어와요. 꺼진 게임은 마지막으로 본 값으로 합계에 남아요. 평가액 = 보유 수 × 시세(실제로 팔린 가격의 중앙값)" +
+      "메소는 5초마다, 가방은 바뀔 때마다 들어와요. 주문서가 아닌 아이템을 이름으로 세는 것(냄비 뚜껑 · 노가다 목장갑 등)과 장비 옵션 표시는 스크립트 v0.5.2부터예요. 꺼진 게임은 마지막으로 본 값으로 합계에 남아요. 평가액 = 보유 수 × 시세(실제로 팔린 가격의 중앙값)" +
       (w.priceSource ? " · 시세 출처 " + esc(w.priceSource) + (w.priceAt ? " (" + mktWhen(w.priceAt) + " 복사)" : " (아직 가져오기 전)") : "") + ". 시세가 없는 아이템은 평가액에서 빠져요.");
     if (document.activeElement !== $("wl-auto")) $("wl-auto").checked = !!w.auto;
     const have = w.items.filter((i) => i.total > 0).length;
-    put("wl-items-head", w.items.length + "개 추적 · 보유 중 " + have + "개 · 이름을 아는 아이템 " + w.names + "개");
+    const wait = w.items.filter((i) => i.id == null).length;
+    put("wl-items-head", w.items.length + "개 추적 · 보유 중 " + have + "개" + (wait ? " · ID 대기 " + wait + "개" : "") + " · 이름을 아는 아이템 " + w.names + "개");
     put("wl-items", w.items.length ? '<table class="fleet-table"><thead><tr><th>이름</th><th>게임 안 이름</th><th>ID</th><th class="num">합계</th><th class="num">타워</th><th class="num">워커</th><th class="num" title="이 아이템을 가진 캐릭터 수">보유 캐릭</th>' +
       '<th class="num" title="실제로 팔린 가격의 중앙값 (메소)">시세</th><th class="num" title="팔린 가격의 가운데 절반 (25% ~ 75%)">보통 범위</th><th class="num">평가액</th><th></th></tr></thead><tbody>' +
-      wlSorted(w.items).map((i) => '<tr data-id="' + i.id + '"><td><b>' + (i.ko ? esc(i.ko) : '<span class="c-dim">(이름 없음)</span>') + "</b>" + (i.koAuto ? ' <span class="fkv" title="영문 이름을 정해진 낱말 표로 옮긴 표시용 이름이에요. 게임의 공식 한글 이름이 아니에요.">자동</span>' : "") +
-        '<button type="button" class="wl-edit" data-act="ko" title="한글 이름 고치기">고치기</button></td><td class="fkv">' + esc(i.en || "-") + '</td><td class="fkv">' + i.id + '</td><td class="num"><b>' + wlNum(i.total) + '</b></td><td class="num">' + wlNum(i.tower) + '</td><td class="num">' + wlNum(i.workers) +
+      wlSorted(w.items).map((i) => { const byName = i.id == null;
+        const opts = (i.opts || []).map((o) => esc(o.o) + " ×" + wlNum(o.n)).join(" · ");
+        return "<tr" + (byName ? ' data-name="' + esc(i.en) + '"' : ' data-id="' + i.id + '"') + "><td><b>" + (i.ko ? esc(i.ko) : '<span class="c-dim">(이름 없음)</span>') + "</b>" +
+        (i.koAuto ? ' <span class="fkv" title="영문 이름을 정해진 낱말 표로 옮긴 표시용 이름이에요. 게임의 공식 한글 이름이 아니에요.">자동</span>' : "") +
+        (byName ? "" : '<button type="button" class="wl-edit" data-act="ko" title="한글 이름 고치기">고치기</button>') + '</td><td class="fkv">' + esc(i.en || "-") +
+        (opts ? '<div class="wl-opts" title="장비의 옵션 줄 / 성공한 주문서 수(+N)가 다른 것만 따로 세요. 표시가 없는 나머지는 옵션 줄이 없는 것이에요.">옵션: ' + opts + "</div>" : "") +
+        '</td><td class="fkv">' + (byName ? '<span class="c-dim" title="아직 어느 게임도 이 이름의 아이템을 보고하지 않아서 ID를 몰라요. 보고되면 저절로 붙어요.">대기</span>' : i.id) +
+        '</td><td class="num"><b>' + wlNum(i.total) + '</b></td><td class="num">' + wlNum(i.tower) + '</td><td class="num">' + wlNum(i.workers) +
         '</td><td class="num">' + i.holders + '</td><td class="num">' + (i.price ? "<b>" + man(i.price.p) + "</b>" : '<span class="c-dim">없음</span>') + '</td><td class="num fkv">' + (i.price && i.price.p25 != null && i.price.p75 != null ? man(i.price.p25) + " ~ " + man(i.price.p75) : "-") +
-        '</td><td class="num">' + (i.value == null ? "-" : "<b>" + man(i.value) + "</b>") + '</td><td><button type="button" class="wl-edit" data-act="unwatch" title="이 목록에서 빼요 (이름은 계속 기억해요)">제외</button></td></tr>').join("") + "</tbody></table>"
-      : '<div class="fkv">추적하는 아이템이 없어요. 위 칸에 아이템 ID를 넣어 추가해 주세요.</div>');
+        '</td><td class="num">' + (i.value == null ? "-" : "<b>" + man(i.value) + "</b>") + '</td><td><button type="button" class="wl-edit" data-act="unwatch" title="이 목록에서 빼요 (이름은 계속 기억해요)">제외</button></td></tr>'; }).join("") + "</tbody></table>"
+      : '<div class="fkv">추적하는 아이템이 없어요. 위 칸에 아이템 ID나 이름을 넣어 추가해 주세요.</div>');
     const nameOf = {};
-    w.items.forEach((i) => { nameOf[i.id] = i.ko || i.en || String(i.id); });
+    w.items.forEach((i) => { if (i.id != null) nameOf[i.id] = i.ko || i.en || String(i.id); });
     put("wl-chars-head", w.n + "개" + (w.n > w.chars.length ? " (앞 " + w.chars.length + "개 표시)" : ""));
     put("wl-chars", w.chars.length ? '<table class="fleet-table"><thead><tr><th>역할</th><th>계정</th><th>캐릭터</th><th class="num">메소</th><th>보유 아이템</th><th class="num">평가액</th><th>상태</th><th></th></tr></thead><tbody>' +
       w.chars.map((c) => { const list = Object.keys(c.items).map((k) => esc(nameOf[k] || k) + " ×" + wlNum(c.items[k]));
@@ -2220,26 +2228,31 @@
                  value: (a, b) => (b.value || 0) - (a.value || 0) || b.total - a.total || px(b) - px(a),
                  total: (a, b) => b.total - a.total || px(b) - px(a),
                  name: (a, b) => (a.ko || a.en).localeCompare(b.ko || b.en) }[how] || (() => 0);
-    return items.slice().sort((a, b) => by(a, b) || a.id - b.id);
+    return items.slice().sort((a, b) => by(a, b) || (a.id || 0) - (b.id || 0) || a.en.localeCompare(b.en));
   }
   $("wl-sort").addEventListener("change", wealthRender);
   async function wlCall(body, okText) {
     const msg = $("wl-msg");
     try {
       const r = await fleetPost("/api/fleet/items", body);
-      msg.textContent = r.error ? ({ "bad ids": "아이템 ID를 숫자로 넣어 주세요 (쉼표로 구분).", "not watched": "이미 목록에 없어요.", "no such game": "이미 지워졌어요." }[r.error] || r.error) : (okText || "");
+      msg.textContent = r.error ? ({ "bad ids": "아이템 ID(숫자)나 게임 안 이름을 넣어 주세요 (쉼표로 구분).", "not watched": "이미 목록에 없어요.", "no such game": "이미 지워졌어요." }[r.error] || r.error) : (okText || "");
     } catch (e) { msg.textContent = e.message; }
     setTimeout(() => { msg.textContent = ""; }, 6000);
   }
-  $("wl-add-btn").addEventListener("click", () => {
-    const ids = $("wl-add").value.split(/[\s,]+/).filter(Boolean).map(Number);
-    if (!ids.length || ids.some((n) => !Number.isInteger(n) || n < 1)) { $("wl-msg").textContent = "아이템 ID를 숫자로 넣어 주세요 (쉼표로 구분)."; return; }
-    wlCall({ action: "watch", ids }, "추가했어요. 보유 수는 다음 가방 보고 때(1분 안쪽) 들어와요.").then(() => { $("wl-add").value = ""; });
+  $("wl-add-btn").addEventListener("click", () => {            // numbers are item ids; anything else is a name as the game shows it (names have spaces: commas separate)
+    const ids = [], names = [];
+    $("wl-add").value.split(/[,\n]+/).map((t) => t.trim()).filter(Boolean).forEach((t) => {
+      if (/^[\d\s]+$/.test(t)) t.split(/\s+/).forEach((n) => ids.push(Number(n))); else names.push(t);
+    });
+    if (!(ids.length || names.length) || ids.some((n) => !Number.isInteger(n) || n < 1)) { $("wl-msg").textContent = "아이템 ID(숫자)나 게임 안 이름을 넣어 주세요 (쉼표로 구분)."; return; }
+    wlCall({ action: "watch", ids, names }, "추가했어요. 보유 수는 다음 가방 보고 때(1분 안쪽) 들어와요.").then(() => { $("wl-add").value = ""; });
   });
   $("wl-auto").addEventListener("change", () => wlCall({ action: "auto", on: $("wl-auto").checked }));
   $("wl-items").addEventListener("click", (event) => {
     const b = event.target.closest("button[data-act]"); if (!b) return;
-    const id = Number(b.closest("tr").dataset.id), it = ((fleet.state && fleet.state.wealth && fleet.state.wealth.items) || []).find((i) => i.id === id);
+    const tr = b.closest("tr");
+    if (tr.dataset.name) { wlCall({ action: "unname", name: tr.dataset.name }, "목록에서 뺐어요."); return; }      // listed by name, no id yet
+    const id = Number(tr.dataset.id), it = ((fleet.state && fleet.state.wealth && fleet.state.wealth.items) || []).find((i) => i.id === id);
     if (b.dataset.act === "unwatch") { wlCall({ action: "unwatch", id }, "목록에서 뺐어요."); return; }
     const ko = prompt("한글 이름 (" + (it && it.en ? it.en : id) + ")\n비워 두면 자동 이름으로 돌아가요.", it && !it.koAuto ? it.ko : "");
     if (ko !== null) wlCall({ action: "ko", id, ko });

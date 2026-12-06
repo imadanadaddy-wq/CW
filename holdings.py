@@ -8,6 +8,15 @@ them in its reply). Nothing else of the bag is sent. The server keeps
   - last:  per game the last meso and the counts of the watched items (kept after the game closes: the meso is still on the account).
 Prices come from the public price file (market.py), matched by the item's English name: that file has names, no ids.
 
+Items wanted BY NAME (wantNames): the list starts with what a 21-run always brings - the 14 weapon scrolls of the Lv 20 quest
+"Jane and the Mushroom" (one at random), the four Earring stat scrolls (Intermediate), Pan Lid and Work Gloves. Their item ids are not
+guessed: a name is shown with its price from the start (count 0) and gets its id the first time a game reports an item with that
+name. Names that do not say "Scroll" are told to the controllers (CTL 8), which count those items too.
+
+Equips: a controller also sends what the documented item fields say about each counted equip (its option lines `potentials` and the
+number of scrolls that worked on it), so two Work Gloves that differ there are shown apart. The SDK's bag item has NO stat fields
+(STR, critical damage ...): a bonus that is not in those fields cannot be told from the bag.
+
 Korean names: the game is English. For scrolls a Korean label is MADE from the English name with a fixed word list, in the form
 NiaDB uses for the ones it has translated ("Hat Accuracy Scroll: Greater" = "투구 명중 주문서 10%"). It is a display aid, marked as
 automatic in the dashboard, and the owner's own name always wins.
@@ -33,6 +42,18 @@ SEED = {                              # the owner's first list (id -> the name t
     2043701: "Wand Magic Attack Scroll: Intermediate", 2044401: "Polearm Attack Scroll: Intermediate",
     2040002: "Hat Accuracy Scroll: Greater", 2040810: "Gloves Accuracy Scroll: Greater",
 }                                     # ("Overall Armor DEF Scroll: Intermediate" was in the list without its id: it joins by itself when a game reports it)
+
+JANE_WEAPONS = ("One-Handed Sword", "One-Handed Axe", "One-Handed Blunt Weapon", "Dagger", "Two-handed Sword", "Two-handed Axe",
+                "Two-handed Blunt Weapon", "Spear", "Polearm", "Bow", "Crossbow", "Claw")
+DEFAULT_NAMES = (                     # shown from the start, by the name the game and the price file use (ids are learnt from the reports)
+    [f"{w} Attack Scroll: Intermediate" for w in JANE_WEAPONS]                                   # Lv 20 "Jane and the Mushroom": one of 14 at random
+    + ["Wand Magic Attack Scroll: Intermediate", "Staff Magic Attack Scroll: Intermediate"]
+    + [f"Earring {st} Scroll: Intermediate" for st in ("INT", "STR", "DEX", "LUK")]
+    + ["Pan Lid", "Work Gloves"])
+NAMES_V = 1                           # raised when DEFAULT_NAMES grows: the new names are added once (never one the owner took off)
+MAX_WANT = 200
+MAX_OPTS = 12                         # different option texts kept per item and game
+KO_FIXED = {"pan lid": "냄비 뚜껑", "work gloves": "노가다 목장갑"}       # display names for the non-scroll defaults (marked automatic, like the scroll labels)
 
 # ---- Korean label for a scroll name ("<equipment> <stat> Scroll: <tier>")
 TIER_KO = {"lesser": "100%", "intermediate": "60%", "greater": "10%", "chaos": "혼돈 10%"}
@@ -83,6 +104,14 @@ class Holdings:
             it = fl.f["items"] = {"names": {str(i): {"en": n} for i, n in SEED.items()}, "watch": list(SEED), "auto": True, "last": {}}
         it.setdefault("names", {}); it.setdefault("watch", []); it.setdefault("auto", True); it.setdefault("last", {})
         it.setdefault("skip", [])         # ids the owner took off the list: auto never puts them back
+        it.setdefault("wantNames", [])    # items wanted by name (see the top of the file)
+        it.setdefault("skipNames", [])    # names the owner took off (lowercase): a later default list does not bring them back
+        if (it.get("namesV") or 0) < NAMES_V:
+            have = {n.lower() for n in it["wantNames"]}
+            for n in DEFAULT_NAMES:
+                if n.lower() not in have and n.lower() not in it["skipNames"] and len(it["wantNames"]) < MAX_WANT:
+                    it["wantNames"].append(n)
+            it["namesV"] = NAMES_V
         self.it = it
         self._asked = {}                  # game id -> when it was last asked to send its bag again (memory only)
         self._ask_all = 0                 # the watch list changed at this time: every game sends its bag once more
@@ -105,7 +134,8 @@ class Holdings:
         if meso is not None:
             rec["meso"] = meso
         if isinstance(inv, list):
-            names, watch, counts = self.it["names"], self.it["watch"], {}
+            names, watch, counts, opts = self.it["names"], self.it["watch"], {}, {}
+            wanted = {n.lower() for n in self.it["wantNames"]}
             for row in inv[:MAX_INV]:
                 if not isinstance(row, dict):
                     continue
@@ -113,6 +143,9 @@ class Holdings:
                 if iid is None or n is None:
                     continue
                 counts[iid] = counts.get(iid, 0) + n
+                opt = _text(row.get("o"), 200)           # an equip's option lines / scroll count (several rows of one id may differ here)
+                if opt and n and (opt in opts.get(iid, {}) or len(opts.get(iid, {})) < MAX_OPTS):
+                    opts.setdefault(iid, {})[opt] = opts.get(iid, {}).get(opt, 0) + n
                 en = _text(row.get("nm"), 80)
                 if en:
                     ent = names.get(str(iid))
@@ -121,9 +154,11 @@ class Holdings:
                             names[str(iid)] = {"en": en}
                     elif ent.get("en") != en:
                         ent["en"] = en                   # the game's name wins over an older one
-                    if self.it["auto"] and iid not in watch and iid not in self.it["skip"] and len(watch) < MAX_WATCH and "scroll" in en.lower():
-                        watch.append(iid)                # 주문서: joins the list by itself
+                    if iid not in watch and iid not in self.it["skip"] and len(watch) < MAX_WATCH and (
+                            en.lower() in wanted or (self.it["auto"] and "scroll" in en.lower())):
+                        watch.append(iid)                # a name on the wanted list gets its id here; 주문서 joins the list by itself
             rec["items"] = {str(i): counts[i] for i in watch if counts.get(i)}
+            rec["opts"] = {str(i): opts[i] for i in watch if counts.get(i) and opts.get(i)}
             rec["invT"] = now
             self._asked[aid] = now
 
@@ -142,13 +177,25 @@ class Holdings:
         names = self.it["names"]
         return [i for i in self.it["watch"] if "scroll" not in ((names.get(str(i)) or {}).get("en") or "").lower()][:200]
 
+    def _bound(self) -> set:
+        """English names (lowercase) of the watched ids: a wanted name in here already has its id."""
+        names = self.it["names"]
+        return {((names.get(str(i)) or {}).get("en") or "").lower() for i in self.it["watch"]} - {""}
+
+    def extra_names(self) -> list:
+        """Wanted names a controller would not send by itself and that have no id yet (lowercase, as the controller compares them)."""
+        bound = self._bound()
+        return [n.lower() for n in self.it["wantNames"] if "scroll" not in n.lower() and n.lower() not in bound][:100]
+
     # -------- dashboard actions
     def action(self, body: dict) -> dict:
         it, act, now = self.it, body.get("action"), self.fl._now()
         if act == "watch":
             ids = body.get("ids") if isinstance(body.get("ids"), list) else []
+            raw = body.get("names") if isinstance(body.get("names"), list) else []
             good = [i for i in (_whole(v, 1, 99_999_999) for v in ids[:60]) if i is not None]
-            if not good or len(good) != len(ids):
+            named = [n for n in (_text(v, 80) for v in raw[:30]) if n and not n.isdigit()]
+            if len(good) != len(ids) or len(named) != len(raw) or not (good or named):
                 return {"error": "bad ids"}
             added = 0
             for i in good:
@@ -156,6 +203,19 @@ class Holdings:
                     it["skip"].remove(i)
                 if i not in it["watch"] and len(it["watch"]) < MAX_WATCH:
                     it["watch"].append(i); added += 1
+            have = {n.lower() for n in it["wantNames"]}
+            by_name = {(e.get("en") or "").lower(): int(k) for k, e in it["names"].items()}
+            for n in named:                                       # by name: counted as soon as a game reports an item called so
+                low = n.lower()
+                if low in it["skipNames"]:
+                    it["skipNames"].remove(low)
+                if low not in have and len(it["wantNames"]) < MAX_WANT:
+                    it["wantNames"].append(n); have.add(low); added += 1
+                i = by_name.get(low)                              # its id is already known from an earlier report
+                if i is not None and i not in it["watch"] and len(it["watch"]) < MAX_WATCH:
+                    if i in it["skip"]:
+                        it["skip"].remove(i)
+                    it["watch"].append(i)
             self._ask_all = now                                   # counts of the new ids come with the next bag report
             self.fl._audit(f"보유 현황: 아이템 {added}개 추가")
         elif act == "unwatch":
@@ -167,7 +227,14 @@ class Holdings:
                 it["skip"].append(i)                              # taken off by the owner: auto leaves it off
             for rec in it["last"].values():
                 rec["items"].pop(str(i), None)
+                (rec.get("opts") or {}).pop(str(i), None)
+            self._drop_name(((it["names"].get(str(i)) or {}).get("en") or ""))     # (or the name would come back as an empty row)
             self.fl._audit(f"보유 현황: 아이템 {i} 제외")
+        elif act == "unname":
+            name = _text(body.get("name"), 80)
+            if not self._drop_name(name):
+                return {"error": "not watched"}
+            self.fl._audit(f"보유 현황: 아이템 '{name}' 제외")
         elif act == "ko":
             i = _whole(body.get("id"), 1, 99_999_999)
             if i is None:
@@ -188,6 +255,15 @@ class Holdings:
         self.fl._save()
         return {"ok": True}
 
+    def _drop_name(self, name: str) -> bool:
+        it, low = self.it, (name or "").lower()
+        hit = [n for n in it["wantNames"] if n.lower() == low]
+        for n in hit:
+            it["wantNames"].remove(n)
+        if hit and low not in it["skipNames"] and len(it["skipNames"]) < 2000:
+            it["skipNames"].append(low)
+        return bool(hit)
+
     # -------- for the dashboard
     def _prices(self) -> dict:
         mk = getattr(self.fl, "market", None)
@@ -202,7 +278,7 @@ class Holdings:
         for aid in [a for a, r in it["last"].items() if now - r["t"] > KEEP_MS]:
             del it["last"][aid]
         chars, meso = [], {"tower": 0, "workers": 0}
-        per = {i: {"tower": 0, "workers": 0, "holders": 0} for i in it["watch"]}
+        per = {i: {"tower": 0, "workers": 0, "holders": 0, "opts": {}} for i in it["watch"]}
         price_of = {}
         for i in it["watch"]:
             en = (it["names"].get(str(i)) or {}).get("en") or ""
@@ -218,6 +294,8 @@ class Holdings:
                     per[i]["holders"] += 1
                     p = price_of.get(i)
                     value += n * p["p"] if p else 0
+                    for opt, k in ((r.get("opts") or {}).get(key) or {}).items():
+                        per[i]["opts"][opt] = per[i]["opts"].get(opt, 0) + k
             chars.append({"aid": aid, "role": r["role"], "login": r["login"], "char": r["char"], "meso": r["meso"], "age": now - r["t"],
                           "live": now - r["t"] < ALIVE_MS, "items": {k: v for k, v in r["items"].items() if int(k) in per},
                           "value": value, "inv": bool(r.get("invT"))})
@@ -226,12 +304,22 @@ class Holdings:
         for i in it["watch"]:
             ent = it["names"].get(str(i)) or {}
             en, ko, p = ent.get("en") or "", ent.get("ko") or "", price_of[i]
-            auto_ko = "" if ko else (scroll_ko(en) or "")
+            auto_ko = "" if ko else (scroll_ko(en) or KO_FIXED.get(en.lower()) or "")
             total = per[i]["tower"] + per[i]["workers"]
             value = total * p["p"] if p else None
             items_value += value or 0
             items.append({"id": i, "en": en, "ko": ko or auto_ko, "koAuto": bool(auto_ko), "total": total, "tower": per[i]["tower"], "workers": per[i]["workers"],
                           "holders": per[i]["holders"], "value": value,
+                          "opts": [{"o": o, "n": k} for o, k in sorted(per[i]["opts"].items(), key=lambda kv: (-kv[1], kv[0]))[:8]],
+                          "price": {k: p[k] for k in ("p", "p25", "p75", "ask", "sold") if k in p} if p else None})
+        bound = self._bound()
+        for n in it["wantNames"]:                                 # wanted by name, no game has reported one yet: shown with its price, count 0
+            if n.lower() in bound:
+                continue
+            p = px.get(n.lower())
+            ko = scroll_ko(n) or KO_FIXED.get(n.lower()) or ""
+            items.append({"id": None, "en": n, "ko": ko, "koAuto": bool(ko), "total": 0, "tower": 0, "workers": 0,
+                          "holders": 0, "value": 0 if p else None, "opts": [], "pending": True,
                           "price": {k: p[k] for k in ("p", "p25", "p75", "ask", "sold") if k in p} if p else None})
         items.sort(key=lambda r: (-(r["value"] or 0), -r["total"], r["en"]))
         mk = getattr(self.fl, "market", None)

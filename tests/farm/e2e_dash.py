@@ -392,15 +392,31 @@ try:
         pg.click("#mkt-refresh"); pg.wait_for_selector("#mkt-msg:has-text('꺼져')")
         check(True, "시세: the fetch-now button says the copying is switched off (MARKET_URL empty in this test)")
         # ---- 보유: meso + watched items of the reporting games, with prices ----
-        api("/api/fleet/report", {"pc": 1, "role": "tower", "event": "heartbeat", "account": 999, "stage": "FIELD", "ctl": 7, "charName": "Tower", "meso": 2000000,
-                                  "inv": [{"id": 2040002, "n": 4, "nm": "Hat Accuracy Scroll: Greater"}, {"id": 2040002, "n": 3, "nm": "Hat Accuracy Scroll: Greater"}, {"id": 2000000, "n": 9, "nm": "<i id=inj2>Potion</i>"}]})
+        api("/api/fleet/report", {"pc": 1, "role": "tower", "event": "heartbeat", "account": 999, "stage": "FIELD", "ctl": 8, "charName": "Tower", "meso": 2000000,
+                                  "inv": [{"id": 2040002, "n": 4, "nm": "Hat Accuracy Scroll: Greater"}, {"id": 2040002, "n": 3, "nm": "Hat Accuracy Scroll: Greater"}, {"id": 2000000, "n": 9, "nm": "<i id=inj2>Potion</i>"},
+                                          {"id": 91, "n": 1, "nm": "Work Gloves"}, {"id": 91, "n": 2, "nm": "Work Gloves", "o": "Critical Damage +1 <b id=inj3>x</b>"}]})
         pg.click('button[data-view="wealth"]'); pg.wait_for_selector("#wl-chars tbody tr")
         cards = pg.inner_text("#wl-sum")
         check("2,000,000" in cards and "28,000" in cards and "2,028,000" in cards and "200만" in cards and "2.8만" in cards and "203만" in cards,
               "보유: meso, item value (7 x 4,000) and their sum are shown, in 만 units with the exact number below")
         row = pg.locator('#wl-items tr[data-id="2040002"]').inner_text()
         check("투구 명중 주문서 10%" in row and "자동" in row and "Hat Accuracy Scroll: Greater" in row and "4,000" in row and "2.8만" in row, "보유: the scroll with its Korean label, count, price and value")
-        check(pg.locator("#wl-items tbody tr").count() == 23 and pg.locator("#wl-items tbody tr").first.get_attribute("data-id") == "2040002", "보유: the owner's 23 scrolls are listed, the dearest first (items without a price last)")
+        check(pg.locator("#wl-items tbody tr").count() == 33 and pg.locator("#wl-items tbody tr").first.get_attribute("data-id") == "2040002",
+              "보유: the owner's 23 scrolls + the 21-run items that have no id yet are listed, the dearest first (items without a price last)")
+        lid = pg.locator('#wl-items tr[data-name="Pan Lid"]').inner_text()
+        check("냄비 뚜껑" in lid and "자동" in lid and "대기" in lid and pg.locator('#wl-items tr[data-name="Pan Lid"] button[data-act="ko"]').count() == 0
+              and "귀고리 지력 주문서 60%" in pg.inner_text('#wl-items tr[data-name="Earring INT Scroll: Intermediate"]')
+              and "단검 공격력 주문서 60%" in pg.inner_text('#wl-items tr[data-name="Dagger Attack Scroll: Intermediate"]'),
+              "보유: Pan Lid, the earring scrolls and Jane's scrolls are listed by name before any game has one (ID: 대기)")
+        wg = pg.locator('#wl-items tr[data-id="91"]').inner_text()
+        check("노가다 목장갑" in wg and "Work Gloves" in wg and "옵션: Critical Damage +1 <b id=inj3>x</b> ×2" in wg and pg.locator("#inj3").count() == 0
+              and pg.locator('#wl-items tr[data-name="Work Gloves"]').count() == 0 and "ID 대기 9개" in pg.inner_text("#wl-items-head"),
+              "보유: a reported Work Gloves took the name's row (with its id), and the ones with an option line are shown apart, as text")
+        pg.fill("#wl-add", "Ilbi Throwing-Stars, 2000001"); pg.click("#wl-add-btn"); pg.wait_for_selector('#wl-items tr[data-name="Ilbi Throwing-Stars"]')
+        check(pg.locator('#wl-items tr[data-id="2000001"]').count() == 1, "보유: the add box takes names and ids together")
+        pg.click('#wl-items tr[data-name="Ilbi Throwing-Stars"] button[data-act="unwatch"]'); pg.wait_for_selector('#wl-items tr[data-name="Ilbi Throwing-Stars"]', state="detached")
+        pg.click('#wl-items tr[data-id="2000001"] button[data-act="unwatch"]'); pg.wait_for_selector('#wl-items tr[data-id="2000001"]', state="detached")
+        check(True, "보유: a name row and an id row can be taken off")
         chars = pg.inner_text("#wl-chars")
         check("타워" in chars and "Tower" in chars and "200만" in chars and "투구 명중 주문서 10% ×7" in chars and "켜짐" in chars, "보유: the tower's row with its meso and items")
         pg.fill("#wl-add", "2000000"); pg.click("#wl-add-btn"); pg.wait_for_selector('#wl-items tr[data-id="2000000"]')

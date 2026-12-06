@@ -24,8 +24,9 @@ def game(role="worker"):
     return g
 
 
-def run(g, seconds, want=False, ids=None):
-    ans = json.dumps({"cmd": IDLE, "ops": [], **({"wantInv": True} if want else {}), **({"invIds": ids} if ids is not None else {})})
+def run(g, seconds, want=False, ids=None, names=None):
+    ans = json.dumps({"cmd": IDLE, "ops": [], **({"wantInv": True} if want else {}), **({"invIds": ids} if ids is not None else {}),
+                      **({"invNames": names} if names is not None else {})})
     for _ in range(int(seconds * 10)):
         g.lua.globals().step(100, ans)
 
@@ -66,6 +67,34 @@ run(g, 130, ids=[2000000, 4010000])
 check(len([b for b in g.beats() if "inv" in b]) == n + 1, "the same list again (any order): nothing is sent again")
 run(g, 70, ids=[])
 check(len([b["inv"] for b in g.beats() if "inv" in b][-1]) == 2, "the list is empty again: back to the scrolls only")
+
+# ---- items the server lists by name (their id is not known yet), and what the documented fields say about an equip
+g = game()
+g.lua.execute("""
+W.bag[#W.bag + 1] = { id = 91, position = 2, count = 1, tab_id = 1, name = "Pan Lid", potentials = {}, current_upgrade_count = 0 }
+W.bag[#W.bag + 1] = { id = 92, position = 3, count = 1, tab_id = 1, name = "Work Gloves", potentials = {}, current_upgrade_count = 0 }
+W.bag[#W.bag + 1] = { id = 92, position = 4, count = 1, tab_id = 1, name = "Work Gloves" }
+W.bag[#W.bag + 1] = { id = 92, position = 5, count = 1, tab_id = 1, name = "Work Gloves", potentials = { "Critical Damage +1", "" }, current_upgrade_count = 0 }
+W.bag[#W.bag + 1] = { id = 92, position = 6, count = 1, tab_id = 1, name = "Work Gloves", potentials = { "Critical Damage +1" }, current_upgrade_count = 2 }
+""")
+run(g, 12, names=[])
+n = len([b for b in g.beats() if "inv" in b])
+check(all(r["id"] not in (91, 92) for r in [b["inv"] for b in g.beats() if "inv" in b][-1]), "no names from the server: equips stay out, as before")
+run(g, 70, names=["Pan Lid", "work gloves", 5, ""])
+invs = [b["inv"] for b in g.beats() if "inv" in b]
+rows = [r for r in invs[-1] if r["id"] in (91, 92)]
+check(len(invs) == n + 1 and rows == [{"id": 91, "n": 1, "nm": "Pan Lid"}, {"id": 92, "n": 2, "nm": "Work Gloves"},
+                                      {"id": 92, "n": 1, "nm": "Work Gloves", "o": "Critical Damage +1"}, {"id": 92, "n": 1, "nm": "Work Gloves", "o": "Critical Damage +1 / +2"}],
+      f"named items are counted (any letter case), and equips of one id that differ in option lines / scroll count are sent apart ({rows})")
+check(len(invs[-1]) == 6 and not any("o" in r for r in invs[-1] if r["id"] not in (91, 92)), "scrolls are sent as before, without an option text")
+run(g, 130, names=["work gloves", "PAN LID"])
+check(len([b for b in g.beats() if "inv" in b]) == n + 1, "the same names again (any order, any case): nothing is sent again")
+g.lua.execute("W.bag[#W.bag].current_upgrade_count = 3")
+run(g, 70, names=["work gloves", "PAN LID"])
+last = [b["inv"] for b in g.beats() if "inv" in b]
+check(len(last) == n + 2 and {"id": 92, "n": 1, "nm": "Work Gloves", "o": "Critical Damage +1 / +3"} in last[-1], "a scroll worked on one of them: the bag is sent again")
+run(g, 70, names=[])
+check(all(r["id"] not in (91, 92) for r in [b["inv"] for b in g.beats() if "inv" in b][-1]), "the names are gone from the reply: back to the scrolls only")
 
 g = game(role="tower")
 run(g, 12)

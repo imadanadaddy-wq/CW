@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Controller",
-    version = "0.5.1",
+    version = "0.5.2",
     author = "VXNQR",
     description = "Account cycle controller: create char, job profile, level to target, WAIT, switch account. Reports to the local dashboard.",
     load = true,
@@ -18,11 +18,13 @@ local RETRY_MS      = 10000
 local ROLE          = "worker"                            -- "worker" = a farm session (follows the server's commands, closes when told).
                                                          -- "tower"  = the game that only reads/edits profiles for the dashboard: it NEVER follows
                                                          -- finish / switch / level / rest commands, so the server cannot close it. Set "tower" on the tower's script only.
-local CTL           = 7                                   -- what this script can do, told to the server: 2 = knows the `update` op, 3 = also the `gather` action,
+local CTL           = 8                                   -- what this script can do, told to the server: 2 = knows the `update` op, 3 = also the `gather` action,
                                                          -- 4 = also the `tradetest` action; the tower reports its own position (집결 can follow it);
                                                          -- 5 = also the `dropxfer` action, x / y in the position, and a tower that picks up when told to;
                                                          -- 6 = dropxfer can also drop meso (through the game's own "how many will you drop" window);
                                                          -- 7 = reports its meso and its bag (보유 현황)
+                                                         -- 8 = the bag report also counts the items the server lists by name, and says what
+                                                         --     the documented fields tell about an equip (option lines, scrolls that worked)
 local GATHER_RETRY_MS  = 15000                            -- 집결: a channel change / rush is asked again no sooner than this (+ up to GATHER_JITTER_MS)
 local GATHER_JITTER_MS = 5000
 local GATHER_CH_TRIES  = 6                                -- channel changes asked before the worker reports a failure
@@ -174,6 +176,7 @@ local st = {
     cmd = nil,            -- latest command from the server
     inflight = false, inflight_at = 0,
     inv_ids = {}, inv_ids_sig = "",        -- 보유 현황: item ids the server wants counted besides the scrolls (from its reply)
+    inv_names = {}, inv_names_sig = "",    -- ... and item names (lowercase) it wants counted while their id is not known yet
     inv_checked = -1e9, inv_sent = -1e9, inv_sig = nil, inv_want = false,   -- 보유 현황: when the bag was last looked at / sent, what was sent, the server asked for it
     sent_hello = false, last_hello = -1e9, last_hb = -1e9,
     due = {},             -- throttle timestamps by key
@@ -358,6 +361,17 @@ local function post(path, body)
             local sig = table.concat(parts, ",")
             if sig ~= st.inv_ids_sig then st.inv_ids, st.inv_ids_sig, st.inv_want = ids, sig, true end   -- the list changed: the bag is sent again
         end
+        if ok and type(data) == "table" and type(data.invNames) == "table" then                  -- ... and these names (Pan Lid, Work Gloves ...)
+            local names, parts = {}, {}
+            for _, v in ipairs(data.invNames) do
+                if type(v) == "string" and v ~= "" and #v <= 80 and not names[string.lower(v)] and #parts < 100 then
+                    names[string.lower(v)] = true; parts[#parts + 1] = string.lower(v)
+                end
+            end
+            table.sort(parts)
+            local sig = table.concat(parts, "|")
+            if sig ~= st.inv_names_sig then st.inv_names, st.inv_names_sig, st.inv_want = names, sig, true end
+        end
     end)
     return true
 end
@@ -404,6 +418,22 @@ end
 -- item id, when it changed (looked at once a minute), when the server asks, and at least every ten minutes. Potions, ores and
 -- everything else stay out, so ordinary hunting changes nothing here. Returns the signature when the bag is in this report.
 local INV_LOOK_MS, INV_RESEND_MS, INV_MAX_IDS = 60000, 600000, 400
+-- What the documented item fields say about ONE equip: its option lines (`potentials`, up to 7 strings) and how many scrolls worked
+-- on it (`current_upgrade_count`). The SDK's bag item has no stat fields (STR, critical damage ...), so a bonus that is not in
+-- these two cannot be seen from the bag. "" for anything that is not an equip or has neither.
+local function equip_note(it)
+    if it.tab_id ~= 1 then return "" end
+    local parts = {}
+    if type(it.potentials) == "table" then
+        for i = 1, 7 do
+            local line = it.potentials[i]
+            if type(line) == "string" and line ~= "" then parts[#parts + 1] = string.sub(line, 1, 40) end
+        end
+    end
+    local up = it.current_upgrade_count
+    if type(up) == "number" and up >= 1 and up < 100 then parts[#parts + 1] = "+" .. tostring(math.floor(up)) end
+    return table.concat(parts, " / ")
+end
 local function add_wealth(body, stage)
     if not FLEET or stage ~= core.stage.FIELD then return nil end
     local p = core.object_manager.get_local_player()
@@ -421,19 +451,22 @@ local function add_wealth(body, stage)
     local by, order = {}, {}
     for _, it in ipairs(list) do
         local nm = type(it) == "table" and type(it.name) == "string" and it.name or nil
-        if type(it) == "table" and type(it.id) == "number" and (st.inv_ids[it.id] or (nm and string.find(string.lower(nm), "scroll", 1, true))) then
-            local e = by[it.id]
+        local low = nm and string.lower(nm) or nil
+        if type(it) == "table" and type(it.id) == "number" and (st.inv_ids[it.id] or (low and (st.inv_names[low] or string.find(low, "scroll", 1, true)))) then
+            local note = equip_note(it)
+            local key = tostring(it.id) .. "\1" .. note          -- equips of one id that differ in their options are counted apart
+            local e = by[key]
             if not e and #order < INV_MAX_IDS then
-                e = { id = it.id, n = 0, nm = nm and string.sub(nm, 1, 80) or nil }
-                by[it.id] = e
+                e = { id = it.id, n = 0, nm = nm and string.sub(nm, 1, 80) or nil, o = note ~= "" and note or nil }
+                by[key] = e
                 order[#order + 1] = e
             end
             if e then e.n = e.n + (type(it.count) == "number" and it.count > 0 and it.count or 1) end
         end
     end
-    table.sort(order, function(a, b) return a.id < b.id end)
+    table.sort(order, function(a, b) if a.id ~= b.id then return a.id < b.id end; return (a.o or "") < (b.o or "") end)
     local parts = {}
-    for i, e in ipairs(order) do parts[i] = tostring(e.id) .. ":" .. tostring(e.n) end
+    for i, e in ipairs(order) do parts[i] = tostring(e.id) .. ":" .. tostring(e.n) .. (e.o and ("(" .. e.o .. ")") or "") end
     local sig = table.concat(parts, ",")
     if st.inv_want or sig ~= st.inv_sig or t - st.inv_sent >= INV_RESEND_MS then
         body.inv = order
