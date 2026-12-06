@@ -418,7 +418,7 @@ class DailyHours(unittest.TestCase):
         self.assertFalse(fl._can_play(login, clock.t))                              # ... and nothing more that UTC day
         self.assertTrue(fl._can_play(login, (clock.t // DAY + 1) * DAY + 1))
 
-    def test_wait_account_plays_two_to_three_hours_per_utc_day(self):
+    def test_wait_account_plays_two_to_four_hours_per_utc_day(self):
         farm, fl, clock, slot = self._seat()
         cur, login, pid = self._start(fl, clock, slot)
         a = farm.s["accounts"][str(pid)]
@@ -428,7 +428,7 @@ class DailyHours(unittest.TestCase):
             clock.t = (clock.t // DAY + 1) * DAY + 60_000                           # a new UTC day
             cur = self._open_block(fl, clock, slot, login, left=4 * HOUR)
             cap = fl._day_cap(a, login, clock.t)
-            self.assertTrue(120 * 60_000 <= cap <= 180 * 60_000, cap)
+            self.assertTrue(120 * 60_000 <= cap <= 240 * 60_000, cap)
             self.assertEqual(cap, fl._day_cap(a, login, clock.t + HOUR))            # fixed for the day
             fl.report({"pc": 1, "event": "heartbeat", "account": pid, "stage": "FIELD", "level": 16, "charName": "Abc"})
             t0 = clock.t

@@ -22,6 +22,7 @@ MAGE_KEYWORDS = ["mage", "wizard", "bishop", "evan", "luminous", "illium", "kann
 DEFAULT_SETTINGS = {
     "targetLevel": 15,
     "runTarget": 21,              # READY (ON) accounts: new character, this level, class chosen by the server and pinned for the run
+    "runsPerAccount": 2,          # 21-runs per account: slots 2 and 3 (the 15-level main keeps slot 1). After the last one the account holds
     "waitHours": 72,
     "restMinMinutes": 60,         # single-client mode only (PC_ID = 0): one rest-run of this length
     "restMaxMinutes": 180,
@@ -29,7 +30,7 @@ DEFAULT_SETTINGS = {
     "tailMinMinutes": 60,         # after reaching targetLevel the account plays this much longer (random between the two), then stops
     "tailMaxMinutes": 120,
     "waitDayMinMinutes": 120,     # a WAIT account plays about this much per day (random between the two, fixed per account and day)
-    "waitDayMaxMinutes": 180,
+    "waitDayMaxMinutes": 240,
     "readyDayHours": 8,           # a READY account (21-run) plays at most this much per day; also the ceiling for a NEW account
     "classMode": "random",        # random | fixed
     "fixedClass": "",
@@ -299,13 +300,19 @@ class FarmStore:
         self._log("info", f"level {a['level']} reached -> WAIT for {self.s['settings']['waitHours']}h", a["id"])
 
     def _finish_run(self, a: dict) -> None:
-        """21 reached. Storage and deleting the character are NOT automated yet: the account holds (runDone) until "next_run"."""
+        """21 reached. While the account has done fewer than runsPerAccount runs the next one starts by itself (a new character in the
+        next empty slot, a new class). After the last one the slots are full: the account holds (runDone) until "next_run"."""
         run = a["run"]
         run["doneAt"] = self._now()
-        a.update(activity="idle", runDone=True, runs=a.get("runs", 0) + 1, lastRun=run, run=None, fails=0,
-                 note="21-run done - storage/delete by hand, then 'next run'")
+        n, most = a.get("runs", 0) + 1, self.s["settings"]["runsPerAccount"]
         a["cycles"] += 1
-        self._log("info", f"21-run #{run['n']} ({run['class']}) reached level {a['level']} -> holding for 'next run'", a["id"])
+        if n < most:
+            a.update(activity="idle", runDone=False, runs=n, lastRun=run, run=None, fails=0, note="", needCreate=True, charName=None, level=None)
+            self._log("info", f"21-run #{run['n']} ({run['class']}) reached level {run['target']} -> next run ({n}/{most} done)", a["id"])
+            return
+        a.update(activity="idle", runDone=True, runs=n, lastRun=run, run=None, fails=0,
+                 note=f"21-run {n}/{most} done - slots full, holding")
+        self._log("info", f"21-run #{run['n']} ({run['class']}) reached level {a['level']} -> slots full ({n}/{most}), holding", a["id"])
 
     @staticmethod
     def _fresh(a: dict) -> None:
@@ -497,7 +504,7 @@ class FarmStore:
                 except (TypeError, ValueError):
                     return default
 
-            for key, lo, hi in (("targetLevel", 2, 300), ("runTarget", 2, 300), ("waitHours", 0, 1000), ("restMinMinutes", 1, 1440),
+            for key, lo, hi in (("targetLevel", 2, 300), ("runTarget", 2, 300), ("runsPerAccount", 1, 10), ("waitHours", 0, 1000), ("restMinMinutes", 1, 1440),
                                 ("restMaxMinutes", 1, 1440), ("maxFails", 1, 20), ("tailMinMinutes", 0, 1440), ("tailMaxMinutes", 0, 1440),
                                 ("waitDayMinMinutes", 0, 1440), ("waitDayMaxMinutes", 0, 1440), ("readyDayHours", 1, 24)):
                 if key in body:

@@ -1393,6 +1393,7 @@
       '<div class="f"><label>목표 레벨</label><input id="fs-target" type="number" value="' + st.targetLevel + '"></div>' +
       '<div class="f"><label>WAIT → ON (시간)</label><input id="fs-wait" type="number" value="' + st.waitHours + '"></div>' +
       '<div class="f"><label>21런 목표 레벨 (READY)</label><input id="fs-run" type="number" value="' + st.runTarget + '"></div>' +
+      '<div class="f"><label>계정당 21런 횟수 (슬롯 2 · 3)</label><input id="fs-runs" type="number" min="1" max="10" value="' + st.runsPerAccount + '"></div>' +
       '<div class="f"><label>목표 달성 뒤 더 플레이 최소 (분)</label><input id="fs-tmin" type="number" value="' + st.tailMinMinutes + '"></div>' +
       '<div class="f"><label>목표 달성 뒤 더 플레이 최대 (분)</label><input id="fs-tmax" type="number" value="' + st.tailMaxMinutes + '"></div>' +
       '<div class="f"><label>WAIT 하루 플레이 최소 (분 · UTC 0시 기준)</label><input id="fs-wmin" type="number" value="' + st.waitDayMinMinutes + '"></div>' +
@@ -1412,7 +1413,7 @@
     try {
       await farmPost("/api/farm/settings", {
         classMode: $("fs-mode").value, fixedClass: $("fs-fixed").value, excluded,
-        targetLevel: $("fs-target").value, waitHours: $("fs-wait").value, runTarget: $("fs-run").value,
+        targetLevel: $("fs-target").value, waitHours: $("fs-wait").value, runTarget: $("fs-run").value, runsPerAccount: $("fs-runs").value,
         tailMinMinutes: $("fs-tmin").value, tailMaxMinutes: $("fs-tmax").value, waitDayMinMinutes: $("fs-wmin").value,
         waitDayMaxMinutes: $("fs-wmax").value, readyDayHours: $("fs-rday").value,
         maxFails: $("fs-fails").value, finishAction: $("fs-finish").value,
@@ -1891,7 +1892,7 @@
     if (box.hidden) box.hidden = false;
     const hasBad = g.accounts.some((m) => m.bad), short = g.accounts.length < 3;
     const accts = g.accounts.map((m) => '<span class="' + (m.bad ? "c-bad" : "") + '" title="' + esc(m.login) + '">' + esc(m.login) + (m.bad ? " (" + (STATE_KO[m.state] || "밴") + ")" : "") + (m.match === "ok" ? "" : ' <span class="c-warn" title="Violet 프로필을 못 찾았어요">⚠</span>') +
-      '</span><button type="button" class="mini" data-act="' + (m.bad ? "unban" : "ban") + '" data-login="' + esc(m.login) + '">' + (m.bad ? "밴 해제" : "밴") + '</button>' + (m.run ? ' <span class="c-warn" title="서버가 고른 직업(런 동안 고정)">21런 #' + m.run.n + ' ' + esc(m.run.class) + (m.runDone ? ' · 완료' : '') + '</span>' : '') + (m.runDone ? '<button type="button" class="mini" data-act="next_run" data-acct="' + esc(m.acctId) + '" title="창고/삭제를 직접 한 뒤 눌러요. 서버가 새 직업을 고르고 새 캐릭터로 21런을 시작해요">다음 런</button>' : '') + (m.bad ? "" : '<button type="button" class="mini" data-act="force" data-login="' + esc(m.login) + '" title="스케줄과 상관없이 Firefox가 지금 Launch를 눌러요">지금 켜기</button>')).join("<br>");
+      '</span><button type="button" class="mini" data-act="' + (m.bad ? "unban" : "ban") + '" data-login="' + esc(m.login) + '">' + (m.bad ? "밴 해제" : "밴") + '</button>' + (m.run ? ' <span class="c-warn" title="서버가 고른 직업(런 동안 고정)">21런 #' + m.run.n + ' ' + esc(m.run.class) + (m.runDone ? ' · 완료' : '') + '</span>' : '') + (m.runDone ? '<button type="button" class="mini" data-act="next_run" data-acct="' + esc(m.acctId) + '" title="슬롯이 다 차서 멈춘 계정이에요. 빈 슬롯을 만든 뒤 누르면 서버가 새 직업을 고르고 새 캐릭터로 21런을 한 번 더 해요">다음 런</button>' : '') + (m.bad ? "" : '<button type="button" class="mini" data-act="force" data-login="' + esc(m.login) + '" title="스케줄과 상관없이 Firefox가 지금 Launch를 눌러요">지금 켜기</button>')).join("<br>");
     const opts = g.freeProxies.map((x) => "<option>" + esc(x) + "</option>").join("");
     put("group-detail",
       '<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b style="font-size:15px">그룹 ' + esc(g.name) + "</b>" +
