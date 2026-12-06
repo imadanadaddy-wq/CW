@@ -34,11 +34,20 @@ GAP_MAX_MS = 15 * 60_000
 WEB_ALIVE_MS = 180_000           # the browser agent reports about once a minute
 ALIVE_MS = 30_000                # a client counts as alive if it reported within this time
 LAUNCH_RETRY_MS = 120_000
+SPREAD_MIN_MS = 3_000            # load spreading (Violet rate limits: 5 requests at once, then 1 per second): every seat's
+SPREAD_MAX_MS = 60_000           # launch / close is moved by a fixed per-account, per-day delay between these two
+PROV_GAP_MIN_MS = 15_000         # same for profile / proxy requests handed to a tower: never two in the same moment
+PROV_GAP_MAX_MS = 75_000
+CTL_GRACE_MS = 300_000           # a profile the site shows as active should have a reporting controller after this long
+WEB_TRY_ALERT = 3                # this many Launch presses without the site showing the profile active -> alert, slower retries
+WEB_RETRY_SLOW_MS = 600_000
+ISSUED_KEEP_MS = 3_600_000
 LAUNCH_VIA_WEB = True            # first launches are pressed by the Firefox agent (the tower's core.game_profiles.launch answers ok but starts nothing)
 WEB_LAUNCH_MAX = 3               # Launch clicks handed to the browser agent per report
 HALT_BANS = 5                    # this many NEW bans within HALT_WINDOW_MS stops everything
 HALT_WINDOW_MS = 3_600_000
 PROV_PER_HOUR = 25               # Violet: >30 profile creates (or >30 proxy creates) per account per hour -> rate_limited
+PROV_MAX_TRY = 5                 # a profile that was asked for this often without success is left alone until provisioning is started again
 PROV_MAX_PROFILES = 495          # Violet: 500 profiles per account
 MAX_OPS = 5                      # Violet allows 5 requests at once, then 1 per second
 MAX_PROFILES = 600
@@ -104,6 +113,14 @@ def locate(seed: str, offset: int, now: int) -> dict:
     return {"cur": cur, "next": nxt}
 
 
+@lru_cache(maxsize=8192)
+def spread_ms(seed: str, login: str, day: int, lo: int = SPREAD_MIN_MS, hi: int = SPREAD_MAX_MS) -> int:
+    """A fixed delay for one account on one day (same after a restart). Not uniform: most are short, a few are long, so many
+    seats that become due in the same moment (shift boundary, server restart, halt resume) send their requests one after another."""
+    u = random.Random(f"{seed}:spread:{login}:{day}").random()
+    return lo + int((hi - lo) * u * u)
+
+
 def clean_proxy(value) -> str:
     text = str(value or "").strip()
     return text if PROXY_RE.match(text) else ""
@@ -117,13 +134,17 @@ def bare_login(profile_name: str) -> str:
     return m.group(1) if m else profile_name
 
 
+MASK_RE = re.compile(r"^([^*@\s]*)\*{2,}@([^*@\s]+)$")      # head, two or more stars, full domain
+
+
 def mask_match(profile_name: str, login: str) -> bool:
-    """Violet masks unnamed profiles as 'ab***@example.com'."""
-    if "***" not in profile_name or "@" not in profile_name or "@" not in login:
+    """Violet masks unnamed profiles as 'ab***@example.com'. Anything shaped differently (stars in the domain, text after the
+    stars) is not understood and never matches."""
+    m = MASK_RE.match(str(profile_name or "").strip())
+    if not m or "@" not in login:
         return False
-    head, rest = profile_name.split("***", 1)
     user, domain = login.split("@", 1)
-    return user.lower().startswith(head.lower()) and rest.lower() == "@" + domain.lower()
+    return bool(m.group(1)) and user.lower().startswith(m.group(1).lower()) and len(user) > len(m.group(1)) and domain.lower() == m.group(2).lower()
 
 
 # ---------------------------------------------------------------------------- store layer
@@ -152,7 +173,12 @@ class Fleet:
         f.setdefault("readNow", False)   # the dashboard asked the agent to read again right now
         f.setdefault("banSeen", None)    # "name|masked e-mail" -> first seen banned (0 = already banned when we started watching)
         f.setdefault("prov", {"on": False, "pc": 1, "type": "socks5", "left": 0, "done": 0, "times": [], "err": ""})
+        f.setdefault("autoRefill", False)  # a group that lost an account / its proxy to a ban is refilled from the spares by itself
+        f.setdefault("webNames", [])     # profile names the browser agent saw on the site (lower case): never reused for a new profile
+        f.setdefault("webSeen", None)    # last time the browser agent talked to us (reports and 5-second asks)
+        f.setdefault("resumedAt", None)  # when a halt was lifted: launches are spread out again from this moment
         self.f = f
+        self._boot = farm._now()         # launches after a restart are spread out from this moment (never saved)
         count = {}
         for g in f["groups"]:            # groups saved before they had a number inside their bundle
             count[g["bundle"]] = count.get(g["bundle"], 0) + 1
@@ -304,7 +330,48 @@ class Fleet:
     def _group_dead(self, g: dict) -> bool:
         return self._group_state(g) != "ok"
 
+    def _auto_refill(self) -> None:
+        """autoRefill on: a group that lost something to a ban repairs itself from the spares. Banned / errored accounts leave the
+        group (they stay registered, marked, unplaced), a banned or missing proxy is swapped for an unused one, empty places are
+        filled with unplaced accounts. Never during a halt. Refilled groups are queued for profile creation (see _create_ops)."""
+        if not self.f.get("autoRefill") or self.f["halt"]["on"]:
+            return
+        roster, free_a, free_p = self.f["roster"], None, None
+        for g in sorted(self.f["groups"], key=lambda g: (g["bundle"], g["n"])):
+            bad = [x for x in g["accounts"] if self._acct_bad(x)]
+            px_bad = not g["proxy"] or g["proxy"] in self.f["proxyBad"] or g["proxy"] not in self.f["proxyPool"]
+            if not bad and not px_bad and len(g["accounts"]) >= PER_SLOT:
+                continue
+            notes = []
+            for x in bad:
+                g["accounts"].remove(x)
+                if x in roster:
+                    roster[x]["proxy"] = ""
+                    roster[x].pop("proxyFix", None)
+            if bad:
+                notes.append(f"밴/오류 계정 {len(bad)}개 뺌")
+            if px_bad:
+                if free_p is None:
+                    free_p = self._free_proxies()
+                if free_p:
+                    old = g["proxy"]
+                    self._set_group_proxy(g, free_p.pop(0))
+                    notes.append(f"프록시 {old or '-'} → {g['proxy']}")
+            if len(g["accounts"]) < PER_SLOT:
+                if free_a is None:
+                    free_a = self._free_accounts()
+                n = self._fill(g, free_a)
+                if n:
+                    notes.append(f"계정 {n}개 채움")
+                    queue = self.f["prov"].setdefault("refill", [])
+                    if g["id"] not in queue:
+                        queue.append(g["id"])
+            if notes:
+                self._audit(f"자동 보충 · 그룹 {self._gname(g)}: " + ", ".join(notes))
+                self.touch()
+
     def _assign_groups(self) -> None:
+        self._auto_refill()
         groups = {g["id"]: g for g in self.f["groups"]}
         alive = {gid for gid, g in groups.items() if self._group_state(g) == "ok"}
         used = set()
@@ -344,10 +411,16 @@ class Fleet:
         return free
 
     def _set_group_proxy(self, g: dict, label: str) -> None:
+        changed = bool(g["proxy"]) and g["proxy"] != label
         g["proxy"] = label
         for login in g["accounts"]:
-            if login in self.f["roster"]:
-                self.f["roster"][login]["proxy"] = label
+            ent = self.f["roster"].get(login)
+            if ent is not None:
+                ent["proxy"] = label
+                if changed and label and (ent.get("profileId") is not None or ent.get("profName")):
+                    ent["proxyFix"] = label      # its Violet profile still carries the old proxy: a tower has to change it (see _proxy_ops)
+                elif not label:
+                    ent.pop("proxyFix", None)
 
     def _release(self, g: dict) -> None:
         for login in g["accounts"]:
@@ -445,6 +518,11 @@ class Fleet:
                 g["bundle"] = new[g["bundle"]]
                 count[g["bundle"]] = g["n"] = count.get(g["bundle"], 0) + 1
             self._audit("묶음 번호 정리")
+        elif action == "auto":
+            self.f["autoRefill"] = bool(body.get("on"))
+            self._audit("자동 보충 " + ("켬" if self.f["autoRefill"] else "끔"))
+            self._after_groups()
+            return {"ok": True, "autoRefill": self.f["autoRefill"]}
         elif action == "fill_all":
             free = self._free_accounts()
             n = sum(self._fill(g, free) for g in gs if len(g["accounts"]) < PER_SLOT)
@@ -676,74 +754,153 @@ class Fleet:
                 if t:
                     self.f["banSeen"][k] = 0           # acknowledged: these bans must not trigger the stop again
             self.f["halt"] = {"on": False, "t": None, "reason": ""}
+            self.f["resumedAt"] = now                  # every seat is due at once now: start them one after another
             self._audit("전체 정지 해제 (현재 밴은 확인한 것으로 처리)")
         else:
             return {"error": "unknown action"}
         self._save()
         return {"ok": True, "halt": self.f["halt"]}
 
+    def _card_name(self, login: str) -> str:
+        """The display name of this account's profile card on the Violet site (what the agent looks for / presses Launch on)."""
+        ent = self.f["roster"].get(login) or {}
+        return ent.get("webName") or ent.get("profName") or login
+
+    def _web_resolve(self, profs: list, complete: bool):
+        """Which profile cards belong to which roster login. Returns ({login: {"sure": [cards], "run": card name | None}}, ambiguous).
+        A card counts only when it is the single card of its kind for the login: named like the profile we created, named like the
+        login, or (old profiles) "<n>-<n>_<login>". A card that carries only a masked e-mail is used when nothing else fits, the read
+        was complete, the mask fits this login alone (or this login alone among those on the card's proxy) and no other card fits.
+        A card claimed by two logins belongs to nobody."""
+        roster = self.f["roster"]
+        cards = [p for p in profs[:2000] if isinstance(p, dict) and p.get("name")]
+        by_name, by_bare, times = {}, {}, {}
+        for p in cards:
+            nm = str(p["name"])
+            times[nm] = times.get(nm, 0) + 1
+            by_name.setdefault(nm.lower(), []).append(p)
+            if bare_login(nm) != nm:
+                by_bare.setdefault(bare_login(nm).lower(), []).append(p)
+        out, claims, unsure = {}, {}, set()
+        for login, ent in roster.items():
+            tiers = ([by_name.get(str(ent["profName"]).lower())] if ent.get("profName") else []) + [by_name.get(login.lower()), by_bare.get(login.lower())]
+            sure = []
+            for t in tiers:
+                if t and len(t) == 1:
+                    if not any(t[0] is x for x in sure):
+                        sure.append(t[0])
+                elif t:
+                    unsure.add(login)
+            if sure:
+                out[login] = {"sure": sure, "run": None}
+                for c in sure:
+                    claims[id(c)] = claims.get(id(c), 0) + 1
+        for login in list(out):
+            keep = [c for c in out[login]["sure"] if claims[id(c)] == 1]
+            if keep:
+                out[login]["sure"] = keep
+            else:
+                del out[login]
+                unsure.add(login)
+        if complete:
+            def mask_of(p):
+                nm = str(p.get("name") or "")
+                return str(p.get("email") or "") or (nm if "**" in nm else "")
+            by_domain = {}
+            for login in roster:
+                if "@" in login:
+                    by_domain.setdefault(login.split("@", 1)[1].lower(), []).append(login)
+            fits = {}                                   # card -> logins its mask fits
+            for p in cards:
+                if id(p) in claims:
+                    continue
+                m = MASK_RE.match(mask_of(p).strip())
+                if not m:
+                    continue
+                for login in by_domain.get(m.group(2).lower(), ()):
+                    if mask_match(mask_of(p), login):
+                        fits.setdefault(login, []).append(p)
+                        p.setdefault("_fit", []).append(login)
+            for login, cand in fits.items():
+                if login in out or login in unsure:
+                    continue
+                mine = clean_proxy(roster[login].get("proxy"))
+                cand = [p for p in cand if not (mine and clean_proxy(p.get("proxy")) and clean_proxy(p.get("proxy")) != mine)]
+                same = [p for p in cand if mine and clean_proxy(p.get("proxy")) == mine]
+                pick = None
+                if len(cand) == 1 and len(cand[0]["_fit"]) == 1:
+                    pick = cand[0]
+                elif len(same) == 1 and sum(1 for l in same[0]["_fit"] if clean_proxy(roster[l].get("proxy")) == mine) == 1:
+                    pick = same[0]                      # several logins fit the mask, but only this one sits on the card's proxy
+                if pick is not None:
+                    out[login] = {"sure": [pick], "run": None}
+            for p in cards:
+                p.pop("_fit", None)
+        for login, hit in out.items():                  # the card to press Launch on: only a name that exists once on the page
+            nm = str(hit["sure"][0]["name"])
+            hit["run"] = nm if times.get(nm) == 1 else None
+        return out, len(unsure - set(out))
+
     def web_sync(self, body: dict) -> dict:
         """What the browser agent read on the Violet site: {"computers": [{"name": "1", "online": bool}],
-        "profiles": [{"name", "banned", "ban"}], "complete": bool}. Computers named by a number are the PC numbers; a profile whose
-        display name equals a roster login and shows a ban notice is marked banned (and un-marked again, if the mark came from here)."""
+        "profiles": [{"name", "email", "proxy", "banned", "ban", "pcBadge"}], "complete": bool}. Computers named by a number are the PC
+        numbers; a profile card that belongs to a roster login (see _web_resolve) and shows a ban notice marks that account banned
+        (and un-marks it again, if the mark came from here)."""
         now = self._now()
+        self.f["webSeen"] = now
         if body.get("ask"):                                 # the agent's 5-second look: anything urgent?
             res = {"ok": True, "readNow": bool(self.f["readNow"]), "launch": self._take_forced()}
             if res["launch"]:
                 self._save()
             return res
         self.f["readNow"] = False
+        for k in [k for k, v in self.f["issued"].items() if now - v.get("t", 0) > ISSUED_KEEP_MS]:
+            del self.f["issued"][k]
         comps = body.get("computers") if isinstance(body.get("computers"), list) else []
         for c in comps[:200]:
             name = str(c.get("name") or "").strip() if isinstance(c, dict) else ""
             if not name.isdigit() or not 1 <= int(name) <= 999:
                 continue
+            name = str(int(name))                           # "01" is PC 1
             if c.get("online"):
                 self.ensure_pc(int(name))
                 self.f["pcs"][name]["web"] = now
             elif name in self.f["pcs"]:
                 self.f["pcs"][name]["web"] = None
         profs = body.get("profiles") if isinstance(body.get("profiles"), list) else []
-        names: dict = {}
-        for p in profs[:2000]:
-            if isinstance(p, dict) and p.get("name"):
-                names.setdefault(str(p["name"]), []).append(p)
-                if bare_login(str(p["name"])) != str(p["name"]):
-                    names.setdefault(bare_login(str(p["name"])), []).append(p)
-        self._ban_watch(profs, now, bool(body.get("complete")))
-        if body.get("complete"):
+        complete = bool(body.get("complete"))
+        self._ban_watch(profs, now, complete)
+        roster = self.f["roster"]
+        hits, ambiguous = self._web_resolve(profs, complete)
+        if complete:
             run = {}
             for p in profs[:2000]:
                 if isinstance(p, dict) and p.get("name") and p.get("pcBadge"):
                     m = re.search(r"\d+", str(p["pcBadge"]))
                     run[str(p["name"])] = int(m.group(0)) if m else 0
             self.f["webRun"], self.f["webRunAt"] = run, now
-        marked = cleared = ambiguous = 0
-        roster = self.f["roster"]
-        def mask_of(p):
-            nm = str(p.get("name") or "")
-            return str(p.get("email") or "") or (nm if "***" in nm else "")
-        masked = [p for p in profs[:2000] if isinstance(p, dict) and mask_of(p)]
-        for login, ent in roster.items():
-            cards = names.get(ent.get("profName") or login)
-            if not cards and masked and "@" in login:
-                # unnamed / differently named profiles carry only a masked e-mail ("ab***@example.com"): usable only when it fits exactly one
-                # roster login AND exactly one card
-                cand = [p for p in masked if mask_match(mask_of(p), login)]
-                if len(cand) == 1 and sum(1 for l in roster if mask_match(mask_of(cand[0]), l)) == 1:
-                    cards = cand
-            if not cards:
-                continue
-            if len(cards) > 1:
-                ambiguous += 1
-                continue
-            card = cards[0]
-            if card.get("banned"):
-                ent["banText"] = str(card.get("ban") or "")[:300]
+            self.f["webNames"] = sorted({str(p["name"]).lower()[:120] for p in profs[:2000] if isinstance(p, dict) and p.get("name")})
+            for login, ent in roster.items():
+                nm = (hits.get(login) or {}).get("run")
+                if nm and nm != (ent.get("profName") or login):
+                    ent["webName"] = nm                     # an old profile under another name: this is the card to look for
+                else:
+                    ent.pop("webName", None)
+                if self._card_name(login) in run:
+                    ent.setdefault("webSince", now)
+                    ent.pop("webTry", None)
+                else:
+                    ent.pop("webSince", None)
+        marked = cleared = 0
+        for login, hit in hits.items():
+            ent = roster[login]
+            banned = [c for c in hit["sure"] if c.get("banned")]
+            if banned:
+                ent["banText"] = str(banned[0].get("ban") or "")[:300]
                 if not ent.get("bad"):
                     ent["bad"], ent["badSrc"] = True, "web"
                     marked += 1
-            elif ent.get("badSrc") == "web" and body.get("complete"):
+            elif ent.get("badSrc") == "web" and complete:
                 for k in ("bad", "badSrc", "banText"):
                     ent.pop(k, None)
                 cleared += 1
@@ -762,6 +919,11 @@ class Fleet:
         self.f["forceLaunch"] = keep
         return [{"pc": x["pc"], "profile": x["profile"], "login": x["login"], "forced": True} for x in out]
 
+    def _web_run(self, now=None) -> dict:
+        """Profile names the site showed as "Active on N" at the last complete read; empty once that read is old (unknown, not "running")."""
+        now = now if now is not None else self._now()
+        return (self.f.get("webRun") or {}) if now - (self.f.get("webRunAt") or 0) < WEB_ALIVE_MS else {}
+
     def force_set(self, body: dict) -> dict:
         """Dashboard buttons: {"action": "refresh"} (agent reads again now) or {"logins": [...]} (press Launch now, ignoring the schedule)."""
         if body.get("action") == "refresh":
@@ -771,14 +933,15 @@ class Fleet:
         if self.f["halt"]["on"]:
             return {"error": "halt"}
         now, queued, skipped, running = self._now(), 0, [], []
-        run = self.f.get("webRun") or {}
-        for login in [str(x) for x in (body.get("logins") or [])][:30]:
+        run = self._web_run(now)
+        logins = body.get("logins") if isinstance(body.get("logins"), list) else []
+        for login in [str(x) for x in logins][:30]:
             ent = self.f["roster"].get(login)
             seat = next((k for k, sl in self.f["slots"].items() if login in sl["members"]), None)
             if not ent or not seat:
                 skipped.append(login)
                 continue
-            name = ent.get("profName") or login
+            name = self._card_name(login)
             if name in run:
                 running.append(login)
                 continue
@@ -790,13 +953,33 @@ class Fleet:
         self._save()
         return {"ok": True, "queued": queued, "skipped": skipped, "running": running}
 
+    def _prev_end(self, slot: dict, before: int):
+        """End of the last block of this seat that finished at or before `before` (any member)."""
+        key = f"{slot['pc']}-{slot['n']}"
+        ends = [e for _, _, e in windows(self._slot_seed(key), slot["offset"], before - DAY, before + 1) if e <= before]
+        return max(ends) if ends else None
+
+    def _launch_ready(self, login: str, slot: dict, start: int, now: int) -> bool:
+        """Load spreading: a seat is not started in the very moment its block opens (or the server came back, or a halt was lifted),
+        but a fixed per-account, per-day delay later, and never before the seat's previous client had its time to close."""
+        base = max(start, self._boot, self.f.get("resumedAt") or 0)
+        prev = self._prev_end(slot, start)
+        if prev is not None:
+            base = max(base, prev + SPREAD_MAX_MS)
+        return now >= base + spread_ms(self.f["seed"], login, base // DAY)
+
+    def _web_hold(self, slot: dict, login: str, run: dict) -> bool:
+        """Another account of this seat is still shown active on the site: a session runs one client at a time."""
+        return any(m and m != login and self._card_name(m) in run for m in slot["members"])
+
     def web_launch(self) -> list:
-        """Profiles the browser agent should start by pressing Launch on that computer's page: only for computers whose controller
-        (tower Lua) is silent, the scheduled account of each seat, not banned, not already running (the site shows "Active on N")."""
+        """Profiles the browser agent should start by pressing Launch on that computer's page: the scheduled account of each seat,
+        not banned, not already running (the site shows "Active on N", or its controller reports), not while another account of
+        the same seat is still active, at most WEB_LAUNCH_MAX per report and each one after its own spreading delay."""
         now, out = self._now(), []
         if self.f["halt"]["on"]:
             return out
-        run = self.f.get("webRun") or {}
+        run = self._web_run(now)
         for key in sorted(self.f["pcs"], key=int):
             info, pc = self.f["pcs"][key], int(key)
             if not (info.get("web") and now - info["web"] < WEB_ALIVE_MS):
@@ -812,13 +995,20 @@ class Fleet:
                 a = self._acct(login) if login else None
                 if not ent or ent.get("bad") or (a is not None and not self._runnable(a)):     # no farm record yet = never started = NEW
                     continue
-                name = ent.get("profName") or login
-                if name in run:
+                if a is not None and a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS:
+                    ent.pop("webTry", None)                       # its controller reports: it runs
+                    continue
+                name = self._card_name(login)
+                if name in run or self._web_hold(slot, login, run):
+                    continue
+                if not self._launch_ready(login, slot, loc["cur"]["start"], now):
                     continue
                 rec = self.f["issued"].get("w:" + login)
-                if rec and now - rec["t"] < LAUNCH_RETRY_MS:
+                tries = int(ent.get("webTry") or 0)
+                if rec and now - rec["t"] < (LAUNCH_RETRY_MS if tries < WEB_TRY_ALERT else WEB_RETRY_SLOW_MS):
                     continue
                 self.f["issued"]["w:" + login] = {"t": now}
+                ent["webTry"] = tries + 1                         # cleared when the site shows it active
                 out.append({"pc": pc, "profile": name, "login": login})
                 if len(out) >= WEB_LAUNCH_MAX:
                     return out
@@ -1054,7 +1244,7 @@ class Fleet:
     def prov_set(self, body: dict) -> dict:
         p = self.f["prov"]
         if body.get("action") == "stop":
-            p["on"], p["left"] = False, 0
+            p["on"], p["left"], p["armed"] = False, 0, False
             self._audit("프로필 생성 중지")
         elif body.get("action") == "start":
             try:
@@ -1068,7 +1258,10 @@ class Fleet:
                 return {"error": "secret store unavailable"}
             if not self.f["groups"]:
                 return {"error": "no groups: make groups first (profiles are created per group)"}
-            p.update(on=True, pc=pc, type=kind, left=count, cur=None, err="", settings=str(body.get("settings") or "").strip()[:100])
+            p.update(on=True, pc=pc, type=kind, left=count, cur=None, err="", settings=str(body.get("settings") or "").strip()[:100],
+                     armed=True)         # armed: PC / proxy type / settings profile are chosen, so refilled groups may get their profiles later
+            for ent in self.f["roster"].values():
+                ent.pop("provTry", None)
             self._audit(f"프로필 생성 시작: PC{pc} · 그룹 {count}개 · {kind}")
         else:
             return {"error": "unknown action"}
@@ -1080,63 +1273,129 @@ class Fleet:
         recent = [t for t in p["times"] if now - t < 3_600_000]
         waiting = sum(1 for g in self.f["groups"] for l in g["accounts"]
                       if self.f["roster"].get(l, {}).get("profileId") is None and self.sec and self.sec.account_credentials(l))
-        return {"on": p["on"], "pc": p["pc"], "type": p["type"], "settings": p.get("settings", ""), "left": p["left"], "done": p["done"],
+        return {"on": p["on"], "armed": bool(p.get("armed")), "auto": bool(self.f.get("autoRefill")), "refill": len(p.get("refill") or []),
+                "fix": sum(1 for e in self.f["roster"].values() if e.get("proxyFix")),
+                "pc": p["pc"], "type": p["type"], "settings": p.get("settings", ""), "left": p["left"], "done": p["done"],
                 "hour": len(recent), "hourMax": PROV_PER_HOUR, "settingsList": list(self.farm.s.get("profiles") or [])[:200], "waiting": waiting, "groups": len(self.f["groups"]), "err": p["err"],
                 "store": self.sec.counts() if self.sec else {"ready": False, "error": "not configured", "accounts": 0, "proxies": 0}}
 
+    def _prov_gap_ok(self, now: int) -> bool:
+        """Load spreading for profile / proxy requests: the next one goes out 15..75 s after the last (the gap differs every time)."""
+        last = self.f["prov"].get("last") or 0
+        return now - last >= spread_ms(self.f["seed"], "prov", last, PROV_GAP_MIN_MS, PROV_GAP_MAX_MS)
+
+    def _prov_name(self, g: dict, login: str) -> str:
+        """"<bundle>-<n>-A|B|C" by the account's place in its group. Decided once per account and then kept (a retry must find its
+        own earlier profile). A name that another account or any profile seen in Violet already uses is never taken: the controller
+        treats an existing profile of that name as "already created", which would tie this login to somebody else's profile."""
+        ent = self.f["roster"][login]
+        if ent.get("provName"):
+            return ent["provName"]
+        used = {str(e[k]).lower() for l, e in self.f["roster"].items() if l != login for k in ("profName", "provName") if e.get(k)}
+        used |= {str(p["name"]).lower() for p in self.f["profiles"]} | set(self.f.get("webNames") or [])
+        base, idx = self._gname(g), g["accounts"].index(login)
+        name = next((n for n in (f"{base}-{chr(65 + i)}" for i in [idx] + [j for j in range(26) if j != idx]) if n.lower() not in used), f"{base}-{login}"[:100])
+        ent["provName"] = name
+        return name
+
     def _create_ops(self, pc: int) -> list:
         """At most one profile creation per call. Work goes group by group: a group's accounts (that have stored credentials and no
-        Violet profile yet) are created one after another, named "<bundle>-<n>_<login>", with the group's proxy. `left` counts groups.
-        Violet allows 30 profile creates per hour and 500 profiles per account; we hand out PROV_PER_HOUR."""
+        Violet profile yet) are created one after another, named "<bundle>-<n>-A|B|C", with the group's proxy. `left` counts groups.
+        Groups refilled by autoRefill come first and do not count against `left`; they are served whenever provisioning is armed
+        (started once and not stopped). Violet allows 30 profile creates per hour and 500 profiles per account; we hand out
+        PROV_PER_HOUR, never two within PROV_GAP_MIN_MS."""
         p, now = self.f["prov"], self._now()
-        if self.f["halt"]["on"] or not p["on"] or p["pc"] != pc or not self.sec or not self.sec.ready:
+        auto = bool(self.f.get("autoRefill") and p.get("armed") and p.get("refill"))
+        if self.f["halt"]["on"] or not (p["on"] or auto) or p["pc"] != pc or not self.sec or not self.sec.ready:
             return []
         p["times"] = [t for t in p["times"] if now - t < 3_600_000]
-        if len(p["times"]) >= PROV_PER_HOUR:
+        if len(p["times"]) >= PROV_PER_HOUR or not self._prov_gap_ok(now):
             return []
         if len(self.f["profiles"]) >= PROV_MAX_PROFILES:
-            p["on"], p["err"] = False, f"프로필 {len(self.f['profiles'])}개: 계정당 500개 한도 근처라 중지"
+            p["on"], p["armed"], p["err"] = False, False, f"프로필 {len(self.f['profiles'])}개: 계정당 500개 한도 근처라 중지"
             return []
         groups = sorted(self.f["groups"], key=lambda g: (g["bundle"], g["n"]))
+        by_id = {g["id"]: g for g in groups}
 
-        def pending(g):
-            out = []
-            for login in g["accounts"]:
-                ent = self.f["roster"].get(login)
-                if not ent or ent.get("profileId") is not None or not self.sec.account_credentials(login):
-                    continue
-                rec = self.f["issued"].get("c:" + login)
-                if rec and now - rec["t"] < LAUNCH_RETRY_MS:
-                    continue
-                out.append(login)
-            return out
+        def todo(g):                      # accounts of the group that still need a profile
+            return [login for login in g["accounts"] if (ent := self.f["roster"].get(login)) and ent.get("profileId") is None
+                    and int(ent.get("provTry") or 0) < PROV_MAX_TRY and self.sec.account_credentials(login)]
 
-        target = None
-        cur = next((g for g in groups if g["id"] == p.get("cur")), None)
-        if cur and pending(cur):
-            target = cur
-        else:
-            p["cur"] = None
-            if p["left"] > 0:
-                target = next((g for g in groups if pending(g)), None)
-                if target:
-                    p["cur"], p["left"] = target["id"], p["left"] - 1
+        def pending(g):                   # ... and were not asked for a moment ago
+            return [login for login in todo(g) if not ((rec := self.f["issued"].get("c:" + login)) and now - rec["t"] < LAUNCH_RETRY_MS)]
+
+        p["refill"] = [gid for gid in p.get("refill") or [] if gid in by_id and todo(by_id[gid])]
+        cur = by_id.get(p.get("cur"))
+        if cur is not None and not todo(cur):
+            cur = p["cur"] = None
+        target = cur if cur is not None and pending(cur) else None
+        waiting = cur is not None and target is None                  # the current group still has an unanswered request
+        if target is None and p.get("armed"):
+            for gid in p["refill"]:
+                if pending(by_id[gid]):
+                    target = by_id[gid]
+                    break
+            waiting = waiting or (target is None and bool(p["refill"]))
+        if target is None and cur is None and p["on"] and p["left"] > 0:
+            target = next((g for g in groups if pending(g)), None)
+            if target:
+                p["cur"], p["left"] = target["id"], p["left"] - 1
         if not target:
-            p["on"], p["err"] = False, ("완료" if p["left"] <= 0 else "생성할 그룹 없음 (비밀번호가 저장된 미연결 계정이 있는 그룹이 없음)")
+            if p["on"] and not waiting:
+                p["on"], p["err"] = False, ("완료" if p["left"] <= 0 else "생성할 그룹 없음 (비밀번호가 저장된 미연결 계정이 있는 그룹이 없음)")
             return []
         login = pending(target)[0]
         ent, cred = self.f["roster"][login], self.sec.account_credentials(login)
-        op = {"op": "create", "login": login, "email": login, "password": cred["pw"], "name": f"{self._gname(target)}-{chr(65 + target['accounts'].index(login))}"}
+        op = {"op": "create", "login": login, "email": login, "password": cred["pw"], "name": self._prov_name(target, login)}
         if p.get("settings"):
             op["settings"] = p["settings"]          # settings profile NAME; the controller looks its id up (core.profiles.list)
         label = target.get("proxy") or ent.get("proxy")
         if label:
-            host, _, port = label.rpartition(":")
-            pc_cred = self.sec.proxy_credentials(label) or {}
-            op["proxy"] = {"ip": host, "port": int(port), "type": p["type"], "user": pc_cred.get("user", ""), "pw": pc_cred.get("pw", "")}
+            op["proxy"] = self._proxy_payload(label)
         self.f["issued"]["c:" + login] = {"t": now, "name": op["name"]}
+        ent["provTry"] = int(ent.get("provTry") or 0) + 1
         p["times"].append(now)
+        p["last"] = now
         return [op]
+
+    def _proxy_payload(self, label: str) -> dict:
+        host, _, port = label.rpartition(":")
+        cred = (self.sec.proxy_credentials(label) if self.sec else None) or {}
+        return {"ip": host, "port": int(port), "type": self.f["prov"]["type"], "user": cred.get("user", ""), "pw": cred.get("pw", "")}
+
+    def _proxy_ops(self, pc: int) -> list:
+        """A group's proxy was replaced (by hand or by autoRefill) but its existing Violet profiles still carry the old one: hand the
+        tower one "proxy" op at a time (create_proxy if Violet does not have it yet, then update the profile). Only for profiles
+        whose proxy WE changed, only while provisioning is armed on that PC (the proxy type was chosen there), never for a profile
+        that is running."""
+        p, now = self.f["prov"], self._now()
+        if self.f["halt"]["on"] or not p.get("armed") or p["pc"] != pc or not self.sec or not self.sec.ready or not self._prov_gap_ok(now):
+            return []
+        profs = {x["id"]: x for x in self.f["profiles"]}
+        labels = {x["id"]: f"{x['ip']}:{x['port']}" for x in self.f["proxies"]}
+        for login, ent in self.f["roster"].items():
+            label = ent.get("proxyFix")
+            if not label:
+                continue
+            prof = profs.get(ent.get("profileId"))
+            if label != ent.get("proxy") or label in self.f["proxyBad"] or label not in self.f["proxyPool"]:
+                ent.pop("proxyFix", None)                              # replaced again / gone: nothing to push any more
+                continue
+            if prof is None:
+                continue                                               # not linked (yet): we do not know which profile to change
+            if labels.get(prof.get("proxyId")) == label:
+                ent.pop("proxyFix", None)                              # Violet already shows the new proxy on it
+                continue
+            a = self._acct(login)
+            if prof.get("running") or self._web_running(login, now) or (a and a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS):
+                continue
+            rec = self.f["issued"].get("x:" + login)
+            if rec and now - rec["t"] < LAUNCH_RETRY_MS:
+                continue
+            self.f["issued"]["x:" + login] = {"t": now}
+            p["last"] = now
+            return [{"op": "proxy", "login": login, "profile": prof["id"], "proxy": self._proxy_payload(label)}]
+        return []
 
     def roster_action(self, body: dict) -> dict:
         login = str(body.get("login") or "")
@@ -1250,18 +1509,38 @@ class Fleet:
 
     def _op_result(self, pc: int, body: dict) -> None:
         ok = bool(body.get("ok"))
-        if body.get("op") == "create":
-            login = str(body.get("login") or "")
+        if body.get("op") == "proxy":
+            login = str(body.get("login") or "")[:120]
+            ent = self.f["roster"].get(login)
             if ok:
-                self.f["prov"]["done"] += 1
+                if ent is not None:
+                    ent.pop("proxyFix", None)
+                self.farm._log("info", f"PC{pc} profile proxy updated: {login}")
+                return
+            err, text = str(body.get("error") or "?")[:40], str(body.get("message") or "")[:200]
+            self.f["prov"]["err"] = f"{login}: 프록시 변경 실패 {err}" + (f" | {text}" if text else "")
+            self.farm._log("warn", f"PC{pc} proxy update {login} failed: {err}" + (f" | {text}" if text else ""))
+            if err in ("rate_limited", "busy"):
+                self.f["issued"].pop("x:" + login, None)
+            return
+        if body.get("op") == "create":
+            login = str(body.get("login") or "")[:120]
+            if ok:
                 pid = body.get("profileId")
                 ent = self.f["roster"].get(login)
                 rec = self.f["issued"].get("c:" + login) or {}
+                if isinstance(pid, (int, float)) and any(e.get("profileId") == int(pid) for l, e in self.f["roster"].items() if l != login):
+                    self.f["prov"]["err"] = f"{login}: 보고된 프로필 id {int(pid)}는 이미 다른 계정의 것이라 연결하지 않음"
+                    self.farm._log("warn", f"PC{pc} create {login}: reported profile id {int(pid)} already belongs to another account")
+                    return
+                self.f["prov"]["done"] += 1
                 if ent is not None:
-                    if rec.get("name"):
-                        ent["profName"] = rec["name"]                      # the profile no longer carries the login in its name
+                    name = rec.get("name") or ent.get("provName")
+                    if name:
+                        ent["profName"] = name                             # the profile no longer carries the login in its name
                     if isinstance(pid, (int, float)):
                         ent["profileId"], ent["match"] = int(pid), "ok"
+                    ent.pop("provTry", None)
                 self.f["prov"]["err"] = f"{login}: 프로필 id {pid if isinstance(pid, (int, float)) else '?'} 생성 보고"
                 return
             err, text = str(body.get("error") or "?")[:40], str(body.get("message") or "")[:200]
@@ -1269,8 +1548,11 @@ class Fleet:
             self.farm._log("warn", f"PC{pc} create {login} failed: {err}" + (f" | {text}" if text else ""))
             if err in ("rate_limited", "busy"):
                 self.f["issued"].pop("c:" + login, None)
+                ent = self.f["roster"].get(login)
+                if ent and ent.get("provTry"):
+                    ent["provTry"] -= 1                                    # Violet was busy: that was not a try of this profile
             elif err in ("limit", "no_computer", "computer_offline", "settings_profile_not_found"):
-                self.f["prov"]["on"] = False
+                self.f["prov"]["on"] = self.f["prov"]["armed"] = False
             return
         name = next((l for l, e in self.f["roster"].items() if e.get("profileId") == body.get("profile")), str(body.get("profile")))
         ent = self.f["roster"].get(name)
@@ -1332,16 +1614,27 @@ class Fleet:
 
     def _web_running(self, login, now=None) -> bool:
         """The Violet site shows this profile as "Active on N" (read by the browser agent a moment ago)."""
-        now = now if now is not None else self._now()
-        ent = self.f["roster"].get(login) or {}
-        return bool(login and now - (self.f.get("webRunAt") or 0) < WEB_ALIVE_MS and (self.f.get("webRun") or {}).get(ent.get("profName") or login) is not None)
+        return bool(login and self._card_name(login) in self._web_run(now))
 
     def _alive(self, b: dict, pc: int) -> bool:
         return b.get("pc") == pc and bool(b.get("lastSeen")) and self._now() - b["lastSeen"] < ALIVE_MS
 
     def _leave(self, aid: str, pc: int, reason: str = "off_shift") -> dict:
-        """Not this account's time. Close the client, but never the last client of a PC while a
-        scheduled account still has to be launched: that client is the one that launches it."""
+        """Not this account's time: close the client. Web launch mode: the browser agent starts the next one, so nothing has to
+        stay; an off-shift client closes a fixed per-account delay after its block ended (load spreading: clients whose blocks end
+        together, or that all come back after a restart, do not close in the same moment).
+        Tower launch mode: never the last client of a PC while a scheduled account still has to be launched (it launches it)."""
+        if LAUNCH_VIA_WEB:
+            a = self.farm.s["accounts"].get(aid)
+            slot, idx = self._find_member(a["name"]) if a else (None, None)
+            if reason == "off_shift" and slot is not None:
+                now = self._now()
+                key = f"{slot['pc']}-{slot['n']}"
+                ends = [e for i, _, e in windows(self._slot_seed(key), slot["offset"], now - DAY, now + 1) if i == idx and e <= now]
+                # (after a server restart every off-shift client reports at once: count from the restart then)
+                if ends and now < max(max(ends), self._boot) + spread_ms(self.f["seed"], a["name"], max(ends) // DAY):
+                    return {"action": "idle", "reason": "closing"}
+            return {"action": "finish", "mode": "terminate", "reason": reason}
         for b in self.farm.s["accounts"].values():
             if b["id"] == aid or not self._alive(b, pc) or not self._runnable(b):
                 continue
@@ -1392,7 +1685,7 @@ class Fleet:
             if len(ops) >= MAX_OPS:
                 break
         if len(ops) < MAX_OPS:
-            ops.extend(self._create_ops(pc))
+            ops.extend(self._proxy_ops(pc) or self._create_ops(pc))
         return ops
 
     # -------- dashboard
@@ -1427,11 +1720,46 @@ class Fleet:
             return None
         ent = self.f["roster"].get(login, {})
         a = self._acct(login) or {}
+        ctl, web = bool(a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS), self._web_running(login, now)
         m = {"login": login, "match": ent.get("match", "none"), "state": a.get("state"), "activity": a.get("activity"), "level": a.get("level"),
-             "online": bool(a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS) or self._web_running(login, now)}
+             "online": ctl or web}
         if ent.get("bad"):
             m["bad"] = True
+        if web and not ctl:
+            m["web"] = True                  # known only from the site's "Active on N": no controller of ours reports from that game
+            if self._no_ctl(login, now):
+                m["noCtl"] = True
+        if int(ent.get("webTry") or 0) >= WEB_TRY_ALERT:
+            m["launchFail"] = int(ent["webTry"])
         return m
+
+    def _no_ctl(self, login: str, now: int) -> bool:
+        """Shown active on the site for a while, but no farm controller reports from it: the server cannot see its level, cannot move
+        it to WAIT and cannot close it when its block ends."""
+        ent = self.f["roster"].get(login) or {}
+        a = self._acct(login) or {}
+        return bool(ent.get("webSince") and now - ent["webSince"] > CTL_GRACE_MS and self._web_running(login, now)
+                    and not (a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS))
+
+    def _run_alerts(self, now: int) -> dict:
+        run, out = self._web_run(now), {"noCtl": 0, "launchFail": 0, "held": 0, "proxyFix": 0}
+        for slot in self.f["slots"].values():
+            for login in slot["members"]:
+                ent = self.f["roster"].get(login) if login else None
+                if not ent:
+                    continue
+                out["noCtl"] += self._no_ctl(login, now)
+                out["launchFail"] += int(ent.get("webTry") or 0) >= WEB_TRY_ALERT
+                out["proxyFix"] += bool(ent.get("proxyFix"))
+            cur = self._locate(slot, now)["cur"]
+            login = slot["members"][cur["idx"]] if cur else None
+            if login and self._card_name(login) not in run and self._web_hold(slot, login, run):
+                out["held"] += 1
+        return out
+
+    def _agent_state(self, now: int) -> str:
+        seen = self.f.get("webSeen")
+        return "never" if not seen else "on" if now - seen < WEB_ALIVE_MS else "off"
 
     @staticmethod
     def _bucket(state, activity) -> str:
@@ -1492,7 +1820,7 @@ class Fleet:
                 self._save()
             pcs = self._pcs_view(now)
             seated = sum(1 for s in self.f["slots"].values() for m in s["members"] if m)
-            out = {"now": now, "view": view, "pcs": pcs, "halt": dict(self.f["halt"]),
+            out = {"now": now, "view": view, "pcs": pcs, "halt": dict(self.f["halt"]), "agent": self._agent_state(now),
                    "counts": {"total": len(roster), "matched": sum(1 for e in roster.values() if e.get("match") == "ok"),
                               "seated": seated, "queued": len(roster) - seated, "proxies": len(self.f["proxyPool"]), "groups": len(self.f["groups"])}}
 
@@ -1530,6 +1858,7 @@ class Fleet:
                 out["groupTally"] = self._group_tally()
                 out["prov"] = self._prov_status()
                 out["groupMode"] = self.f["groupMode"]
+                out["autoRefill"] = bool(self.f.get("autoRefill"))
                 u = self._undo_live()
                 out["undo"] = {"label": u["label"], "t": u["t"], "until": u["t"] + UNDO_MS} if u else None
                 out["audit"] = self.f["audit"][-30:]
@@ -1564,7 +1893,8 @@ class Fleet:
                         loc = self._locate(s, now)
                         login = s["members"][loc["cur"]["idx"]] if loc["cur"] else None
                         a = self._acct(login) if login else None
-                        kind = "on" if (a and a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS) or self._web_running(login, now) else "part" if login else "empty"
+                        # between two blocks nobody is scheduled for a few minutes: the seat is still taken, not empty
+                        kind = "on" if (a and a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS) or self._web_running(login, now) else "part" if login or (not loc["cur"] and any(s["members"])) else "empty"
                         sq.append(kind)
                         sess["total"] += 1
                         sess["on" if kind == "on" else "waiting" if kind == "part" else "empty"] += 1
@@ -1595,6 +1925,7 @@ class Fleet:
                 out["alerts"] = {k: v for k, v in {
                     "ban": tally["ban"], "proxy": tally["proxy"], "short": tally["short"], "noproxy": tally["noproxy"], "noSeat": tally["noSeat"],
                     "badAccounts": sum(1 for x in roster if self._acct_bad(x)), "badProxies": len(self.f["proxyBad"]),
-                    "unlinked": unlinked}.items() if v}
+                    "unlinked": unlinked, **self._run_alerts(now),
+                    "agentOff": int(self._agent_state(now) == "off" and bool(self.f["pcs"]))}.items() if v}
                 out["groupTally"] = tally
             return out

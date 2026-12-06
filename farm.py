@@ -171,8 +171,10 @@ class FarmStore:
     def _sweep_timers(self) -> bool:
         now, changed = self._now(), False
         for a in self.s["accounts"].values():
-            if a["state"] == "WAIT" and a["waitUntil"] and a["waitUntil"] <= now and a["activity"] != "resting":
-                a.update(state="ON", waitSince=None, waitUntil=None, restDone=False)
+            # a rest-run still in progress keeps the account in WAIT; one whose end time has passed is over (the client that ran it
+            # may have closed without ever reporting again), otherwise the account would stay WAIT for ever
+            if a["state"] == "WAIT" and a["waitUntil"] and a["waitUntil"] <= now and (a["activity"] != "resting" or (a["restUntil"] or 0) <= now):
+                a.update(state="ON", activity="idle", waitSince=None, waitUntil=None, restDone=False, restUntil=None)
                 self._log("info", "WAIT -> ON", a["id"])
                 changed = True
         return changed
@@ -353,21 +355,21 @@ class FarmStore:
                 if a["fails"] and a["activity"] != "idle" and body.get("stage") == "FIELD":
                     a["fails"] = 0
             elif event == "char_created":
-                a.update(charName=str(body.get("charName") or ""), needCreate=False, level=1)
+                a.update(charName=str(body.get("charName") or "")[:64], needCreate=False, level=1)
                 if body.get("class"):
-                    a["class"] = str(body["class"])
+                    a["class"] = str(body["class"])[:64]
                 self._log("info", f"character created: {a['charName']} ({a['class']})", aid)
             elif event == "profile_set":
-                a["note"] = f"profile: {body.get('profile')}"
-                self._log("info", f"settings profile applied: {body.get('profile')}", aid)
+                a["note"] = f"profile: {str(body.get('profile'))[:100]}"
+                self._log("info", f"settings profile applied: {str(body.get('profile'))[:100]}", aid)
             elif event == "error":
-                self._set_error(a, str(body.get("msg") or body.get("code") or "error"), body.get("code") in HARD_ERRORS)
+                self._set_error(a, str(body.get("msg") or body.get("code") or "error")[:300], body.get("code") in HARD_ERRORS)
             elif event == "switch_failed":
                 target = self.s["accounts"].get(str(body.get("to")))
                 if target:
-                    self._set_error(target, f"switch failed: {body.get('reason') or '?'}", False)
+                    self._set_error(target, f"switch failed: {str(body.get('reason') or '?')[:200]}", False)
                 else:
-                    self._log("warn", f"switch failed: {body.get('reason') or '?'}", aid)
+                    self._log("warn", f"switch failed: {str(body.get('reason') or '?')[:200]}", aid)
             cmd = (decide or self._decide)(aid)
             self._save_soon()
             return {"cmd": cmd}

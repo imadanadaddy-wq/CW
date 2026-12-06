@@ -343,6 +343,7 @@
         <div class="panel g-list">
           <div class="g-head"><b>현재 그룹</b><span class="fkv" id="group-stat"></span>
             <span class="g-tools">
+              <label class="fkv" for="group-auto" title="밴/오류 계정은 그룹에서 빼고(등록은 유지), 밴 프록시는 미사용 프록시로 바꾸고, 빈자리는 미배치 계정으로 채워요. 프로필 만들기를 한 번 시작해 두면 새 계정의 프로필도 이어서 만들어요. 전체 정지 중에는 하지 않아요." style="cursor:pointer"><input id="group-auto" type="checkbox" style="vertical-align:middle"> 자동 보충</label>
               <button id="group-fill" type="button" hidden>빈자리 채우기</button>
               <button id="group-renum" type="button" title="묶음 번호를 1부터 빈틈없이 다시 매겨요">번호 정리</button>
               <button id="layout-export" type="button" title="계정 ID와 프록시 IP:PORT, 그룹 배치만 파일로 저장해요 (비밀번호 없음)">배치 내보내기</button>
@@ -468,7 +469,7 @@
 
   <!-- ================= MAIN (총괄) ================= -->
   <section class="view" id="view-main" role="tabpanel">
-    <div class="farm-top"><span class="fkv" id="fleet-conn"></span><button type="button" class="mini" id="main-refresh" style="margin-left:auto" title="화면을 새로고침하고 Firefox 에이전트에게 지금 다시 읽으라고 해요">새로고침</button><span class="fkv" id="main-refresh-msg"></span></div>
+    <div class="farm-top"><span class="fkv" id="fleet-conn"></span><span class="fkv" id="agent-state" style="margin-left:auto"></span><button type="button" class="mini" id="main-halt" style="color:var(--bad)" title="모든 클라이언트를 종료시키고 새 실행·프로필 생성을 막아요 (정지 해제를 누를 때까지)">전체 정지</button><button type="button" class="mini" id="main-refresh" title="화면을 새로고침하고 Firefox 에이전트에게 지금 다시 읽으라고 해요">새로고침</button><span class="fkv" id="main-refresh-msg"></span></div>
     <div id="main-alerts"></div>
     <div class="donuts" id="main-donuts"></div>
     <div class="pc-cards" id="main-pcs"></div>
@@ -1039,12 +1040,18 @@
     return '<div class="donut" style="background:conic-gradient(' + color + " 0 " + p + "%, var(--line) " + p + '% 100%)"><i>' + done + " / " + total + "</i></div>"; };
   const acctParts = (c) => [[c.NEW, SEG.NEW], [c.lv, SEG.lv], [c.WAIT, SEG.WAIT], [c.ON, SEG.ON], [c.ERR, SEG.ERR]];
   const ALERT = [["ban", "계정 밴으로 빠진 그룹"], ["proxy", "프록시 밴으로 빠진 그룹"], ["short", "계정이 모자란 그룹"], ["noproxy", "프록시 없는 그룹"],
-    ["noSeat", "자리가 없어 못 도는 그룹"], ["badAccounts", "밴/오류 계정"], ["badProxies", "밴/오류 프록시"], ["unlinked", "Violet 프로필 못 찾은 배정 계정"]];
+    ["noSeat", "자리가 없어 못 도는 그룹"], ["badAccounts", "밴/오류 계정"], ["badProxies", "밴/오류 프록시"], ["unlinked", "Violet 프로필 못 찾은 배정 계정"],
+    ["agentOff", "Firefox 에이전트 응답 없음"], ["launchFail", "Launch를 눌러도 안 켜지는 계정"], ["noCtl", "켜졌지만 컨트롤러 신호 없는 계정"],
+    ["held", "이전 교대가 아직 켜져 있어 기다리는 세션"], ["proxyFix", "새 프록시 반영을 기다리는 프로필"]];
+  const AGENT_KO = { on: "에이전트 연결됨", off: "에이전트 응답 없음", never: "에이전트 미연결" };
   const SQ = { o: "on", p: "part", e: "empty" };
 
   function mainRender() {
     const st = fleet.state, c = st.summary.accounts, se = st.summary.sessions, al = st.alerts || {};
     const on = st.pcs.filter((p) => p.online).length;
+    put("agent-state", '<span class="' + (st.agent === "on" ? "c-good" : st.agent === "off" ? "c-bad" : "c-dim") + '">' + (AGENT_KO[st.agent] || "") + "</span>");
+    const haltBtn = $("main-halt"), halted = !!(st.halt && st.halt.on);
+    if (haltBtn.hidden !== halted) haltBtn.hidden = halted;
     const chips = ALERT.filter((a) => al[a[0]]).map((a) => '<span class="a">' + a[1] + " <b>" + al[a[0]] + "</b></span>").join("");
     const hb = st.halt && st.halt.on ? '<div class="alerts" style="cursor:default"><b>전체 정지 중</b><span class="fkv">' + esc(st.halt.reason || "") + " · 모든 클라이언트가 종료되고 새 실행이 막혀 있어요</span>" + '<button type="button" id="halt-resume" style="margin-left:auto">정지 해제</button></div>' : "";
     put("main-alerts", hb + (chips ? '<div class="alerts" id="alerts-go" title="관리 › 그룹에서 확인"><b>확인 필요</b>' + chips + '<span class="fkv" style="margin-left:auto">관리 › 그룹에서 처리 →</span></div>' : ""));
@@ -1086,6 +1093,10 @@
     msg.textContent = "…";
     try { await fleetPost("/api/fleet/force", { action: "refresh" }); msg.textContent = "에이전트에게 지금 읽으라고 했어요"; } catch (e) { msg.textContent = e.message; }
     setTimeout(() => { msg.textContent = ""; }, 6000);
+  });
+  $("main-halt").addEventListener("click", async () => {
+    if (!confirm("전체 정지할까요?\n컨트롤러가 붙은 모든 클라이언트가 종료되고, 정지 해제를 누를 때까지 새 실행과 프로필 생성이 막혀요.")) return;
+    try { await fleetPost("/api/fleet/halt", { action: "halt" }); } catch (e) { setConn(e.message); }
   });
   $("main-alerts").addEventListener("click", async (event) => {
     if (event.target.closest("#halt-resume")) {
@@ -1153,6 +1164,11 @@
     if (el.style.left !== left) el.style.left = left;
     if (el.firstChild.textContent !== text) el.firstChild.textContent = text;
   }
+  // what the server knows only from the Violet site (no controller report), and Launch presses that never showed up
+  function runWarn(m) {
+    return (m.noCtl ? '<div class="c-warn">사이트에는 켜져 있는데 컨트롤러 신호가 없어요 (레벨·WAIT 전환·교대 종료를 서버가 못 해요)</div>' : m.web ? '<div class="fkv">사이트 표시로만 확인됨 (컨트롤러 신호 대기)</div>' : "") +
+      (m.launchFail ? '<div class="c-warn">Launch를 ' + m.launchFail + "번 눌렀지만 켜진 걸 못 봤어요 (10분마다 다시 시도)</div>" : "");
+  }
   function partDetail() {
     const st = fleet.state, s = st && st.view === "part" ? st.slots.find((x) => x.key === partSel.key) : null;
     if (!s) return put("part-detail", "");
@@ -1162,7 +1178,7 @@
       const wins = (s.span || []).filter((w) => w.idx === i && w.end > now - 6 * 36e5 && w.start < now + 18 * 36e5).map((w) => hhmm(w.start) + "–" + hhmm(w.end)).join(", ");
       if (!m) return '<div><span class="fkv">' + s.key + " · " + SHIFT[i][2] + '</span><div class="fkv">빈자리</div><div class="fkv">' + wins + "</div></div>";
       const info = [m.bad ? "밴 표시" : (STATE_KO[m.state] || m.state || "미연결"), m.activity === "leveling" ? "레벨링" : m.activity === "resting" ? "러닝" : "", m.level ? "Lv " + m.level : "", m.online ? "접속 중" : ""].filter(Boolean).join(" · ");
-      const warn = m.match === "ok" ? "" : '<div class="c-warn">' + (m.match === "ambiguous" ? "Violet 프로필이 여러 개 맞아요" : "Violet 프로필을 못 찾았어요") + "</div>";
+      const warn = (m.match === "ok" ? "" : '<div class="c-warn">' + (m.match === "ambiguous" ? "Violet 프로필이 여러 개 맞아요" : "Violet 프로필을 못 찾았어요") + "</div>") + runWarn(m);
       return '<div class="' + (cur ? "now" : "") + '"><span class="fkv">' + s.key + " · " + SHIFT[i][2] + (cur ? " · 지금" : "") + (s.group ? " · 그룹 " + s.group : "") + '</span><div class="lg" title="' + esc(m.login) + '">' + esc(m.login) + '</div><div class="fkv">' + esc(info) + "</div>" + warn + '<div class="fkv">' + wins + "</div></div>";
     }).join("") + "</div>");
   }
@@ -1238,7 +1254,8 @@
     }
     if (pv) put("prov-status", !pv.store.ready ? "비밀 저장소 사용 불가: " + esc(pv.store.error || "?") :
       "저장된 계정 " + pv.store.accounts + " · 프록시 " + pv.store.proxies + " · 그룹 " + pv.groups + "개 · 그룹 안 프로필 없는 저장 계정 " + pv.waiting +
-      " · " + (pv.on ? "진행 중: PC" + pv.pc + " 남은 그룹 " + pv.left + (pv.settings ? " · 설정 프로필 " + esc(pv.settings) : "") : "멈춤") + " · 완료 " + pv.done + " · 최근 1시간 " + pv.hour + "/" + pv.hourMax +
+      " · " + (pv.on ? "진행 중: PC" + pv.pc + " 남은 그룹 " + pv.left + (pv.settings ? " · 설정 프로필 " + esc(pv.settings) : "") : pv.armed && pv.auto ? "자동 보충 대기 (PC" + pv.pc + ")" : "멈춤") +
+      (pv.refill ? " · 보충된 그룹 " + pv.refill + "개 프로필 생성 대기" + (pv.armed ? "" : " (생성 시작을 한 번 눌러야 진행)") : "") + (pv.fix ? " · 새 프록시 반영 대기 " + pv.fix + (pv.armed ? "" : " (생성 시작을 한 번 눌러야 진행)") : "") + " · 완료 " + pv.done + " · 최근 1시간 " + pv.hour + "/" + pv.hourMax +
       (pv.err ? " · 마지막 메시지: " + esc(pv.err) : ""));
     groupsRender();
     put("audit-log", (st.audit || []).length ? st.audit.slice().reverse().map((e) => "<div><time>" + hms(e.t) + "</time><span>" + esc(e.msg) + "</span></div>").join("") : '<div class="fkv">아직 기록이 없어요.</div>');
@@ -1397,6 +1414,8 @@
     const st = fleet.state, t = st.groupTally, groups = st.groups;
     makeRender();
     put("group-stat", t.total ? "묶음 " + t.bundles + "개 · 세션 " + t.total + "개 · 자리 배정 " + t.seated + (t.noSeat ? ' · <span class="c-warn">자리 없음 ' + t.noSeat + "</span>" : "") + (t.dead ? ' · <span class="c-bad">빠짐 ' + t.dead + "</span>" : "") : "");
+    const auto = $("group-auto");
+    if (auto.checked !== !!st.autoRefill) auto.checked = !!st.autoRefill;
     const fill = $("group-fill"), canFill = t.short > 0 && st.accounts.free > 0;
     if (fill.hidden === canFill) fill.hidden = !canFill;
     if (canFill) fill.textContent = "빈자리 채우기 " + t.short;
@@ -1425,6 +1444,7 @@
       '<button type="button" class="mini" data-act="close" style="margin-left:auto" aria-label="닫기">✕</button></div>' +
       '<div class="row"><span>자리</span>' + (g.seat ? "PC" + g.seat.split("-")[0] + " · 세션 " + g.seat : g.state === "ok" ? "없음 (세션이 모자라요 · PART에서 세션 추가)" : "없음 (빠짐)") + "</div>" +
       '<div class="row"><span>계정</span><span style="display:inline-block;vertical-align:top">' + (accts || "-") + (short ? '<br><span class="c-warn">' + (3 - g.accounts.length) + "자리 비었어요</span>" : "") + "</span></div>" +
+      g.accounts.filter((m) => m.noCtl || m.web || m.launchFail).map((m) => '<div class="row"><span>실행 상태</span>' + esc(m.login) + runWarn(m) + "</div>").join("") +
       g.accounts.filter((m) => m.banText).map((m) => '<div class="row"><span>밴 문구</span>' + esc(m.login) + '<br><span class="c-warn" style="word-break:break-word">' + esc(m.banText) + "</span></div>").join("") +
       g.accounts.filter((m) => m.launchMsg).map((m) => '<div class="row"><span>실행 실패</span>' + esc(m.login) + ' <span class="fkv">' + hhmm(m.launchMsg.t) + " · " + esc(m.launchMsg.error) + '</span><br><span class="c-warn" style="word-break:break-word">' + esc(m.launchMsg.msg || "(Violet이 보낸 문구 없음)") + "</span></div>").join("") +
       '<div class="row"><span>프록시</span>' + (g.proxy ? '<span class="mono' + (g.proxyBad ? " c-bad" : "") + '">' + esc(g.proxy) + "</span>" + (g.proxyBad ? ' <span class="c-bad">(밴)</span>' : "") + (g.proxyLinked ? "" : ' <span class="c-warn" title="Violet 프록시 목록에 같은 IP:PORT가 없어요">⚠</span>') +
@@ -1457,6 +1477,7 @@
     catch (e) { $("group-msg").textContent = e.message; return {}; }
   }
   $("group-clear").addEventListener("click", () => { if (confirm("모든 그룹을 해제할까요?\n\n계정·프록시 목록은 그대로 남고, 30분 안에는 '되돌리기'로 복구할 수 있어요.")) groupAct({ action: "clear" }, () => "모든 그룹을 해제했어요."); });
+  $("group-auto").addEventListener("change", (event) => groupAct({ action: "auto", on: event.target.checked }, (r) => r.autoRefill ? "자동 보충을 켰어요. 밴으로 빠진 자리를 남는 계정·프록시로 채워요." : "자동 보충을 껐어요."));
   $("group-renum").addEventListener("click", () => groupAct({ action: "renumber" }, () => "묶음 번호를 정리했어요."));
   $("group-fill").addEventListener("click", () => groupAct({ action: "fill_all" }, (r) => "빈자리에 계정 " + r.filled + "개를 채웠어요."));
   $("group-lines").addEventListener("click", (event) => {

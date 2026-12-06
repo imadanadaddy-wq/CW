@@ -616,9 +616,11 @@ class MassBanHalt(unittest.TestCase):
 class WebLaunch(unittest.TestCase):
     def seated_now(self):
         farm, fl, clock = make(sessions=1, accounts=3)
-        for _ in range(400):                                         # walk the clock until some seat has a scheduled account
-            if any(fl._locate(sl, clock.t)["cur"] for sl in fl._pc_slots(1)):
-                break
+        clock.t += 2 * 60_000                                        # (the server did not just start)
+        for _ in range(900):                                         # walk the clock until some seat has a scheduled account ...
+            cur = fl._locate(fl._pc_slots(1)[0], clock.t)["cur"]
+            if cur and clock.t - cur["start"] > 3 * 60_000 and cur["end"] - clock.t > 20 * 60_000:
+                break                                                # ... whose spreading delay (at most a minute) is over
             clock.t += 60_000
         fl.f["pcs"]["1"]["web"] = clock.t                            # the agent saw the computer online
         return farm, fl, clock
@@ -685,7 +687,7 @@ class ForceAndRefresh(unittest.TestCase):
 
     def test_running_profiles_and_halt_are_not_forced(self):
         farm, fl, clock = make(sessions=1, accounts=3)
-        fl.f["webRun"] = {"user1@mail.com": True}
+        fl.f["webRun"], fl.f["webRunAt"] = {"user1@mail.com": 1}, clock.t
         r = fl.force_set({"logins": ["user1@mail.com"]})
         self.assertEqual((r["queued"], r["running"]), (0, ["user1@mail.com"]))
         fl.halt_set({"action": "halt"})
@@ -757,12 +759,21 @@ class Provisioning(unittest.TestCase):
         fl.prov_set({"action": "start", "pc": 1, "count": 1, "type": "socks5"})
         self.assertEqual(fl._create_ops(2), [])                            # other PC gets nothing
         g1 = sorted(fl.f["groups"], key=lambda g: (g["bundle"], g["n"]))[0]
-        ops = [fl._create_ops(1)[0] for _ in range(3)]
+        ops = [fl._create_ops(1)[0]]
+        self.assertEqual(fl._create_ops(1), [])                            # load spreading: never two requests in the same moment
+        for i in range(2):
+            fl.report({"pc": 1, "event": "op_result", "op": "create", "login": ops[-1]["login"], "ok": True, "profileId": 50 + i})
+            clock.t += fleet.PROV_GAP_MAX_MS
+            ops.append(fl._create_ops(1)[0])
         self.assertEqual([o["login"] for o in ops], g1["accounts"])        # the whole first group, nothing from the second
         self.assertEqual([o["name"] for o in ops], [f"{fl._gname(g1)}-{c}" for c in "ABC"])
         host, _, port = g1["proxy"].rpartition(":")
         self.assertEqual(ops[0]["proxy"]["ip"], host)
         self.assertTrue(ops[0]["proxy"]["user"].startswith("pu") and ops[0]["password"].startswith("PW"))
+        clock.t += fleet.PROV_GAP_MAX_MS
+        self.assertEqual(fl._create_ops(1), [])
+        self.assertTrue(fl.f["prov"]["on"])                                # still waiting for the answers of this group
+        fl.report({"pc": 1, "event": "op_result", "op": "create", "login": ops[-1]["login"], "ok": True, "profileId": 52})
         self.assertEqual(fl._create_ops(1), [])                            # 1 group asked, done
         self.assertFalse(fl.f["prov"]["on"])
         self.assertEqual(fl.f["prov"]["left"], 0)

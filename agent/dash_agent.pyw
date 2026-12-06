@@ -44,7 +44,8 @@ class App:
             pass
         cfg = {"server": "https://hcw.up.railway.app", "token": "", "launch": True, "hide": True, "loop": 20}
         try:
-            cfg.update(json.load(open(SETTINGS, encoding="utf-8")))
+            with open(SETTINGS, encoding="utf-8") as fh:
+                cfg.update(json.load(fh))
         except Exception:
             pass
         self.cfg = cfg
@@ -116,7 +117,8 @@ class App:
             return messagebox.showwarning("DASH 에이전트", "서버 주소와 토큰을 넣어 주세요.")
         self.cfg.update(server=server, token=token, launch=self.v_launch.get(), hide=self.v_hide.get())
         try:
-            json.dump(self.cfg, open(SETTINGS, "w", encoding="utf-8"), ensure_ascii=False)
+            with open(SETTINGS, "w", encoding="utf-8") as fh:        # holds the token: agent_settings.json is in .gitignore, keep it on this PC
+                json.dump(self.cfg, fh, ensure_ascii=False)
         except Exception:
             pass
         self.stats = {}
@@ -126,7 +128,8 @@ class App:
 
     def run(self, server, token):
         py, flags = self.python(), getattr(subprocess, "CREATE_NO_WINDOW", 0)
-        env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+        # the token goes to the agent in its environment, not on its command line (any program on the PC can read command lines)
+        env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", DASH_TOKEN=token)
         try:
             if subprocess.run([py, "-c", "import playwright"], cwd=HERE, creationflags=flags, capture_output=True).returncode != 0:
                 self.q.put(("warn", "처음 한 번: Firefox 조종 도구를 설치해요. 몇 분 걸려요..."))
@@ -134,7 +137,7 @@ class App:
                     r = subprocess.run(cmd, cwd=HERE, creationflags=flags, capture_output=True, text=True, encoding="utf-8", errors="replace")
                     if r.returncode != 0:
                         self.q.put(("bad", "설치 실패: " + (r.stderr or r.stdout)[-400:])); self.q.put(("end", "")); return
-            cmd = [py, "-u", "violet_read.py", "--server", server, "--token", token, "--all", "--loop", str(int(self.cfg.get("loop", 20)))]
+            cmd = [py, "-u", "violet_read.py", "--server", server, "--all", "--loop", str(int(self.cfg.get("loop", 20)))]
             if self.cfg["launch"]:
                 cmd.append("--launch")
             if self.cfg["hide"]:
@@ -151,7 +154,16 @@ class App:
 
     def stop(self):
         if self.proc and self.proc.poll() is None:
-            self.proc.terminate()
+            # On Windows terminate() ends only python.exe: the browser it started would stay behind, keep the firefox-profile folder
+            # locked and make the next start fail. taskkill /T ends the whole process tree.
+            if os.name == "nt":
+                try:
+                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(self.proc.pid)], capture_output=True,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=15)
+                except Exception:
+                    pass
+            if self.proc.poll() is None:
+                self.proc.terminate()
 
     def pump(self):
         try:

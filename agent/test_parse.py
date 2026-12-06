@@ -69,8 +69,11 @@ dump = {"computers": [{"name": "1", "online": True, "profiles": [
     {"name": "2", "online": False}]}
 pl = v.build_payload(dump)
 assert pl == {"computers": [{"name": "1", "online": True}, {"name": "2", "online": False}],
-              "profiles": [{"name": "a1", "email": "x***@y.com", "banned": False, "ban": "", "pcBadge": ""}, {"name": "a2", "email": "z***@y.com", "banned": True, "ban": "blocked", "pcBadge": ""}], "complete": True}, pl
-assert "1.2.3.4" not in str(pl)       # proxies are not sent; the masked e-mail is (ab***@x.com), as the site shows it
+              "profiles": [{"name": "a1", "email": "x***@y.com", "banned": False, "ban": "", "pcBadge": "", "proxy": "1.2.3.4:5"},
+                           {"name": "a2", "email": "z***@y.com", "banned": True, "ban": "blocked", "pcBadge": "", "proxy": ""}], "complete": True}, pl
+# the proxy ADDRESS on the card is sent (never a proxy login); the masked e-mail is sent as the site shows it (ab***@x.com)
+named = v.parse_profile("blocked-test\nabc***@x.com\nStable")
+assert named["name"] == "blocked-test" and not named["banned"], named       # a profile that is only CALLED "blocked" is not banned
 dump["computers"][0]["expected"] = 3                    # the page says 3 profiles, we read 2
 assert v.build_payload(dump)["complete"] is False
 dump["computers"].append({"name": "3", "online": True, "expected": 3, "profiles": dump["computers"][0]["profiles"] + [{"name": "a3", "email": "", "banned": False, "ban": ""}]})

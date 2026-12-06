@@ -1,13 +1,15 @@
-"""violet_read.py - STAGE 1: read-only look at the Violet web panel (computers, profiles, ban notices).
+"""violet_read.py - reads the Violet web panel for the DASH dashboard and presses the Launch buttons it is asked to press.
 
 What it does:  opens Firefox (its own saved browser profile in ./firefox-profile), waits until YOU have logged in,
-then reads what the pages show: the computer list (online / offline) and, for each online computer, its profile cards
-(name, masked e-mail, badges, ban text). It writes violet_dump.json and prints a summary.
-What it does NOT do:  it never types anything, never clicks Launch, never touches passwords. The only clicks are
-the "열기" (open) links to look at a computer page. Nothing is sent anywhere.
+then reads what the pages show: the computer list (online / offline) and the profile cards (name, masked e-mail, proxy
+address, badges, ban text). It writes violet_dump.json and prints a summary. With --server it sends that summary to the
+dashboard; with --launch it also presses Launch on the profile cards the dashboard names (without it: dry run).
+What it does NOT do:  it never types anything and never touches passwords. Its only clicks are the "Open" links of the
+computer cards and, with --launch, the Launch button of a named profile card. It uses only what the site shows to the
+logged-in owner.
 
 Needs:  pip install playwright   and   python -m playwright install firefox
-Run:    python violet_read.py            (add --url, --all for offline computers too)
+Run:    python violet_read.py            (add --url, --all for offline computers too; token: env DASH_TOKEN)
 """
 import argparse
 import json
@@ -123,7 +125,7 @@ def parse_profile(text):
     if email:                                              # the e-mail may be glued to the chips next to it
         ls = [ls[0]] + [l.replace(email, " ") for l in ls[1:]]
     ban, in_ban = [], False
-    for l in ls:
+    for l in ls[1:]:                                       # never the name line: a profile may be CALLED "blocked ..."
         if l.startswith(BAN_START) or ("blocked" in l.lower() and not ban):
             in_ban = True
         if in_ban:
@@ -203,8 +205,9 @@ def open_computer(page, base, comp, index):
 
 
 def build_payload(dump, complete=True):
-    """What goes to the dashboard: computer names + online flag, and per profile ONLY the display name (= the account login id),
-    its masked e-mail (ab***@x.com, as the site shows it), whether a ban notice is shown, and its text. No full e-mails, no proxies, no passwords."""
+    """What goes to the dashboard: computer names + online flag, and per profile the display name, its masked e-mail (ab***@x.com, as
+    the site shows it), the proxy address on the card (IP:PORT only; the dashboard uses it to tell two profiles with the same
+    masked e-mail apart), the "on N" badge, whether a ban notice is shown, and its text. No full e-mails, no proxy logins, no passwords."""
     best = None
     for c in dump.get("computers", []):          # the profile list is account-wide: take the computer whose read matches the tab's count, else the longest
         ps = c.get("profiles") or []
@@ -216,7 +219,7 @@ def build_payload(dump, complete=True):
     profiles = []
     if best:
         complete = bool(complete and best[0])
-        profiles = [{"name": pr["name"], "email": pr.get("email", ""), "banned": pr["banned"], "ban": pr["ban"], "pcBadge": pr.get("pcBadge", "")} for pr in best[1]["profiles"]]
+        profiles = [{"name": pr["name"], "email": pr.get("email", ""), "banned": pr["banned"], "ban": pr["ban"], "pcBadge": pr.get("pcBadge", ""), "proxy": pr.get("proxy", "")} for pr in best[1]["profiles"]]
     return {"computers": [{"name": c["name"], "online": c["online"]} for c in dump.get("computers", [])],
             "profiles": profiles, "complete": bool(complete and profiles)}
 
@@ -387,6 +390,12 @@ def main():
                     if not (a.server and a.loop):
                         raise
                     time.sleep(a.loop)
+                    continue
+                if not dump["computers"] and not logged_in(page):
+                    print(time.strftime("%H:%M:%S"), "Violet 로그인이 풀린 것 같아요. 창을 숨기지 않고 다시 켜서 로그인해 주세요. (아무것도 보내지 않음)")
+                    if not (a.server and a.loop):
+                        break
+                    time.sleep(max(a.loop, 30))
                     continue
                 with open(a.out, "w", encoding="utf-8") as f:
                     json.dump(dump, f, ensure_ascii=False, indent=1)
