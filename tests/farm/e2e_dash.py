@@ -329,7 +329,7 @@ try:
         pg.wait_for_selector("#tower-pos:has-text('TowerChar')", timeout=8000)
         check("103000000" in pg.inner_text("#tower-pos") and "Kerning City" in pg.inner_text("#tower-pos"), "타워 위치: channel, map id, map name and character are shown")
         api("/api/fleet/report", {"pc": 1, "event": "heartbeat", "account": 100, "stage": "FIELD", "level": 3, "charName": "Kim", "ctl": 4, "ch": 38, "map": 103000000, "mapName": "Kerning City"})
-        pg.wait_for_selector("#tt-login option[value='user0@mail.com']", state="attached", timeout=8000)
+        pg.wait_for_selector("#tt-login option:not([value=''])", state="attached", timeout=8000)
         check(pg.locator("#tt-start").is_enabled() and "user0@mail.com" in pg.inner_text("#tt-login"), "거래창 시험: a worker on the tower's map is offered and start is enabled")
         dialogs.clear(); pg.click("#gather-start"); pg.wait_for_selector("#gather-head:has-text('타워 따라가기')", timeout=6000)
         gv = api("/api/fleet/state?v=main")["gather"]
