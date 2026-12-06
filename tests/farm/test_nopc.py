@@ -310,5 +310,20 @@ class DropTransfer(unittest.TestCase):
         self.assertEqual(fl._gather_view(clock.t)["xfer"]["st"], "stopped")
 
 
+    def test_meso_needs_the_newer_script_and_is_reported(self):
+        farm, fl, clock, tw, hb = self.setup()
+        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": [], "meso": True, "keep": "x"}), {"error": "bad keep"})
+        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": [], "meso": True, "keep": 5000}), {"ok": True})
+        self.assertEqual(fl.report(dict(hb))["cmd"]["action"], "idle")                # ctl 5 knows dropxfer but not meso
+        self.assertEqual(fl._gather_view(clock.t)["xfer"]["st"], "old")
+        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": [], "meso": True, "keep": 5000}), {"ok": True})
+        cmd = fl.report(dict(hb, ctl=6))["cmd"]
+        self.assertEqual((cmd["action"], cmd["items"], cmd["meso"], cmd["unit"], cmd["keep"]), ("dropxfer", [], True, 10000, 5000))
+        fl.report(dict(hb, ctl=6, xfer={"id": cmd["id"], "st": "failed", "why": "no_meso_prompt", "meso": 20000, "drops": 2, "dump": "ui_window ui=12 res=UI/Item\n[button#7@5,255]"}))
+        v = fl._gather_view(clock.t)["xfer"]
+        self.assertEqual((v["on"], v["st"], v["why"], v["m"], v["drops"]), (False, "failed", "no_meso_prompt", 20000, 2))
+        self.assertIn("button#7", v["dump"])
+
+
 if __name__ == "__main__":
     unittest.main()
