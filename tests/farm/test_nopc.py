@@ -226,6 +226,27 @@ class UnloadIsLogged(unittest.TestCase):
 
 
 
+class NewRunHours(unittest.TestCase):
+    def test_a_new_run_takes_what_the_ready_waiting_group_mates_leave(self):
+        farm, fl, clock, profs = make()
+        for pid in (100, 101, 102):
+            fl.hello({"current": pid, "stage": "LOGIN", "classes": [], "ctl": 9, "role": "worker"})
+        A = farm.s["accounts"]
+        A["101"]["state"] = A["102"]["state"] = "WAIT"
+        H = 3600_000
+        cap = fl._day_cap(A["100"], "user0@mail.com", clock.t)
+        self.assertEqual(cap, 16 * H)                                     # 24 h - two WAIT days (1-4 h each), up to newDayMaxHours
+        A["101"]["state"] = "ON"
+        cap = fl._day_cap(A["100"], "user0@mail.com", clock.t)
+        w = fl._wait_cap("user2@mail.com", clock.t)
+        self.assertEqual(cap, 24 * H - 8 * H - w)                         # a READY mate keeps its 8 h
+        A["101"]["state"] = A["102"]["state"] = "ON"
+        self.assertEqual(fl._day_cap(A["100"], "user0@mail.com", clock.t), 8 * H)    # never below 8 h
+        A["101"]["state"] = "COMPLETE"
+        self.assertEqual(fl._day_cap(A["100"], "user0@mail.com", clock.t), 16 * H)   # a COMPLETE mate does not play
+        self.assertFalse(fl._can_play("user1@mail.com", clock.t))
+
+
 class HeldGame(unittest.TestCase):
     def test_a_game_that_is_no_dashboard_account_is_listed_and_the_hold_survives_a_restart(self):
         import json

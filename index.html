@@ -441,6 +441,27 @@
   .xb { border: 1px solid var(--hair); border-radius: 12px; padding: 10px 12px; margin: 8px 0; }
   .xb-res { line-height: 1.8; max-height: 140px; overflow: auto; }
   @media (max-width: 1000px) { #app .look input { width: 150px; } }
+
+  /* State / Run, 그룹 한눈에 */
+  .runs { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--hair); font-size: 13px; }
+  .runs .run { display: inline-flex; align-items: center; gap: 7px; } .runs .run i { width: 8px; height: 8px; border-radius: 50%; } .runs b { font-size: 15px; }
+  .gl { margin: 2px 0 10px; } .lg-dot.live { background: transparent; box-shadow: inset 0 0 0 2px #fff; }
+  .gf { display: flex; flex-wrap: wrap; gap: 6px; }
+  #app button.pc-chip.warn .n { color: var(--bad); }
+  .ggrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(54px, 1fr)); gap: 6px; max-height: 46vh; overflow: auto; padding: 2px; }
+  #app button.gt { display: flex; flex-direction: column; gap: 4px; align-items: stretch; padding: 5px 6px 6px; border-radius: 9px; background: #0a0c11; border: 1px solid var(--line); color: var(--muted); }
+  #app button.gt:hover { border-color: var(--accent-2); background: #0a0c11; }
+  #app button.gt.bad { border-color: rgba(242, 103, 123, .7); background: rgba(242, 103, 123, .07); }
+  .gt .gn { font-size: 10.5px; font-weight: 600; line-height: 1; text-align: left; font-variant-numeric: tabular-nums; }
+  .gt .gb { display: grid; grid-template-columns: repeat(3, 1fr); gap: 3px; }
+  .gt .gb i { height: 14px; border-radius: 3px; } .gt .gb i.live { box-shadow: 0 0 0 1.5px #fff; } .gt .gb i.empty { box-shadow: inset 0 0 0 1px var(--line); }
+
+  /* 통계 */
+  .stat-bars { display: flex; flex-direction: column; gap: 8px; margin: 4px 0 6px; }
+  .sbar { display: grid; grid-template-columns: 70px minmax(0, 1fr) 150px; gap: 12px; align-items: center; font-size: 13px; }
+  .sb-k { font-weight: 650; } .sb-t { height: 12px; border-radius: 6px; background: rgba(255,255,255,.04); overflow: hidden; } .sb-t i { display: block; height: 100%; border-radius: 6px; }
+  .st-table { white-space: nowrap; } .st-table td.num, .st-table th.num, #view-stats td.num, #view-stats th.num { text-align: right; }
+  .st-table th.grp { text-align: center; color: var(--text); border-bottom: 1px solid var(--line); }
 </style>
 </head>
 <body>
@@ -456,6 +477,7 @@
       <button class="tab" role="tab" aria-selected="false" data-view="sched"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg><span>스케줄</span></button>
       <button class="tab" role="tab" aria-selected="false" data-view="profile"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-5 7-5s5.8 1.8 7 5"/></svg><span>PROFILE</span><span id="nav-attention" class="tab-n" title="밴으로 멈춘 그룹 · 삭제 대기"></span></button>
       <button class="tab" role="tab" aria-selected="false" data-view="meso"><img class="px" src="/meso.png" alt=""><span>MESO</span></button>
+      <button class="tab" role="tab" aria-selected="false" data-view="stats"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg><span>통계</span></button>
     </nav>
     <div class="side-foot">
       <div class="conn"><i class="dot" id="conn-dot"></i><span id="fleet-conn"></span></div>
@@ -491,6 +513,12 @@
     <div id="main-alerts"></div>
     <div class="rail" id="main-rail"></div>
     <div class="panel prog" id="main-prog"></div>
+    <div class="panel" id="grid-box" hidden>
+      <div class="list-head"><b>그룹 한눈에</b><span class="hint" tabindex="0" title="칸 하나가 그룹 하나, 막대 셋이 그 그룹의 계정 셋이에요. 색 = State, 흰 테두리 = 지금 게임 실행 중. 칸을 누르면 PROFILE › 그룹에서 그 그룹이 열려요.">?</span><span class="fkv" id="grid-head"></span>
+        <span class="gf" id="grid-filter" style="margin-left:auto"></span></div>
+      <div class="legend gl" id="grid-legend"></div>
+      <div class="ggrid" id="main-grid"></div>
+    </div>
     <div class="pc-cards" id="main-pcs"></div>
   </section>
 
@@ -747,6 +775,21 @@
     </section>
   </section>
 
+  <!-- ================= 통계: 직업별 런 시간 · 메소 ================= -->
+  <section class="view" id="view-stats" role="tabpanel" hidden>
+    <div class="stack">
+      <div class="panel">
+        <div class="list-head"><b>직업별 21 run</b><span class="hint" tabindex="0" title="끝난 런만 세요. 플레이 시간 = 컨트롤러가 보고한 실제 플레이 시간(쉬는 날 제외). 메소 = 런이 끝났을 때 그 캐릭터의 메소 - 시작할 때 메소. 가장 빠른 직업 · 가장 많이 남긴 직업은 보라색으로 표시해요.">?</span><span class="fkv" id="stat-head"></span></div>
+        <div class="stat-bars" id="stat-bars"></div>
+        <div id="stat-jobs" style="overflow:auto;margin-top:10px"></div>
+      </div>
+      <div class="panel">
+        <div class="list-head"><b>최근 끝난 런</b><span class="fkv" id="stat-recent-head"></span></div>
+        <div id="stat-recent" style="max-height:52vh;overflow:auto"></div>
+      </div>
+    </div>
+  </section>
+
   <!-- ================= MESO: 보유 · 시세 · 이전 ================= -->
   <section class="view" id="view-meso" role="tabpanel" hidden>
     <div class="subnav" role="tablist">
@@ -922,9 +965,9 @@
   // moved to another screen is still drawn from the view it always came from (집결 · 드롭 이전 · 진행 · 설정 come with "main").
   const FEED = { main: { "": "main" }, sched: { timeline: "part", pcs: "part", progress: "main", settings: "main" },
     profile: { accounts: "manage", proxies: "manage", groups: "manage", profiles: "manage", attention: "attention", proxy: "manage" },
-    meso: { wealth: "wealth", groupv: "wealth", market: "wealth", move: "main" } };
-  const TITLE = { main: "MAIN", sched: "스케줄", profile: "PROFILE", meso: "MESO" };
-  const nav = { top: "main", sub: { main: "", sched: "timeline", profile: "accounts", meso: "wealth" } };
+    meso: { wealth: "wealth", groupv: "wealth", market: "wealth", move: "main" }, stats: { "": "stats" } };
+  const TITLE = { main: "MAIN", sched: "스케줄", profile: "PROFILE", meso: "MESO", stats: "통계" };
+  const nav = { top: "main", sub: { main: "", sched: "timeline", profile: "accounts", meso: "wealth", stats: "" } };
   const tabs = Array.from(document.querySelectorAll(".tab"));
   function go(top, sub) {
     nav.top = top;
@@ -944,6 +987,7 @@
     const text = nav.top === "main" ? (m ? "컴퓨터 " + m.pcs.length + "대 중 " + m.pcs.filter((p) => p.online).length + "대 켜짐, 워커 " + ((m.gather || {}).n || 0) + "개 실행 중" : "")
       : nav.top === "sched" ? "하루 교대 흐름, PC별 세션, 레벨링 진행, 설정"
       : nav.top === "profile" ? "계정, 프록시, 그룹, Violet 프로필, 밴 관리"
+      : nav.top === "stats" ? "어떤 직업이 런이 빨랐는지, 메소를 얼마나 남겼는지"
       : w ? "메소 " + manText(w.meso.total) + ", 아이템 " + manText(w.itemsValue) + " (시세 기준)" : "보유 메소와 주문서, 자유시장 시세, 타워로 이전";
     if ($("page-sub").textContent !== text) $("page-sub").textContent = text;
   }
@@ -1466,16 +1510,21 @@
     else if (st.view === "manage") manageRender();
     else if (st.view === "attention") attentionRender();
     else if (st.view === "wealth") { wealthRender(); gvRender(); }
+    else if (st.view === "stats") statsRender();
   }
 
   // ---- MAIN: overview ----
   const SHIFT = [["#8a42da", "#ffffff", "교대 1"], ["#2dd4bf", "#07080b", "교대 2"], ["#f2b544", "#07080b", "교대 3"]];
-  const SEG = { NEW: "#566076", lv: "#8a42da", WAIT: "#f2b544", ON: "#34d399", ERR: "#f2677b", Q: "#252c3b" };
+  const SEG = { NEW: "#566076", WAIT: "#f2b544", ON: "#34d399", CPL: "#6ea8ff", ERR: "#f2677b", Q: "#252c3b" };
+  // the owner's terms: State (NEW / WAIT / READY / COMPLETE) and Run (New run / Ready waiting / 21 run)
+  const ST_KO = { NEW: "NEW", WAIT: "WAIT", ON: "READY", COMPLETE: "COMPLETE", BANNED: "밴", ERROR: "오류" };
+  const runKo = (m) => m.state === "NEW" && m.activity === "leveling" ? "New run" : m.state === "WAIT" ? "Ready waiting"
+    : m.state === "ON" && m.run && !m.run.done ? "21 run #" + m.run.n + (m.run.main ? " · 첫 캐릭" : " · 슬롯 " + (m.run.n + 1)) + (m.run.q && m.run.q[1] ? " · 퀘스트 " + m.run.q[0] + "/" + m.run.q[1] : "") : "";
   const segBar = (parts) => { const tot = parts.reduce((n, p) => n + p[0], 0) || 1; return '<div class="seg-bar">' + parts.map((p) => (p[0] ? '<div style="flex:' + p[0] / tot + ';background:' + p[1] + '"></div>' : "")).join("") + "</div>"; };
   const legend = (items) => '<div class="legend">' + items.map((i) => '<span><span class="lg-dot" style="background:' + i[2] + '"></span>' + i[0] + " <b>" + i[1] + "</b></span>").join("") + "</div>";
   const donut = (done, total, color) => { const p = total ? Math.round(done / total * 100) : 0;
     return '<div class="donut" style="background:conic-gradient(' + color + " 0 " + p + "%, var(--line) " + p + '% 100%)"><i>' + done + " / " + total + "</i></div>"; };
-  const acctParts = (c) => [[c.NEW, SEG.NEW], [c.lv, SEG.lv], [c.WAIT, SEG.WAIT], [c.ON, SEG.ON], [c.ERR, SEG.ERR]];
+  const acctParts = (c) => [[c.NEW, SEG.NEW], [c.WAIT, SEG.WAIT], [c.ON, SEG.ON], [c.CPL, SEG.CPL], [c.ERR, SEG.ERR]];
   const ALERT = [["hold", "밴으로 멈춘 그룹"], ["quarantine", "격리 중인 프록시"], ["delWait", "삭제 대기 영구 밴 프로필"], ["ban", "계정 밴으로 빠진 그룹"], ["proxy", "프록시 밴으로 빠진 그룹"], ["short", "계정이 모자란 그룹"], ["noproxy", "프록시 없는 그룹"],
     ["noSeat", "자리가 없어 못 도는 그룹"], ["badAccounts", "밴/오류 계정"], ["badProxies", "밴/오류 프록시"], ["unlinked", "Violet 프로필 못 찾은 배정 계정"],
     ["agentOff", "Firefox 에이전트 응답 없음"], ["launchFail", "Launch를 눌러도 안 켜지는 계정"], ["noCtl", "켜졌지만 컨트롤러 신호 없는 계정"],
@@ -1496,24 +1545,28 @@
     const pill = (ok, text) => '<span class="st ' + (ok ? "good" : "idle") + '"><i></i>' + text + "</span>";
     const cell = (k, v, d) => '<div class="cell"><div class="k">' + k + '</div><div class="v">' + v + '</div><div class="d">' + (d || "&nbsp;") + "</div></div>";
     if (!st.pcs.length && !st.counts.total) {
-      put("main-rail", ""); put("main-prog", ""); $("main-prog").hidden = true; putKeyed("main-pcs", []);
+      put("main-rail", ""); put("main-prog", ""); $("main-prog").hidden = true; $("grid-box").hidden = true; putKeyed("main-pcs", []);
       put("main-alerts", '<div class="guide"><b>처음이면 이 순서로 해요</b><br>① PROFILE › 계정에 계정 붙여넣기 → ② PROFILE › 프록시에 프록시 붙여넣기 → ③ PROFILE › 그룹에서 묶음 만들기<br>④ 스케줄 › PC · 세션에서 PC 번호와 세션 수 추가 → ⑤ 타워 PC에서 farm_tower.lua 를 켠 게임 하나 실행</div>');
     } else {
       const pcDots = st.pcs.slice(0, 40).map((p) => '<span style="margin-right:10px;white-space:nowrap"><span class="lg-dot" style="background:' + (p.online ? "var(--good)" : "transparent") + ";border:1.5px solid " + (p.online ? "var(--good)" : "var(--muted)") + '"></span>PC' + p.pc + "</span>").join("");
       $("main-prog").hidden = false;
       put("main-rail",
         cell("타워", pill(twOn, twOn ? "켜짐" : "꺼짐"), tw ? esc(tw.char || "-") + " · 채널 " + tw.ch + " · 맵 " + tw.map : "타워 신호가 없어요") +
-        cell("워커", (g.n || 0) + "<small>실행 중</small>", "실행 대기 " + se.waiting) +
+        cell("워커", (((st.summary.runs || {}).new || 0) + ((st.summary.runs || {}).wait || 0) + ((st.summary.runs || {}).r21 || 0)) + "<small>실행 중</small>", "실행 대기 " + se.waiting) +
         cell("컴퓨터", on + "<small>/ " + st.pcs.length + " 켜짐</small>", pcDots || "스케줄 › PC · 세션에서 추가") +
         cell("세션", se.on + "<small>/ " + se.total + " 활성</small>", "빈자리 " + se.empty + (st.groupTally.dead ? ' · <span class="c-bad">빠진 그룹 ' + st.groupTally.dead + "</span>" : "")));
       put("main-prog", '<div class="prog-head"><b>진척도</b><span class="fkv">계정 <b>' + st.counts.total + "</b>개 · 그룹 " + st.groupTally.total + "개 · 자리 배정 " + st.groupTally.seated + "</span></div>" + segBar(acctParts(c)) +
-        '<div class="keys">' + [["NEW", c.NEW, SEG.NEW, ""], ["레벨링", c.lv, SEG.lv, ""], ["WAIT", c.WAIT, SEG.WAIT, " em"], ["READY", c.ON, SEG.ON, " em"], ["오류 · 밴", c.ERR, SEG.ERR, ""]]
-          .map((x) => '<div class="key' + x[3] + '"><span><i style="background:' + x[2] + '"></i>' + x[0] + "</span><b>" + x[1] + "</b></div>").join("") + "</div>");
+        '<div class="keys">' + [["NEW", c.NEW, SEG.NEW, "", "아무 State도 없는 계정"], ["WAIT", c.WAIT, SEG.WAIT, " em", "첫 캐릭터 15 달성, READY까지 대기"], ["READY", c.ON, SEG.ON, " em", "WAIT 뒤 72시간, 21 run 대상"],
+          ["COMPLETE", c.CPL, SEG.CPL, "", "21 run 3번 끝, 재화 옮기기 대기 (게임 안 켬)"], ["오류 · 밴", c.ERR, SEG.ERR, "", ""]]
+          .map((x) => '<div class="key' + x[3] + '" title="' + x[4] + '"><span><i style="background:' + x[2] + '"></i>' + x[0] + "</span><b>" + x[1] + "</b></div>").join("") + "</div>" +
+        '<div class="runs"><span class="fkv">지금 실행 중</span>' + [["New run", (st.summary.runs || {}).new, SEG.NEW], ["Ready waiting", (st.summary.runs || {}).wait, SEG.WAIT], ["21 run", (st.summary.runs || {}).r21, SEG.ON]]
+          .map((x) => '<span class="run"><i style="background:' + x[2] + '"></i>' + x[0] + " <b>" + (x[1] || 0) + "</b></span>").join("") + "</div>");
+      gridRender(st);
       const byPc = {}; st.pcs.forEach((p) => { byPc[p.pc] = p; });
       putKeyed("main-pcs", st.pcCards.map((k) => {
         const p = byPc[k.pc], pc = k.counts, live = k.sq.split("o").length - 1;
         const sq = k.sq.split("").map((x, i) => '<div class="sq ' + SQ[x] + '">' + (i + 1) + "</div>").join("");
-        const line = [["WAIT", pc.WAIT], ["레벨링", pc.lv], ["READY", pc.ON], ["NEW", pc.NEW], ["오류", pc.ERR]].filter((x) => x[1]).map((x) => x[0] + " " + x[1]).join(" · ");
+        const line = [["NEW", pc.NEW], ["WAIT", pc.WAIT], ["READY", pc.ON], ["COMPLETE", pc.CPL], ["오류", pc.ERR]].filter((x) => x[1]).map((x) => x[0] + " " + x[1]).join(" · ");
         return [k.pc, '<div class="pc-card' + (p.online ? "" : " off") + '"><div class="pc-top"><b>PC' + p.pc + "</b>" + pill(p.online, p.online ? "켜짐" : "꺼짐") + '<span class="fkv" style="margin-left:auto">' + live + " / " + p.sessions + " 세션</span></div>" +
           '<div class="sq-row">' + sq + "</div>" + segBar(acctParts(pc)) + '<div class="fkv">계정 ' + k.accounts + (line ? " · " + line : "") + "</div></div>"];
       }));
@@ -1667,6 +1720,55 @@
     go("profile", al.hold || al.delWait ? "attention" : "groups");
   });
 
+  // ---- 통계: per job, finished runs (play time, meso the character ended with) ----
+  const hm = (ms) => (ms == null ? "-" : ms < 3600e3 ? Math.round(ms / 60e3) + "분" : (ms / 3600e3).toFixed(1).replace(/\.0$/, "") + "시간");
+  function statsRender() {
+    const v = fleet.state.stats;
+    if (!v) return;
+    const J = v.jobs, best = (f, low) => { const xs = J.map(f).filter((x) => x != null); return xs.length > 1 ? (low ? Math.min(...xs) : Math.max(...xs)) : null; };
+    const fast = best((j) => j.r21newc && j.r21newc.playAvg, true), rich = best((j) => j.r21newc && j.r21newc.mesoAvg), fastNew = best((j) => j.new && j.new.playAvg, true), richH = best((j) => j.r21newc && j.r21newc.mesoPerH);
+    put("stat-head", v.total ? "끝난 런 " + v.total + "개" : "");
+    const mark = (val, b, txt) => (b != null && val === b ? '<b class="c-acc">' + txt + "</b>" : txt);
+    const top = Math.max(1, ...J.map((j) => (j.r21newc ? j.r21newc.playAvg : 0)));
+    put("stat-bars", J.some((j) => j.r21newc) ? J.filter((j) => j.r21newc).map((j) => '<div class="sbar"><span class="sb-k">' + esc(j.cls) + '</span><div class="sb-t"><i style="width:' + Math.max(2, j.r21newc.playAvg / top * 100) + "%;background:" + (j.r21newc.playAvg === fast ? "var(--accent)" : "var(--line)") + '"></i></div><span class="sb-v">' + hm(j.r21newc.playAvg) + ' <span class="fkv">평균 · ' + j.r21newc.n + "번</span></span></div>").join("")
+      : '<div class="fkv">아직 끝난 21 run이 없어요. 런이 하나씩 끝날 때마다 여기에 쌓여요.</div>');
+    const c = (a, k) => (a ? a[k] : null);
+    put("stat-jobs", J.length ? '<table class="fleet-table st-table"><thead><tr><th rowspan="2">직업</th><th colspan="2" class="grp">New run (→ WAIT)</th><th colspan="5" class="grp">21 run · 새 캐릭터</th><th colspan="2" class="grp">21 run · 첫 캐릭</th></tr>' +
+      '<tr><th class="num">수</th><th class="num">평균 플레이</th><th class="num">수</th><th class="num">평균 플레이</th><th class="num">가장 빠름 ~ 느림</th><th class="num">메소 평균</th><th class="num">메소 / 시간</th><th class="num">수</th><th class="num">평균 플레이</th></tr></thead><tbody>' +
+      J.map((j) => "<tr><td><b>" + esc(j.cls) + '</b></td><td class="num">' + (c(j.new, "n") || "-") + '</td><td class="num">' + mark(c(j.new, "playAvg"), fastNew, hm(c(j.new, "playAvg"))) +
+        '</td><td class="num">' + (c(j.r21newc, "n") || "-") + '</td><td class="num">' + mark(c(j.r21newc, "playAvg"), fast, hm(c(j.r21newc, "playAvg"))) + '</td><td class="num fkv">' + (j.r21newc ? hm(j.r21newc.playMin) + " ~ " + hm(j.r21newc.playMax) : "-") +
+        '</td><td class="num">' + mark(c(j.r21newc, "mesoAvg"), rich, c(j.r21newc, "mesoAvg") == null ? "-" : manText(j.r21newc.mesoAvg)) + '</td><td class="num">' + mark(c(j.r21newc, "mesoPerH"), richH, c(j.r21newc, "mesoPerH") == null ? "-" : manText(j.r21newc.mesoPerH)) +
+        '</td><td class="num">' + (c(j.r21main, "n") || "-") + '</td><td class="num">' + hm(c(j.r21main, "playAvg")) + "</td></tr>").join("") + "</tbody></table>" : "");
+    put("stat-recent-head", v.recent.length ? "최근 " + v.recent.length + "개" : "");
+    put("stat-recent", v.recent.length ? '<table class="fleet-table"><thead><tr><th>끝난 때</th><th>계정</th><th>런</th><th>직업</th><th class="num">플레이</th><th class="num">걸린 날짜</th><th class="num">메소</th></tr></thead><tbody>' +
+      v.recent.map((r) => "<tr><td class=\"fkv\">" + new Date(r.t1).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) + "</td><td>" + esc(r.acct) + "</td><td>" + (r.kind === "new" ? "New run" : "21 run #" + r.n + (r.main ? " · 첫 캐릭" : "")) + "</td><td>" + esc(r.cls || "-") +
+        '</td><td class="num">' + hm(r.play) + '</td><td class="num fkv">' + hm(r.t1 - (r.t0 || r.t1)) + '</td><td class="num">' + (r.meso1 == null ? "-" : signed(r.meso1 - (r.meso0 || 0))) + "</td></tr>").join("") + "</tbody></table>"
+      : '<div class="fkv">아직 없어요.</div>');
+  }
+
+  // ---- MAIN › 그룹 한눈에: one tile per group, one bar per account (color = State, white ring = playing now) ----
+  const GCOL = { N: SEG.NEW, W: SEG.WAIT, R: SEG.ON, C: SEG.CPL, E: SEG.ERR, "-": "transparent" };
+  const GL = { N: "NEW", W: "WAIT", R: "READY", C: "COMPLETE", E: "오류 · 밴", "-": "빈자리" };
+  const GF = [["all", "전체"], ["problem", "문제"], ["live", "실행 중"], ["N", "NEW 있음"], ["W", "WAIT 있음"], ["R", "READY 있음"], ["C", "COMPLETE 있음"]];
+  let gridF = "all";
+  const gridBad = (g) => g[4] !== "ok" || g[2].includes("E");
+  function gridRender(st) {
+    const all = st.grid || [];
+    $("grid-box").hidden = !all.length;
+    if (!all.length) return;
+    const n = { all: all.length, problem: all.filter(gridBad).length, live: all.filter((g) => g[3].includes("1")).length };
+    "NWRC".split("").forEach((k) => { n[k] = all.filter((g) => g[2].includes(k)).length; });
+    put("grid-filter", GF.map((f) => '<button type="button" class="pc-chip' + (f[0] === gridF ? " sel" : "") + (f[0] === "problem" && n.problem ? " warn" : "") + '" data-gf="' + f[0] + '">' + f[1] + ' <span class="n">' + n[f[0]] + "</span></button>").join(""));
+    put("grid-legend", "NWRCE".split("").map((k) => '<span><span class="lg-dot" style="background:' + GCOL[k] + '"></span>' + GL[k] + "</span>").join("") + '<span><span class="lg-dot live"></span>실행 중</span>');
+    const rows = all.filter((g) => gridF === "all" || (gridF === "problem" ? gridBad(g) : gridF === "live" ? g[3].includes("1") : g[2].includes(gridF)));
+    put("grid-head", rows.length === all.length ? "그룹 " + all.length + "개" : rows.length + " / " + all.length + "개");
+    put("main-grid", rows.length ? rows.map((g) => '<button type="button" class="gt' + (gridBad(g) ? " bad" : "") + '" data-gid="' + g[0] + '" title="그룹 ' + esc(g[1]) + " · " + g[2].split("").map((k, i) => GL[k] + (g[3][i] === "1" ? " (실행 중)" : "")).join(" / ") + (g[4] !== "ok" ? " · " + (GSTATE[g[4]] || g[4]) : "") + '">' +
+      '<span class="gn">' + esc(g[1]) + '</span><span class="gb">' + g[2].split("").map((k, i) => '<i class="' + (g[3][i] === "1" ? "live" : "") + (k === "-" ? " empty" : "") + '" style="background:' + GCOL[k] + '"></i>').join("") + "</span></button>").join("")
+      : '<div class="fkv">이 조건에 맞는 그룹이 없어요.</div>');
+  }
+  $("grid-filter").addEventListener("click", (e) => { const b = e.target.closest("[data-gf]"); if (!b) return; gridF = b.dataset.gf; if (fleet.states.main) gridRender(fleet.states.main); });
+  $("main-grid").addEventListener("click", (e) => { const b = e.target.closest("[data-gid]"); if (!b) return; go("profile", "groups"); openGroup(Number(b.dataset.gid)); });
+
   // ---- 스케줄 › 설정: drawn when that tab is open ----
   // 직업 = Classic World's jobs this farm runs (the server's own list). A new character is a Beginner, so a job only decides which
   // Violet settings profile plays it: the profile chosen next to it, or the profile that carries the job's own name.
@@ -1685,11 +1787,12 @@
       '<div class="f"><label for="fs-fixed">고정 직업</label><select id="fs-fixed">' + fixed + "</select></div>" +
       '<div class="fkv" title="체크한 직업만 랜덤에 들어가요. 서버는 직업만 고르고, 그 직업 이름의 설정 프로필이 알아서 플레이해요.">랜덤에 넣을 직업</div><div class="jobs" id="fs-classes">' + jobs + "</div></div>" +
       "<div><h3>레벨 · 횟수</h3>" +
-      num("fs-target", "첫 캐릭터 목표 레벨", st.targetLevel) + num("fs-wait", "WAIT → READY (시간)", st.waitHours) + num("fs-run", "21런 목표 레벨", st.runTarget) +
-      num("fs-runs", "계정당 21런 횟수 (슬롯 2 · 3)", st.runsPerAccount, ' min="1" max="10"') + num("fs-fails", "연속 실패 한도", st.maxFails) +
+      num("fs-target", "첫 캐릭터 목표 레벨", st.targetLevel) + num("fs-wait", "WAIT → READY (시간)", st.waitHours) + num("fs-run", "21 run 목표 레벨", st.runTarget) +
+      '<div class="f"><label for="fs-quests" title="이 퀘스트가 모두 완료되어야 21 run이 끝나요. 비워 두면 레벨만 봐요">21 run 퀘스트 ID</label><input id="fs-quests" type="text" placeholder="쉼표로 (비워 두면 레벨만)" value="' + esc((st.runQuests || []).join(", ")) + '" style="width:190px"></div>' +
+      num("fs-runs", "21 run 횟수 (슬롯 2 → 3 → 첫 캐릭)", st.runsPerAccount, ' min="1" max="10"') + num("fs-fails", "연속 실패 한도", st.maxFails) +
       '<div class="f"><label for="fs-finish">끝났을 때</label><select id="fs-finish"><option value="terminate"' + sel("terminate", st.finishAction) + '>게임 종료</option><option value="logout"' + sel("logout", st.finishAction) + '>로그아웃</option><option value="stay"' + sel("stay", st.finishAction) + ">그대로</option></select></div></div>" +
       '<div><h3 title="하루는 UTC 0시에 바뀌어요">하루 플레이 시간</h3>' +
-      num("fs-wmin", "WAIT 하루 최소 (분)", st.waitDayMinMinutes) + num("fs-wmax", "WAIT 하루 최대 (분)", st.waitDayMaxMinutes) + num("fs-rday", "READY 하루 최대 (시간)", st.readyDayHours) +
+      num("fs-wmin", "Ready waiting 하루 최소 (분)", st.waitDayMinMinutes) + num("fs-wmax", "Ready waiting 하루 최대 (분)", st.waitDayMaxMinutes) + num("fs-rday", "READY 하루 최대 (시간)", st.readyDayHours) + num("fs-nday", "New run 하루 최대 (시간, 그룹 남는 시간)", st.newDayMaxHours) +
       num("fs-tmin", "목표 달성 뒤 더 플레이 최소 (분)", st.tailMinMinutes) + num("fs-tmax", "목표 달성 뒤 더 플레이 최대 (분)", st.tailMaxMinutes) + "</div></div>" +
       '<div class="actions"><button class="btn" id="fs-save" type="button">저장</button><span class="message" id="fs-msg" role="status" style="margin:0;align-self:center"></span></div>');
   }
@@ -1709,7 +1812,8 @@
         classMode: $("fs-mode").value, fixedClass: $("fs-fixed").value, excluded,
         targetLevel: $("fs-target").value, waitHours: $("fs-wait").value, runTarget: $("fs-run").value, runsPerAccount: $("fs-runs").value,
         tailMinMinutes: $("fs-tmin").value, tailMaxMinutes: $("fs-tmax").value, waitDayMinMinutes: $("fs-wmin").value,
-        waitDayMaxMinutes: $("fs-wmax").value, readyDayHours: $("fs-rday").value,
+        waitDayMaxMinutes: $("fs-wmax").value, readyDayHours: $("fs-rday").value, newDayMaxHours: $("fs-nday").value,
+        runQuests: $("fs-quests").value.split(/[\s,]+/).filter(Boolean),
         maxFails: $("fs-fails").value, finishAction: $("fs-finish").value,
       });
       settingsDirty = false; drawn.delete("farm-settings"); await fleetRefresh(true);
@@ -1750,7 +1854,7 @@
       const day = m && m.day ? '<div class="fkv">오늘(UTC) ' + fmtMin(m.day.min) + (m.day.cap != null ? " / " + fmtMin(m.day.cap) : "") + (m.day.tail ? " · 목표 달성 뒤 추가 플레이 중" : m.day.done ? " · 오늘은 끝" : "") + "</div>" : "";
       const wins = (s.span || []).filter((w) => w.idx === i && w.end > now - 6 * 36e5 && w.start < now + 18 * 36e5).map((w) => hhmm(w.start) + "–" + hhmm(w.end)).join(", ");
       if (!m) return '<div><span class="fkv">' + s.key + " · " + SHIFT[i][2] + '</span><div class="fkv">빈자리</div><div class="fkv">' + wins + "</div></div>";
-      const info = [m.bad ? "밴 표시" : (STATE_KO[m.state] || m.state || "미연결"), m.activity === "leveling" ? "레벨링" : m.activity === "resting" ? "러닝" : "", m.level ? "Lv " + m.level : "", m.online ? "접속 중" : ""].filter(Boolean).join(" · ");
+      const info = [m.bad ? "밴 표시" : (ST_KO[m.state] || m.state || "미연결"), m.bad ? "" : runKo(m), m.level ? "Lv " + m.level : "", m.online ? "접속 중" : ""].filter(Boolean).join(" · ");
       const warn = (m.match === "ok" ? "" : '<div class="c-warn">' + (m.match === "ambiguous" ? "Violet 프로필이 여러 개 맞아요" : "Violet 프로필을 못 찾았어요") + "</div>") + runWarn(m);
       return '<div class="' + (cur ? "now" : "") + '"><span class="fkv">' + s.key + " · " + SHIFT[i][2] + (cur ? " · 지금" + (own ? "" : " (오늘 끝난 계정 대신)") : "") + (s.group ? " · 그룹 " + s.group : "") + '</span><div class="lg" title="' + esc(m.login) + '">' + esc(m.login) + '</div><div class="fkv">' + esc(info) + "</div>" + day + warn + '<div class="fkv">' + wins + "</div></div>";
     }).join("") + "</div>");
@@ -2159,7 +2263,7 @@
 
   // ---- 관리: 그룹 ----
   const SIZES = [10, 3, 1];
-  const GSTATE = { ok: "", hold: "주의 (멈춤 · 주의 탭)", ban: "밴으로 빠짐", proxy: "프록시 밴으로 빠짐", short: "계정 부족", noproxy: "프록시 없음" };
+  const GSTATE = { ok: "", hold: "멈춤 (밴 관리)", ban: "밴으로 빠짐", proxy: "프록시 밴으로 빠짐", short: "계정 부족", noproxy: "프록시 없음" };
   const mkCount = (size) => Math.max(0, Math.min(200, Math.floor(Number($("mk-" + size).value) || 0)));
   function makeRender() {
     const st = fleet.state;
@@ -2200,8 +2304,8 @@
     if (groupSel.id == null || !g) { if (!box.hidden) box.hidden = true; return; }
     if (box.hidden) box.hidden = false;
     const hasBad = g.accounts.some((m) => m.bad), short = g.accounts.length < 3;
-    const accts = g.accounts.map((m) => '<span class="' + (m.bad ? "c-bad" : "") + '" title="' + esc(m.login) + '">' + esc(m.login) + (m.bad ? " (" + (STATE_KO[m.state] || "밴") + ")" : "") + (m.match === "ok" ? "" : ' <span class="c-warn" title="Violet 프로필을 못 찾았어요">⚠</span>') +
-      '</span><button type="button" class="mini" data-act="' + (m.bad ? "unban" : "ban") + '" data-login="' + esc(m.login) + '">' + (m.bad ? "밴 해제" : "밴") + '</button>' + (m.run ? ' <span class="c-warn" title="서버가 고른 직업(런 동안 고정)">21런 #' + m.run.n + ' ' + esc(m.run.class) + (m.runDone ? ' · 완료' : '') + '</span>' : '') + (m.runDone ? '<button type="button" class="mini" data-act="next_run" data-acct="' + esc(m.acctId) + '" title="슬롯이 다 차서 멈춘 계정이에요. 빈 슬롯을 만든 뒤 누르면 서버가 새 직업을 고르고 새 캐릭터로 21런을 한 번 더 해요">다음 런</button>' : '') + (m.bad ? "" : '<button type="button" class="mini" data-act="force" data-login="' + esc(m.login) + '" title="스케줄과 상관없이 Firefox가 지금 Launch를 눌러요">지금 켜기</button>')).join("<br>");
+    const accts = g.accounts.map((m) => '<span class="' + (m.bad ? "c-bad" : "") + '" title="' + esc(m.login) + '">' + esc(m.login) + (m.bad ? " (" + (ST_KO[m.state] || "밴") + ")" : ' <span class="fkv">' + (ST_KO[m.state] || "미연결") + (runKo(m) ? " · " + runKo(m) : "") + "</span>") + (m.match === "ok" ? "" : ' <span class="c-warn" title="Violet 프로필을 못 찾았어요">⚠</span>') +
+      '</span><button type="button" class="mini" data-act="' + (m.bad ? "unban" : "ban") + '" data-login="' + esc(m.login) + '">' + (m.bad ? "밴 해제" : "밴") + '</button>' + (m.run && !m.runDone ? ' <span class="c-warn" title="서버가 고른 직업 (런 동안 고정)">' + esc(m.run.class) + "</span>" : "") + (m.runDone ? '<button type="button" class="mini" data-act="next_run" data-acct="' + esc(m.acctId) + '" title="COMPLETE 계정이에요. 재화를 옮기고 캐릭터를 지운 뒤 누르면 READY로 돌아가 21 run을 새로 3번 해요">READY로</button>' : "") + (m.bad ? "" : '<button type="button" class="mini" data-act="force" data-login="' + esc(m.login) + '" title="스케줄과 상관없이 Firefox가 지금 Launch를 눌러요">지금 켜기</button>')).join("<br>");
     const opts = g.freeProxies.map((x) => "<option>" + esc(x) + "</option>").join("");
     put("group-detail",
       '<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b style="font-size:15px">그룹 ' + esc(g.name) + "</b>" +
@@ -2316,7 +2420,7 @@
       else if (act === "delete_bad") { if (confirm("그룹 " + g.name + "의 밴/오류 계정을 목록에서 지울까요? 빈자리는 '빈자리 채우기'로 채울 수 있어요.")) { const r = await groupAct({ action: "delete_bad", id: g.id }, (x) => "밴 계정 " + x.removed + "개를 지웠어요."); if (r.ok) say("지웠어요. 빈자리 채우기를 누르면 미배치 계정으로 채워요."); } }
       else if (act === "fill") { const r = await groupAct({ action: "fill", id: g.id }, (x) => "계정 " + x.filled + "개를 채웠어요."); if (r.ok) say("채웠어요."); }
       else if (act === "replace_proxy") { const to = $("gd-proxy").value; if (confirm("그룹 " + g.name + "의 프록시를 " + to + " 로 바꿀까요?")) { const r = await groupAct({ action: "replace_proxy", id: g.id, proxy: to }, (x) => "프록시를 " + x.proxy + " 로 바꿨어요."); if (r.ok) say("바꿨어요."); } }
-      else if (act === "next_run") { await fleetPost("/api/farm/account", { id: b.dataset.acct, action: "next_run" }); }
+      else if (act === "next_run") { if (confirm("이 계정을 READY로 돌릴까요?\n재화를 옮기고 캐릭터를 지운 뒤에 눌러요. 새 캐릭터로 21 run을 3번 해요.")) await fleetPost("/api/farm/account", { id: b.dataset.acct, action: "ready_again" }); }
       else if (act === "ban" || act === "unban") { if (act === "unban" || confirm(b.dataset.login + " 을(를) 밴으로 표시할까요?\n이 그룹이 멈춰 주의 탭으로 가고, 프록시는 7일 격리돼요.")) await fleetPost("/api/fleet/mark", { target: "accounts", items: [b.dataset.login], bad: act === "ban" }); }
       else if (act === "pban" || act === "punban") { if (act === "punban" || confirm(g.proxy + " 을(를) 밴/오류로 표시할까요? 이 그룹(계정 3 + 프록시)만 빠져요.")) await fleetPost("/api/fleet/mark", { target: "proxies", items: [g.proxy], bad: act === "pban" }); }
     } catch (e) { say(e.message); }
@@ -2424,7 +2528,7 @@
   ["gv-q", "gv-sort"].forEach((id) => ["input", "change"].forEach((ev) => $(id).addEventListener(ev, gvRender)));
 
   // ---- 계정 검색 (top bar): everything known about an account in one line ----
-  const LOOK_ST = { NEW: "NEW", WAIT: "WAIT", ON: "READY", ERROR: "오류", BANNED: "밴" };
+  const LOOK_ST = ST_KO;
   let lookT = 0, lookSeq = 0;
   async function lookRun() {
     const q = $("look-q").value.trim(), pop = $("look-pop"), seq = ++lookSeq;
@@ -2435,9 +2539,9 @@
       if (seq !== lookSeq) return;
       pop.innerHTML = r.status === 401 ? '<div class="fkv">토큰이 필요해요</div>' : !d.rows || !d.rows.length ? '<div class="fkv">맞는 계정이 없어요</div>' :
         d.rows.map((a) => '<div class="look-row"><div class="farm-row"><b>' + esc(a.login) + "</b>" +
-          (a.bad ? '<span class="st bad"><i></i>밴/오류</span>' : a.state ? '<span class="st ' + (a.age != null && a.age < 60000 ? "good" : "idle") + '"><i></i>' + (LOOK_ST[a.state] || esc(a.state)) + (a.activity === "leveling" ? " · 레벨링" : "") + "</span>" : '<span class="st idle"><i></i>연결 안 됨</span>') +
+          (a.bad ? '<span class="st bad"><i></i>밴/오류</span>' : a.state ? '<span class="st ' + (a.age != null && a.age < 60000 ? "good" : "idle") + '"><i></i>' + (LOOK_ST[a.state] || esc(a.state)) + (runKo(a) ? " · " + runKo(a) : "") + "</span>" : '<span class="st idle"><i></i>연결 안 됨</span>') +
           '<span class="fkv" style="margin-left:auto">' + (a.group ? "그룹 " + esc(a.group) : "그룹 없음") + (a.seat ? " · 자리 " + esc(a.seat) : "") + "</span></div>" +
-          '<div class="fkv">' + [a.char ? esc(a.char) + (a.level ? " Lv " + a.level : "") : null, a.job ? esc(a.job) : null, a.runs ? "21런 " + a.runs + "회" : null,
+          '<div class="fkv">' + [a.char ? esc(a.char) + (a.level ? " Lv " + a.level : "") : null, a.job ? esc(a.job) : null, a.state === "ON" ? "21 run " + (a.runs || 0) + "/3 끝" : null,
             a.meso != null ? "메소 " + manText(a.meso) : null, a.items ? "아이템 " + manText(a.items) : null,
             a.age != null ? "마지막 신호 " + (a.age < 60000 ? "방금" : fmtDuration(a.age) + " 전") : "신호 없음",
             a.state === "WAIT" && a.waitUntil ? "READY까지 " + fmtDuration(Math.max(0, a.waitUntil - fleetNow())) : null, a.note ? '<span class="c-warn">' + esc(a.note) + "</span>" : null].filter(Boolean).join(" · ") + "</div></div>").join("") +
