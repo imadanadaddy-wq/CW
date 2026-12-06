@@ -138,11 +138,28 @@ class TwentyOneRunTest(unittest.TestCase):
         self.rep("heartbeat", level=300, charName="MAIN", stage="FIELD")           # the main's level never ends the run
         self.assertTrue(a["run"])
         cmd = self.rep("heartbeat", level=21, charName="ALT1", stage="FIELD")
-        self.assertTrue(a["runDone"])
+        self.assertFalse(a["runDone"])                                            # run 1 of 2: the next one starts by itself (slot 3)
+        self.assertEqual((a["runs"], a["run"]["n"], a["charName"]), (1, 2, None))
+        self.assertEqual((cmd["action"], cmd["needCreate"], cmd["target"]), ("level", True, 21))
+        self.assertEqual(self.rep("heartbeat", level=21, charName="ALT1", stage="FIELD")["action"], "level")   # the old character's level ends nothing
+        self.assertEqual(a["run"]["n"], 2)
+        self.rep("char_created", charName="ALT2")
+        cmd = self.rep("heartbeat", level=21, charName="ALT2", stage="FIELD")
+        self.assertTrue(a["runDone"])                                             # 2 of 2: slots full, holds
         self.assertIsNone(a["run"])
-        self.assertEqual(a["runs"], 1)
-        self.assertNotEqual(cmd["action"], "level")                               # holds: storage/delete are by hand
+        self.assertEqual(a["runs"], 2)
+        self.assertNotEqual(cmd["action"], "level")
         self.assertEqual(a["mainChar"], "MAIN")
+
+    def test_one_run_per_account_holds_after_the_first(self):
+        self.store.update_settings({"runsPerAccount": 1})
+        a = self.store.s["accounts"]["1"]
+        self.t += 73 * H
+        self.rep("heartbeat", level=15, charName="MAIN", stage="FIELD")
+        self.rep("char_created", charName="ALT1")
+        self.rep("heartbeat", level=21, charName="ALT1", stage="FIELD")
+        self.assertTrue(a["runDone"])
+        self.assertEqual(a["runs"], 1)
 
     def test_next_run_picks_again_and_needs_ready(self):
         a = self.store.s["accounts"]["1"]
@@ -151,11 +168,13 @@ class TwentyOneRunTest(unittest.TestCase):
         self.rep("heartbeat", level=15, charName="MAIN", stage="FIELD")
         self.rep("char_created", charName="ALT1")
         self.rep("heartbeat", level=21, charName="ALT1", stage="FIELD")
+        self.rep("char_created", charName="ALT2")
+        self.rep("heartbeat", level=21, charName="ALT2", stage="FIELD")
         self.assertTrue(a["runDone"])
         self.assertEqual(self.store.account_action({"id": 1, "action": "next_run"}), {"ok": True})
-        cmd = self.rep("heartbeat", level=21, charName="ALT1", stage="FIELD")
+        cmd = self.rep("heartbeat", level=21, charName="ALT2", stage="FIELD")
         self.assertEqual((cmd["action"], cmd["needCreate"], cmd["target"]), ("level", True, 21))
-        self.assertEqual(a["run"]["n"], 2)
+        self.assertEqual(a["run"]["n"], 3)
 
 
 if __name__ == "__main__":
