@@ -49,7 +49,8 @@ WEB_RETRY_SLOW_MS = 600_000
 ISSUED_KEEP_MS = 3_600_000
 LAUNCH_VIA_WEB = True            # first launches are pressed by the Firefox agent (the tower's core.game_profiles.launch answers ok but starts nothing)
 WEB_LAUNCH_MAX = 12              # Launch clicks handed to the browser agent per report (all PCs together)
-WEB_LAUNCH_PER_PC = 1            # ... and per PC: the agent goes round the PCs, one click on each, instead of emptying PC 1 first
+WEB_LAUNCH_PER_PC = 10           # ... and per PC (Violet's launcher queues clicks and starts them one after another). The clicks are
+                                 # dealt round the PCs (PC a, PC b, PC c, PC a, ...), so no PC waits for another one to be emptied
 HALT_BANS = 5                    # this many NEW bans within HALT_WINDOW_MS stops everything
 HALT_WINDOW_MS = 3_600_000
 PROV_PER_HOUR = 25               # Violet: >30 profile creates (or >30 proxy creates) per account per hour -> rate_limited
@@ -1390,7 +1391,7 @@ class Fleet:
     def web_launch(self) -> list:
         """Profiles the browser agent should start by pressing Launch on that computer's page: the scheduled account of each seat,
         not banned, not already running (the site shows "Active on N", or its controller reports), not while another account of
-        the same seat is still active, each one after its own spreading delay. Round robin: at most WEB_LAUNCH_PER_PC per PC and
+        the same seat is still active, each one after its own spreading delay. Dealt round the PCs: at most WEB_LAUNCH_PER_PC per PC and
         WEB_LAUNCH_MAX in all per report, and the PC the round starts with moves on every time (no PC is always last)."""
         now, out = self._now(), []
         if self.f["halt"]["on"]:
@@ -1400,8 +1401,10 @@ class Fleet:
         if keys:
             self._web_rr = (getattr(self, "_web_rr", -1) + 1) % len(keys)
             keys = keys[self._web_rr:] + keys[:self._web_rr]
+        per = []
         for key in keys:
-            info, pc, mine = self.f["pcs"][key], int(key), 0
+            info, pc, mine = self.f["pcs"][key], int(key), []
+            per.append(mine)
             if not (info.get("web") and now - info["web"] < WEB_ALIVE_MS):
                 continue
             if not LAUNCH_VIA_WEB and info.get("lastSeen") and now - info["lastSeen"] < ALIVE_MS:
@@ -1427,14 +1430,16 @@ class Fleet:
                 tries = int(ent.get("webTry") or 0)
                 if rec and now - rec["t"] < (LAUNCH_RETRY_MS if tries < WEB_TRY_ALERT else WEB_RETRY_SLOW_MS):
                     continue
-                self.f["issued"]["w:" + login] = {"t": now}
-                ent["webTry"] = tries + 1                         # cleared when the site shows it active
-                out.append({"pc": pc, "profile": name, "login": login})
-                mine += 1
-                if len(out) >= WEB_LAUNCH_MAX:
-                    return out
-                if mine >= WEB_LAUNCH_PER_PC:
+                mine.append((ent, tries, {"pc": pc, "profile": name, "login": login}))
+                if len(mine) >= WEB_LAUNCH_PER_PC:
                     break
+        for i in range(WEB_LAUNCH_PER_PC):                        # deal them round the PCs; only what is handed out counts as issued
+            for mine in per:
+                if i < len(mine) and len(out) < WEB_LAUNCH_MAX:
+                    ent, tries, item = mine[i]
+                    self.f["issued"]["w:" + item["login"]] = {"t": now}
+                    ent["webTry"] = tries + 1                     # cleared when the site shows it active
+                    out.append(item)
         return out
 
     # -------- undo (one step), audit log, layout export / import
