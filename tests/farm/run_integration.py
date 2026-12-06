@@ -83,14 +83,15 @@ try:
     check(all(a["level"] >= 15 for a in accts.values()), "all levels >= 15")
     created = [dict(c) for c in W.created.values()]
     check(len(created) == 3, f"exactly 3 characters created (got {len(created)})")
-    bad = [c["class"] for c in created if any(k in c["class"].lower() for k in ("mage", "bishop", "evan", "luminous"))]
-    check(not bad, f"no mage class chosen ({[c['class'] for c in created]})")
+    jobs = {a["id"]: a["class"] for a in accts.values()}
+    check(all(c["class"] == "(panel)" for c in created), f"characters are created without a class: Violet's own panel setting is used ({[c['class'] for c in created]})")
+    check(all(j in ("전사", "씨프", "어쌔신", "궁수") for j in jobs.values()), f"every account got one of the four Classic jobs ({sorted(jobs.values())})")
     check(all(a["restDone"] for a in accts.values()), "rest-run finished for every WAIT account")
     check(state["phase"] == "finished", f"phase = {state['phase']}")
     prox = [dict(p) for p in W.proxy_updates.values()]
     check(any(p["id"] == 2 and p["proxy"] == 7 for p in prox), f"proxy 7 applied to account 2 before switching to it ({prox})")
     profs = [(p["acct"], p["profile"]) for p in W.profile_log.values()]
-    check(len(profs) >= 3 and all(p[1] == next(c["class"] for c in created if c["acct"] == p[0]) for p in profs), f"job profile matches created class ({profs})")
+    check(len(profs) >= 3 and all(p[1] == jobs[str(p[0])] for p in profs), f"the settings profile that plays the character is the job's ({profs})")
     check(not [e for e in W.errors.values()], "no script errors logged")
     srv.terminate(); srv.wait(timeout=5)
     state_file = os.path.join(tmp, "farm_state.json")

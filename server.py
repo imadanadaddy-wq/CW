@@ -26,7 +26,6 @@ POST /api/fleet/gather               집결: start {channel, map, label} | start
 POST /api/fleet/xfer                 드롭 이전: start {aid, items:[item ids]} | stop - the worker drops those items on the tower's spot, the tower picks them up (token)
 POST /api/fleet/items                보유 현황: watch {ids} | unwatch {id} | ko {id, ko} | auto {on} | forget {aid} - which items are counted, their Korean names (token)
 POST /api/fleet/hold                 수동 시험: {minutes 0..60} - for that long no game is told to close (not_seated / off_shift / daily_cap); 0 = off (token)
-POST /api/fleet/tradetest            거래창 시험: start {login, tab, pos, count, meso} | stop - does core.trade.put_item work on Classic? (the worker cancels the trade; token)
 POST /api/fleet/webhook              Discord webhook: set (write-only URL) | clear | test (token)
 GET  /api/market                     item prices copied once a day from a public price file (see market.py); ETag + gzip (token)
 POST /api/market/refresh             copy the price file now (never closer than 10 minutes to the last request) (token)
@@ -75,6 +74,10 @@ HEADER_MAX_LEN = 40
 
 
 _ASSETS: dict = {}
+# Small images next to server.py, served as they are: the Violet mark (logo.png, favicon), the owner's own symbol (hyeong.png) and the
+# two item icons the MESO tab uses. The Dockerfile copies files by name: a new one must be added there too (tests/farm/test_docker.py).
+STATIC_IMAGES = {"/logo.png": ("logo.png", "image/png"), "/hyeong.png": ("hyeong.png", "image/png"), "/meso.png": ("meso.png", "image/png"),
+                 "/scroll.png": ("scroll.png", "image/png"), "/favicon.png": ("favicon.png", "image/png"), "/favicon.ico": ("favicon.ico", "image/x-icon")}
 
 
 def _asset(name: str):
@@ -169,7 +172,7 @@ FARM_POST_ROUTES = {"/api/farm/hello", "/api/farm/report", "/api/farm/account", 
 FLEET_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/import", "/api/fleet/pc", "/api/fleet/roster", "/api/fleet/proxies",
                      "/api/fleet/group", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/undo", "/api/fleet/layout", "/api/fleet/web",
                      "/api/fleet/secrets", "/api/fleet/prov", "/api/fleet/halt", "/api/fleet/force", "/api/fleet/chain", "/api/fleet/webhook", "/api/fleet/secrets/export",
-                     "/api/fleet/profiles", "/api/fleet/gather", "/api/fleet/tradetest", "/api/fleet/hold", "/api/fleet/xfer", "/api/fleet/items"}
+                     "/api/fleet/profiles", "/api/fleet/gather", "/api/fleet/hold", "/api/fleet/xfer", "/api/fleet/items"}
 AGENT_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/web", "/api/farm/hello", "/api/farm/report"}
 LIST_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/profiles", "/api/fleet/import", "/api/fleet/proxies", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/layout", "/api/fleet/web", "/api/fleet/secrets"}
 
@@ -260,12 +263,11 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 # itself is only served to a caller that already holds the token (/api/app).
                 body = shell if unlock is not None and shell is not None else page
                 return self._send_bytes(200, "text/html; charset=utf-8", body, PAGE_HEADERS)
-            if parsed.path in ("/favicon.png", "/favicon.ico"):
-                icon = _asset("favicon.png")
-                if icon:
-                    return self._send_bytes(200, "image/png", icon, {"Cache-Control": "public, max-age=86400"})
-            if parsed.path == "/logo.png" and logo is not None:
-                return self._send_bytes(200, "image/png", logo)
+            if parsed.path in STATIC_IMAGES:
+                name, kind = STATIC_IMAGES[parsed.path]
+                data = _asset(name)
+                if data:
+                    return self._send_bytes(200, kind, data, {"Cache-Control": "public, max-age=3600"})
             if parsed.path == "/api/app":
                 if not self._authorized():
                     return self._send(401, {"error": "unauthorized"})
@@ -393,8 +395,6 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                             return self._send(200, fleet.xfer_set(payload))
                         if path == "/api/fleet/hold":
                             return self._send(200, fleet.hold_set(payload))
-                        if path == "/api/fleet/tradetest":
-                            return self._send(200, fleet.tradetest_set(payload))
                         if path == "/api/fleet/halt":
                             return self._send(200, fleet.halt_set(payload))
                         if path == "/api/fleet/prov":

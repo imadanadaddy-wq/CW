@@ -2,8 +2,8 @@
 (scrolls + the ids the server names) added up by item id when it changed or the server asks. Nothing else of the bag is sent. Needs `pip install lupa`. Run: python tests/farm/run_wealth_lua.py"""
 import json, os
 HERE = os.path.dirname(os.path.abspath(__file__))
-ns = {"__name__": "helper", "__file__": os.path.join(HERE, "run_tradetest_lua.py")}
-exec(open(os.path.join(HERE, "run_tradetest_lua.py"), encoding="utf-8").read().split("# ---- 1. the normal run")[0], ns)
+ns = {"__name__": "helper", "__file__": os.path.join(HERE, "fake_violet.py")}
+exec(open(os.path.join(HERE, "fake_violet.py"), encoding="utf-8").read(), ns)
 Game, check = ns["Game"], ns["check"]
 IDLE = {"action": "idle", "reason": "hold"}
 WORLD = r"""

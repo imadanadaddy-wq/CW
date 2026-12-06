@@ -77,13 +77,9 @@ BOOT_GRACE_MS = 5 * 60_000     # after a server start, games without a seat are 
 HOLD_CTL = 7                   # controllers from this version on report their meso and their bag (보유 현황)
 NAMES_CTL = 8                  # ... and from this one they also count the items the server lists by NAME, and send an equip's option lines
 HOLD_MAX_MIN = 60             # 수동 시험: the longest the server may be told not to close games (it ends by itself)
-TRADETEST_CTL = 4              # controllers from this version on know the `tradetest` action; a tower of this version reports its position + role
 XFER_CTL = 5                   # controllers from this version on know the `dropxfer` action; they also report x / y, and a tower loots when told to
-XFER_MESO_CTL = 6              # ... and from this one on they can drop meso through the game's own "how many will you drop" window (core.game_ui)
-XFER_MESO_UNIT = 10_000        # meso per drop
 XFER_MAX_MS = 10 * 60_000      # a drop transfer ends by itself after this long
 XFER_MAX_ITEMS = 10            # item ids per transfer
-TRADETEST_MAX_MS = 90_000      # a trade-window test ends by itself after this long (the worker always cancels the trade at the end)
 WHERE_KEEP_MS = 600_000
 PID_MAP_TTL_MS = 10_000        # a worker without a PC number is placed by its profile id; the id -> account map is rebuilt at most this often
 PROXY_RE = re.compile(r"^[A-Za-z0-9.\-]{1,100}:\d{1,5}$")
@@ -246,7 +242,6 @@ class Fleet:
         self._tower = None               # {"t","pc","ch","map","mapName","char"}: where the tower game (ROLE = "tower") stands (memory only)
         self._hold_until = int(f.get("holdUntil") or 0)     # 수동 시험: until when no game is told to close (saved: a redeploy keeps it; ends by itself)
         self._xfer = None                # 드롭 이전: one worker drops the named items at the tower's spot, the tower picks them up (memory only)
-        self._tt = None                  # trade-window test (put_item / put_meso on Classic): one worker, one run (memory only)
         self.hook = None                 # notify.Notifier | None (Discord webhook); set by the server
         self.agent_token = False         # the server has a separate FARM_AGENT_TOKEN: ops that carry passwords go only to its holder
         self._boot = farm._now()         # launches after a restart are spread out from this moment (never saved)
@@ -1565,15 +1560,11 @@ class Fleet:
             self._gst = {}
             self._audit(f"집결: 타워가 옮겨감 → 채널 {ch} · 맵 {mp}")
 
-    # -------- 거래창 시험: does core.trade.put_item / put_meso work on Classic? (the docs say GMS only)
-    # One worker next to the tower asks the tower for a trade, tries to put one item (and 1+ mesos) into the open window, reports what the API
-    # answered and cancels the trade. The tower only auto-accepts that worker (core.trade.allowlist) and never accepts the offer: nothing is handed over.
     def _reply(self, out: dict, body: dict) -> dict:
-        """The tower also gets the character names it may auto-accept a trade invitation from (only the one being tested), and
-        "loot" while a drop transfer runs (it picks up what lies at its feet)."""
+        """What rides on every answer to a controller: the tower gets "loot" while a drop transfer runs (it picks up what lies at
+        its feet); a game that reports its bag is told when the server wants it again and which ids / names to count."""
         if body.get("role") == "tower":
-            tt, x = self._tt, self._xfer
-            out["allow"] = [tt["char"]] if tt and tt["on"] and tt.get("char") else []
+            x = self._xfer
             if x and (x["on"] or self._now() - (x["end"] or 0) < 20_000):      # (a little longer: the last drops are still on the ground)
                 out["loot"] = True
         aid = body.get("account") if body.get("account") is not None else body.get("current")
@@ -1609,7 +1600,7 @@ class Fleet:
     # -------- 드롭 이전: a worker stands on the tower's spot and drops the named items; the tower picks them up.
     # Official SDK only: core.inventory.change_slot_position(tab, pos, 0, count) drops, core.input.loot() picks up, map:get_players()
     # says who else is on the map. A dropped item can be taken by anyone, so nothing is dropped while a character that is not one of
-    # our own reporting games stands on the map.
+    # our own reporting games stands on the map. Items only: the SDK has no function that drops meso.
     @staticmethod
     def _coord(v):
         return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and -10_000_000 < v < 10_000_000 else None
@@ -1642,11 +1633,7 @@ class Fleet:
                 return {"error": "bad items"}
             if n not in items:
                 items.append(n)
-        meso = body.get("meso") is True
-        keep = self._whole(body.get("keep") if body.get("keep") is not None else 0, 0, 9_999_999_999_999)
-        if keep is None:
-            return {"error": "bad keep"}
-        if (not items and not meso) or len(items) > XFER_MAX_ITEMS:
+        if not items or len(items) > XFER_MAX_ITEMS:
             return {"error": "bad items"}
         if self.f["halt"]["on"]:
             return {"error": "halt"}
@@ -1664,8 +1651,8 @@ class Fleet:
             return {"error": "not_same_map"}
         login = self._pc_login(aid) or a["name"]
         self._xfer = {"on": True, "t": now, "aid": aid, "login": login, "char": w["char"], "target": tw["char"], "items": items,
-                      "meso": meso, "keep": keep, "m": 0, "dump": "", "step": "", "st": "sent", "why": "", "n": 0, "drops": 0, "end": None}
-        self._audit(f"드롭 이전 시작: {login} → {tw['char']} (아이템 {', '.join(str(i) for i in items) or '-'}" + (f" · 메소 {XFER_MESO_UNIT}씩, {keep} 남김" if meso else "") + ")")
+                      "st": "sent", "why": "", "n": 0, "drops": 0, "end": None}
+        self._audit(f"드롭 이전 시작: {login} → {tw['char']} (아이템 {', '.join(str(i) for i in items)})")
         return {"ok": True}
 
     def _xfer_cmd(self, aid: str, cmd: dict, body: dict, now: int):
@@ -1682,15 +1669,14 @@ class Fleet:
             ctl = int(body.get("ctl") or 0)
         except (TypeError, ValueError):
             ctl = 0
-        if ctl < (XFER_MESO_CTL if x["meso"] else XFER_CTL):
+        if ctl < XFER_CTL:
             x.update(on=False, st="old", end=now)
             return None
         tw = self._tower if self._tower and now - self._tower["t"] < ALIVE_MS else None
         if not tw or tw.get("x") is None or tw.get("y") is None:
             x["st"], x["why"] = "wait", "tower"                # the tower stopped reporting: nothing is dropped where nobody picks it up
             return None
-        return {"action": "dropxfer", "id": x["t"], "items": x["items"], "x": tw["x"], "y": tw["y"], "ch": tw["ch"], "map": tw["map"],
-                "meso": x["meso"], "unit": XFER_MESO_UNIT, "keep": x["keep"], "allow": self._own_chars(now)}
+        return {"action": "dropxfer", "id": x["t"], "items": x["items"], "x": tw["x"], "y": tw["y"], "ch": tw["ch"], "map": tw["map"], "allow": self._own_chars(now)}
 
     def _note_xfer(self, aid: str, body: dict, now: int) -> None:
         x, r = self._xfer, body.get("xfer")
@@ -1698,21 +1684,17 @@ class Fleet:
             return
         x["st"] = re.sub(r"[^a-z_]", "", str(r.get("st") or ""))[:20] or x["st"]
         x["why"] = re.sub(r"[\x00-\x1f]", " ", str(r.get("why") or ""))[:60]
-        for key, src in (("n", "n"), ("drops", "drops"), ("m", "meso")):
-            v = self._whole(r.get(src), 0, 10 ** 13)
+        for key in ("n", "drops"):
+            v = self._whole(r.get(key), 0, 10 ** 9)
             if v is not None:
                 x[key] = v
-        if isinstance(r.get("step"), str):
-            x["step"] = re.sub(r"[^a-z0-9_]", "", r["step"])[:20]
-        if isinstance(r.get("dump"), str) and r["dump"]:            # what the game's windows look like (sent when the meso window was not found)
-            x["dump"] = re.sub(r"[\x00-\x09\x0b-\x1f]", " ", r["dump"])[:4000]
         if x["on"] and x["st"] in ("done", "failed"):
             x.update(on=False, end=now)
-            self._audit(f"드롭 이전 끝: {x['login']} · {x['st']}" + (f" ({x['why']})" if x["why"] else "") + f" · 아이템 {x['n']}개 · 메소 {x['m']} / {x['drops']}번")
+            self._audit(f"드롭 이전 끝: {x['login']} · {x['st']}" + (f" ({x['why']})" if x["why"] else "") + f" · 아이템 {x['n']}개 / {x['drops']}번")
 
     def _xfer_view(self, now: int):
         x = self._xfer
-        return {k: x[k] for k in ("on", "login", "char", "target", "items", "meso", "keep", "m", "dump", "step", "st", "why", "n", "drops", "t", "end")} if x else None
+        return {k: x[k] for k in ("on", "login", "char", "target", "items", "st", "why", "n", "drops", "t", "end")} if x else None
 
     def hold_set(self, body: dict) -> dict:
         """수동 시험: for some minutes no game is told to close for not_seated / off_shift / daily_cap (a game started by hand to
@@ -1733,101 +1715,11 @@ class Fleet:
     def _hold_left(self, now: int) -> int:
         return max(0, self._hold_until - now)
 
-    def tradetest_set(self, body: dict) -> dict:
-        now, tt = self._now(), self._tt
-        if body.get("action") == "stop":
-            if tt and tt["on"]:
-                tt.update(on=False, st="stopped", end=now)
-                self._audit("거래창 시험 중단")
-            return {"ok": True}
-        if body.get("action") != "start":
-            return {"error": "unknown action"}
-        login = str(body.get("login") or "")[:120]
-        ent = self.f["roster"].get(login)
-        raw = body.get("aid")                             # the game's own id (its Violet profile): also a game that is no dashboard account
-        if raw is not None and str(raw) in self.farm.s["accounts"]:
-            aid = str(raw)
-            by_pid = {str(e["profileId"]): lg for lg, e in self.f["roster"].items() if e.get("profileId") is not None}
-            login = by_pid.get(aid) or self.farm.s["accounts"][aid]["name"]
-        elif ent and ent.get("profileId") is not None:
-            aid = str(ent["profileId"])
-        else:
-            return {"error": "no such account"}
-        tab, pos = self._whole(body.get("tab"), 1, 5), self._whole(body.get("pos"), 1, 200)
-        cnt, meso = self._whole(body.get("count"), 1, 65535), self._whole(body.get("meso"), 0, 9_999_999_999_999)
-        for key, v in (("tab", tab), ("pos", pos), ("count", cnt), ("meso", meso)):
-            if v is None:
-                return {"error": "bad " + key}
-        if self.f["halt"]["on"]:
-            return {"error": "halt"}
-        if tt and tt["on"] and now - tt["t"] < TRADETEST_MAX_MS:
-            return {"error": "busy"}
-        tw = self._tower if self._tower and now - self._tower["t"] < ALIVE_MS else None
-        if not tw or not tw.get("char"):
-            return {"error": "tower_unknown"}                 # the tower script (ROLE = "tower", CTL 4) has not reported its position
-        w = self._where.get(aid)
-        if not w or now - w["t"] >= ALIVE_MS or not w.get("char"):
-            return {"error": "worker_unknown"}
-        if (w["ch"], w["map"]) != (tw["ch"], tw["map"]):
-            return {"error": "not_same_map"}                  # a trade invitation only reaches a character on the same map
-        self._tt = {"on": True, "t": now, "login": login, "aid": aid, "char": w["char"], "target": tw["char"], "tab": tab, "pos": pos,
-                    "count": cnt, "meso": meso, "st": "sent", "res": {}, "open": False, "end": None}
-        self._audit(f"거래창 시험 시작: {login} → {tw['char']} (탭 {tab} · 위치 {pos} · {cnt}개 · 메소 {meso})")
-        return {"ok": True}
-
-    def _tt_cmd(self, aid: str, cmd: dict, body: dict, now: int):
-        """The command for the worker being tested (only while it would level / rest, and only a controller that knows the action)."""
-        tt = self._tt
-        if not tt or not tt["on"] or tt["aid"] != aid:
-            return None
-        if now - tt["t"] > TRADETEST_MAX_MS:
-            tt.update(on=False, st="timeout", end=now)
-            return None
-        held = isinstance(cmd, dict) and cmd.get("action") == "idle" and cmd.get("reason") == "hold"     # 수동 시험: a game started by hand
-        if not isinstance(cmd, dict) or (cmd.get("action") not in ("level", "rest") and not held) or (body.get("stage") or "") != "FIELD":
-            return None
-        try:
-            ctl = int(body.get("ctl") or 0)
-        except (TypeError, ValueError):
-            ctl = 0
-        if ctl < TRADETEST_CTL:
-            tt.update(on=False, st="old", end=now)
-            return None
-        return {"action": "tradetest", "target": tt["target"], "tab": tt["tab"], "pos": tt["pos"], "count": tt["count"], "meso": tt["meso"], "id": tt["t"]}
-
-    def _note_tt(self, aid: str, body: dict, now: int) -> None:
-        tt, r = self._tt, body.get("tradetest")
-        if not tt or tt["aid"] != aid or not isinstance(r, dict) or r.get("id") != tt["t"]:
-            return
-        tt["st"] = re.sub(r"[^a-z_]", "", str(r.get("st") or ""))[:20] or tt["st"]
-        tt["open"] = r.get("open") is True
-        res, clean = r.get("res"), {}
-        for key in ("request", "item", "meso", "cancel", "reason"):
-            v = res.get(key) if isinstance(res, dict) else None
-            if isinstance(v, dict):
-                err = v.get("err")
-                clean[key] = {"ok": v.get("ok") is True, "raised": v.get("raised") is True, "missing": v.get("missing") is True,
-                              "err": re.sub(r"[\x00-\x1f]", " ", err)[:160] if isinstance(err, str) else None}
-        tt["res"] = clean
-        if tt["on"] and tt["st"] in ("done", "failed", "timeout"):
-            tt.update(on=False, end=now)
-            self._audit(f"거래창 시험 끝: {tt['login']} · {tt['st']}")
-
-    def _tt_view(self, now: int):
-        tt = self._tt
-        if not tt:
-            return None
-        return {k: tt[k] for k in ("on", "login", "char", "target", "tab", "pos", "count", "meso", "st", "res", "open", "t", "end")}
-
     def _gather_cmd(self, aid: str, cmd: dict, body: dict) -> dict:
         """While 집결 is on, a worker that would level or rest in the field goes to the target instead. Everything that closes or
         holds a client (halt, finish, off shift, idle) keeps its command, and so does a game that still has to reach its character."""
         g, now = self.f["gather"], self._now()
         a = self.farm.s["accounts"].get(aid)
-        test = self._tt_cmd(aid, cmd, body, now)
-        if test is not None:                             # the worker under a trade-window test stays where it is
-            self._gst.pop(aid, None)
-            return test
         xf = self._xfer_cmd(aid, cmd, body, now)
         if xf is not None:                               # 드롭 이전: the worker stands on the tower's spot and drops
             return xf
@@ -1898,7 +1790,7 @@ class Fleet:
         tower = ({"ch": tw["ch"], "map": tw["map"], "mapName": tw["mapName"], "char": tw["char"], "pc": tw["pc"], "age": now - tw["t"]}
                  if tw and now - tw["t"] < WHERE_KEEP_MS else None)
         return {"on": g["on"], "follow": bool(g.get("follow")), "channel": g["channel"], "map": g["map"], "label": g["label"], "t": g["t"], "chMax": GATHER_CH_MAX,
-                "arrived": arrived, "total": total, "n": len(rows), "workers": rows[:300], "tower": tower, "tradetest": self._tt_view(now), "xfer": self._xfer_view(now), "hold": self._hold_left(now)}
+                "arrived": arrived, "total": total, "n": len(rows), "workers": rows[:300], "tower": tower, "xfer": self._xfer_view(now), "hold": self._hold_left(now)}
 
     def _audit(self, msg: str) -> None:
         log = self.f["audit"]
@@ -2466,7 +2358,6 @@ class Fleet:
             self._note_tower(body, pc, self._now())
             if current is not None:
                 self._note_where(str(current), body, pc, self._now())
-                self._note_tt(str(current), body, self._now())
                 self._note_xfer(str(current), body, self._now())
                 self._note_hold(str(current), body, self._now())
             res = self.farm.hello(farm_body, decide=self._tower_cmd(body, lambda aid: self._gather_cmd(aid, self._decide(aid, pc), body)))
@@ -2489,7 +2380,6 @@ class Fleet:
             self._note_tower(body, pc, self._now())
             if aid is not None:
                 self._note_where(aid, body, pc, self._now())
-                self._note_tt(aid, body, self._now())
                 self._note_xfer(aid, body, self._now())
                 self._note_hold(aid, body, self._now())
             res = self.farm.report(body, decide=self._tower_cmd(body, lambda x: self._gather_cmd(x, self._decide(x, pc), body)))
@@ -2988,6 +2878,7 @@ class Fleet:
                 out["events"] = farm.s["events"][-30:]
                 out["settings"] = farm.s["settings"]
                 out["classes"] = farm.s["classes"]
+                out["settingsProfiles"] = [str(x)[:100] for x in farm.s["profiles"][:200]]     # names the job -> profile choice offers
                 tally = self._group_tally()
                 # before Violet has ever reported its profiles nothing can be linked yet: that is not an alert
                 unlinked = sum(1 for s in self.f["slots"].values() for m in s["members"] if m and roster.get(m, {}).get("match") != "ok") if self.f["profiles"] else 0

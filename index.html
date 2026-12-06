@@ -2,28 +2,29 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
+<link rel="icon" href="/favicon.ico" sizes="any">
 <link rel="icon" type="image/png" href="/favicon.png">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>DASH</title>
+<title>Hyeong dash</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/gh/orioncactus/pretendard@v1.3.9/dist/web/variable/pretendardvariable-dynamic-subset.min.css">
 <style>
-  :root {
-    --bg: #0d0916; --panel: #171028; --panel-2: #1f1637; --line: #2e2150;
-    --text: #ece7fb; --muted: #9a8fbd; --accent: #8b5cf6; --accent-2: #c4b5fd;
-    --good: #4ade80; --warn: #fbbf24; --bad: #fb7185;
+  :root {   /* Violet's brand: Purple Heart #8A42DA, Mirage #1A202E, white - on the near-black of its own panel */
+    --bg: #07080b; --panel: #0d0f14; --panel-2: #1a202e; --line: #252c3b; --hair: rgba(255, 255, 255, .085); --btn-line: rgba(255, 255, 255, .15);
+    --text: #f4f5f8; --muted: #8a93a6; --accent: #8a42da; --accent-2: #b98ef5; --accent-soft: rgba(138, 66, 218, .15);
+    --good: #34d399; --warn: #f2b544; --bad: #f2677b; --gold: #f0c24b;
   }
   * { box-sizing: border-box; }
   body {
     margin: 0; min-height: 100vh; color: var(--text);
     font: 14px/1.5 "Pretendard Variable", "Pretendard", "Noto Sans KR", system-ui, -apple-system, "Segoe UI", sans-serif;
-    background: radial-gradient(900px 500px at 85% -10%, rgba(139, 92, 246, .22), transparent 60%), var(--bg);
+    background: radial-gradient(1100px 520px at 80% -14%, rgba(138, 66, 218, .17), transparent 62%), var(--bg);
   }
   .wrap { max-width: 2400px; margin: 0 auto; padding: 20px 14px 48px; }
   header { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
-  .mark { width: 44px; height: 44px; filter: drop-shadow(0 0 12px rgba(139, 92, 246, .55)); }
-  .tokenin { margin-left: auto; width: 150px; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 5px 9px; font: 12px/1.4 inherit; }
+  .mark { width: 44px; height: 44px; filter: drop-shadow(0 0 12px rgba(138, 66, 218, .55)); }
+  .tokenin { margin-left: auto; width: 150px; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 5px 9px; font-family: inherit; font-size: 12px; line-height: 1.4; }
   .tokenbtn { text-decoration: none; background: var(--panel-2); color: var(--accent-2); border: 1px solid var(--line);
-    border-radius: 8px; padding: 5px 11px; font: 12px/1.4 inherit; cursor: pointer; }
+    border-radius: 8px; padding: 5px 11px; font-family: inherit; font-size: 12px; line-height: 1.4; cursor: pointer; }
   .tokenbtn:hover { border-color: var(--accent); }
   h1 { font: 600 23px/1.2 ui-serif, "Iowan Old Style", "Palatino Linotype", Georgia, "Noto Serif KR", serif; margin: 0; letter-spacing: -.01em; }
   header small { color: var(--muted); display: block; font-size: 12px; }
@@ -46,7 +47,7 @@
   .actions { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
   button.btn {
     border: 0; border-radius: 10px; padding: 10px 16px; font: inherit; font-weight: 600; cursor: pointer;
-    color: #fff; background: linear-gradient(135deg, #8b5cf6, #6d28d9);
+    color: #fff; background: var(--accent);
   }
   button.ghost { background: var(--panel-2); color: var(--accent-2); border: 1px solid var(--line); }
   button:disabled { opacity: .45; cursor: not-allowed; }
@@ -73,11 +74,11 @@
   .th-input:focus { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
   tr:last-child td { border-bottom: 0; }
   td.mono { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; font-size: 13px; }
-  tr.bad-row td { background: rgba(251, 113, 133, .06); }
+  tr.bad-row td { background: rgba(242, 103, 123, .06); }
   .pill { display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
-  .good { color: var(--good); background: rgba(74, 222, 128, .12); }
-  .warn { color: var(--warn); background: rgba(251, 191, 36, .12); }
-  .bad { color: var(--bad); background: rgba(251, 113, 133, .12); }
+  .good { color: var(--good); background: rgba(52, 211, 153, .12); }
+  .warn { color: var(--warn); background: rgba(242, 181, 68, .12); }
+  .bad { color: var(--bad); background: rgba(242, 103, 123, .12); }
   .dim { color: var(--muted); }
   .empty { padding: 34px; text-align: center; color: var(--muted); }
 
@@ -95,10 +96,10 @@
   .pc-card.off { opacity: .75; }
   .sq-row { display: flex; flex-wrap: wrap; gap: 4px; }
   .sq { width: 24px; height: 24px; border-radius: 6px; font-size: 11px; font-weight: 700; display: flex; align-items: center; justify-content: center; border: 1px solid var(--line); color: var(--muted); }
-  .sq.on { background: var(--good); border-color: var(--good); color: #0d0916; } .sq.part { background: var(--warn); border-color: var(--warn); color: #0d0916; }
+  .sq.on { background: var(--good); border-color: var(--good); color: #07080b; } .sq.part { background: var(--warn); border-color: var(--warn); color: #07080b; }
   .sq.empty { border-style: dashed; padding: 0; }
   .pc-chips { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 12px; }
-  .pc-chip { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 6px 14px; font: 700 13px/1.4 inherit; cursor: pointer; }
+  .pc-chip { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 6px 14px; font-family: inherit; font-weight: 700; font-size: 13px; line-height: 1.4; cursor: pointer; }
   .pc-chip.sel { background: var(--accent); border-color: var(--accent); color: #fff; }
   .shift-legend { margin-left: auto; display: flex; gap: 14px; font-size: 13px; }
   .shift-legend i { display: inline-block; width: 14px; height: 14px; border-radius: 4px; vertical-align: -2px; margin-right: 5px; }
@@ -114,7 +115,7 @@
   .tl-grid { position: absolute; inset: 0; display: grid; grid-template-columns: repeat(24, minmax(0, 1fr)); pointer-events: none; }
   .tl-grid > div { border-left: 1px solid rgba(255, 255, 255, .22); }
   .tl-now { position: absolute; top: 22px; bottom: 0; width: 2px; background: #fff; pointer-events: none; }
-  .tl-now span { position: absolute; top: -22px; left: 50%; transform: translateX(-50%); background: #fff; color: #0d0916; border-radius: 6px; padding: 0 8px; font-size: 11px; font-weight: 700; white-space: nowrap; }
+  .tl-now span { position: absolute; top: -22px; left: 50%; transform: translateX(-50%); background: #fff; color: #07080b; border-radius: 6px; padding: 0 8px; font-size: 11px; font-weight: 700; white-space: nowrap; }
   textarea.slim { width: 100%; height: 64px; min-height: 0; resize: vertical; }
   .lines { margin: 10px 0 0; font: 12px/1.6 ui-monospace, Menlo, Consolas, monospace; color: var(--muted); white-space: pre-wrap; word-break: break-all; max-height: 60vh; overflow: auto; columns: 3 360px; }
   .lines b { color: var(--text); font-weight: 600; } .lines .bad { color: var(--bad); }
@@ -137,16 +138,16 @@
   .farm-card.off { opacity: .5; }
   .farm-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
   .farm-name { font-weight: 700; max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .fbadge { padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 800; letter-spacing: .4px; color: #0d0916; background: #6b6585; }
+  .fbadge { padding: 2px 8px; border-radius: 6px; font-size: 11px; font-weight: 800; letter-spacing: .4px; color: #07080b; background: #6b6585; }
   .fb-ON { background: var(--good); } .fb-WAIT { background: var(--warn); } .fb-ERROR { background: var(--bad); } .fb-BANNED { background: #ff3d71; }
   .fb-leveling { background: #60a5fa; } .fb-resting { background: var(--accent-2); } .fb-stale { background: #6b3b3b; color: #ffd0d0; }
   .fkv { color: var(--muted); font-size: 12px; } .fkv b { color: var(--text); font-weight: 600; }
   .fbar { height: 7px; background: var(--panel-2); border-radius: 6px; overflow: hidden; }
-  .fbar > i { display: block; height: 100%; background: linear-gradient(90deg, #8b5cf6, #60a5fa); transition: width .4s; }
+  .fbar > i { display: block; height: 100%; background: var(--accent); transition: width .4s; }
   .fnote { font-size: 12px; color: var(--bad); word-break: break-word; }
   .farm-btns { display: flex; gap: 5px; flex-wrap: wrap; }
   .farm-btns button, .farm-card select, .farm-set select, .farm-set input {
-    background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 9px; font: 12px/1.4 inherit; cursor: pointer; width: auto;
+    background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 9px; font-family: inherit; font-size: 12px; line-height: 1.4; cursor: pointer; width: auto;
   }
   .farm-btns button:hover { border-color: var(--accent); } .farm-btns button.danger:hover { border-color: var(--bad); color: var(--bad); }
   .farm-side { display: flex; flex-direction: row; flex-wrap: wrap; gap: 14px; align-items: flex-start; }
@@ -166,12 +167,12 @@
   .fleet-pcs { display: flex; flex-wrap: wrap; gap: 8px; margin: 8px 0; }
   .fleet-pc { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 6px 10px; font-size: 12px; display: flex; gap: 8px; align-items: center; }
   .fleet-pc input { width: 64px; background: var(--panel); color: var(--text); border: 1px solid var(--line); border-radius: 6px; padding: 2px 6px; }
-  .fleet-pc button, .fleet-add button, .fleet-add input { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; font: 12px/1.4 inherit; cursor: pointer; width: auto; }
+  .fleet-pc button, .fleet-add button, .fleet-add input { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; font-family: inherit; font-size: 12px; line-height: 1.4; cursor: pointer; width: auto; }
   .fleet-add input[type=number] { width: 110px; cursor: text; } .fleet-add input[type=checkbox] { width: auto; padding: 0; } .fleet-add { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 8px 0; }
   .fleet-pc button:hover, .fleet-add button:hover { border-color: var(--accent); }
   .fleet-table { width: 100%; border-collapse: collapse; font-size: 12px; margin: 8px 0 14px; }
   .fleet-table th, .fleet-table td { border-bottom: 1px solid var(--panel-2); padding: 5px 7px; text-align: left; vertical-align: top; }
-  .fleet-table td.now { background: rgba(139, 92, 246, .16); }
+  .fleet-table td.now { background: rgba(138, 66, 218, .16); }
   .fleet-table .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--line); margin-right: 5px; }
   .fleet-table .dot.on { background: var(--good); }
   .fleet-table .login { font-weight: 600; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: inline-block; vertical-align: bottom; }
@@ -180,30 +181,30 @@
   .stack { display: flex; flex-direction: column; gap: 16px; } .stack[hidden] { display: none; }
   .pc-chip .n { opacity: .8; font-weight: 500; }
   .fleet-add button.go, button.go { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
-  .filelbl { display: inline-block; margin: 0; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; font: 12px/1.4 inherit; cursor: pointer; }
+  .filelbl { display: inline-block; margin: 0; background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; font-family: inherit; font-size: 12px; line-height: 1.4; cursor: pointer; }
   .filelbl:hover { border-color: var(--accent); }
   .msg { min-height: 18px; color: var(--warn); }
   .tiles { display: flex; gap: 12px; flex-wrap: wrap; }
   .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px 16px; min-width: 130px; }
   .tile b { display: block; font-size: 22px; font-variant-numeric: tabular-nums; } .tile span { font-size: 12px; color: var(--muted); }
-  .findin { width: 100%; max-width: 520px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 9px; padding: 7px 11px; font: 13px/1.4 inherit; }
+  .findin { width: 100%; max-width: 520px; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 9px; padding: 7px 11px; font-family: inherit; font-size: 13px; line-height: 1.4; }
   .found-row { display: flex; gap: 10px; align-items: center; padding: 3px 0; border-bottom: 1px solid var(--panel-2); }
-  .found-row .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); } .found-row button { background: var(--panel-2); color: var(--bad); border: 1px solid var(--line); border-radius: 8px; padding: 2px 10px; font: 12px/1.4 inherit; cursor: pointer; }
+  .found-row .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--text); } .found-row button { background: var(--panel-2); color: var(--bad); border: 1px solid var(--line); border-radius: 8px; padding: 2px 10px; font-family: inherit; font-size: 12px; line-height: 1.4; cursor: pointer; }
   .cleanup { display: flex; gap: 10px; flex-wrap: wrap; }
-  .cleanup button, .g-tools button, .g-detail button, .undo button, .g-detail select { background: var(--panel-2); color: var(--accent-2); border: 1px solid var(--line); border-radius: 9px; padding: 6px 13px; font: 500 13px/1.4 inherit; cursor: pointer; width: auto; }
+  .cleanup button, .g-tools button, .g-detail button, .undo button, .g-detail select { background: var(--panel-2); color: var(--accent-2); border: 1px solid var(--line); border-radius: 9px; padding: 6px 13px; font-family: inherit; font-weight: 500; font-size: 13px; line-height: 1.4; cursor: pointer; width: auto; }
   .cleanup button:hover, .g-tools button:hover, .g-detail button:hover, .undo button:hover { border-color: var(--accent); }
   .cleanup button b { margin-left: 8px; font-variant-numeric: tabular-nums; }
   .c-bad { color: var(--bad); } .c-warn { color: var(--warn); } .c-dim { color: var(--muted); } .c-good { color: var(--good); } .c-acc { color: var(--accent-2); }
   .undo { display: flex; align-items: center; gap: 12px; background: var(--panel-2); border: 1px solid var(--accent); border-radius: 12px; padding: 8px 14px; margin-bottom: 14px; font-size: 13px; }
   .pm-wrap { max-height: 58vh; overflow: auto; border: 1px solid var(--panel-2); border-radius: 10px; }
   .pm-table { margin: 0; white-space: nowrap; } .pm-table thead th { position: sticky; top: 0; background: var(--panel); z-index: 1; color: var(--muted); font-weight: 600; }
-  .pm-table td, .pm-table th { vertical-align: middle; } .pm-table tr.sel td { background: rgba(139, 92, 246, .10); }
+  .pm-table td, .pm-table th { vertical-align: middle; } .pm-table tr.sel td { background: rgba(138, 66, 218, .10); }
   .pm-table input[type=checkbox], .pm-form input[type=checkbox], .pm-px input[type=checkbox] { width: auto; padding: 0; margin: 0; vertical-align: middle; cursor: pointer; }
-  .pm-table input.pm-in { width: 190px; padding: 2px 8px; border-radius: 6px; font: 12px/1.5 inherit; }
+  .pm-table input.pm-in { width: 190px; padding: 2px 8px; border-radius: 6px; font-family: inherit; font-size: 12px; line-height: 1.5; }
   .pm-table .nm { max-width: 260px; overflow: hidden; text-overflow: ellipsis; display: inline-block; vertical-align: bottom; font-weight: 600; }
   .pm-form { display: flex; flex-direction: column; gap: 4px; } .pm-form .fleet-add { margin: 4px 0; min-height: 30px; }
   .pm-form .fleet-add > label.k { min-width: 108px; margin: 0; color: var(--text); font-size: 13px; cursor: pointer; }
-  .pm-form select, .pm-form input[type=text] { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; font: 12px/1.4 inherit; width: auto; max-width: 320px; }
+  .pm-form select, .pm-form input[type=text] { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; font-family: inherit; font-size: 12px; line-height: 1.4; width: auto; max-width: 320px; }
   .pm-form input[type=text] { cursor: text; }
   .pm-px { display: flex; flex-wrap: wrap; gap: 6px; max-height: 150px; overflow: auto; margin: 4px 0 4px 116px; }
   .pm-px label { margin: 0; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 2px 9px; font-size: 12px; color: var(--text); cursor: pointer; }
@@ -211,9 +212,9 @@
   .pm-warn { border: 1px solid var(--warn); color: var(--warn); border-radius: 10px; padding: 8px 12px; font-size: 12px; line-height: 1.6; margin: 4px 0 4px 116px; }
   .pm-err { color: var(--bad); font-size: 12px; line-height: 1.7; }
   .mk-row { display: grid; grid-template-columns: 110px 20px 80px 1fr; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
-  .mk-n { width: 80px; text-align: center; font: 700 15px/1.4 inherit; padding: 4px 8px; border-radius: 8px; }
+  .mk-n { width: 80px; text-align: center; font-family: inherit; font-weight: 700; font-size: 15px; line-height: 1.4; padding: 4px 8px; border-radius: 8px; }
   .mk-sum { display: flex; gap: 16px; align-items: center; margin: 14px 0 6px; flex-wrap: wrap; }
-  .mk-sum button { border: 1px solid var(--accent); border-radius: 9px; padding: 7px 16px; font: 700 13px/1.4 inherit; cursor: pointer; width: auto; }
+  .mk-sum button { border: 1px solid var(--accent); border-radius: 9px; padding: 7px 16px; font-family: inherit; font-weight: 700; font-size: 13px; line-height: 1.4; cursor: pointer; width: auto; }
   .pill-o { display: inline-block; padding: 1px 9px; border-radius: 999px; font-size: 12px; font-weight: 500; border: 1px solid var(--line); }
   .pill-o.bad { color: var(--bad); border-color: var(--bad); background: none; } .pill-o.good { color: var(--good); border-color: var(--good); background: none; }
   .g-wrap { display: flex; gap: 16px; align-items: flex-start; flex-wrap: wrap; }
@@ -224,9 +225,9 @@
   .g-bundle { margin-bottom: 12px; content-visibility: auto; contain-intrinsic-size: auto 60px; }
   .g-bundle .bh { font-size: 12px; color: var(--muted); margin-bottom: 6px; } .g-bundle .bh b { color: var(--text); }
   .g-bundle .bh a { color: var(--accent-2); margin-left: 8px; cursor: pointer; text-decoration: none; }
-  .gc { display: inline-block; padding: 4px 11px; border-radius: 9px; border: 1px solid var(--good); background: var(--panel-2); color: var(--text); font: 700 13px/1.4 inherit; margin: 0 6px 6px 0; cursor: pointer; width: auto; }
+  .gc { display: inline-block; padding: 4px 11px; border-radius: 9px; border: 1px solid var(--good); background: var(--panel-2); color: var(--text); font-family: inherit; font-weight: 700; font-size: 13px; line-height: 1.4; margin: 0 6px 6px 0; cursor: pointer; width: auto; }
   .gc.wait { border-color: var(--line); border-style: dashed; color: var(--muted); }
-  .gc.dead { border-color: var(--bad); background: #2a1319; color: var(--bad); }
+  .gc.dead { border-color: var(--bad); background: rgba(242, 103, 123, .08); color: var(--bad); }
   .gc.sel { box-shadow: 0 0 0 2px var(--accent); }
   .g-detail { flex: 0 0 340px; background: var(--panel-2); border: 1px solid var(--accent); border-radius: 12px; padding: 14px 16px; min-width: 300px; }
   .g-detail[hidden] { display: none; }
@@ -234,8 +235,8 @@
   .g-detail .acts { display: flex; gap: 8px; margin-top: 12px; flex-wrap: wrap; }
   .g-detail .mini { padding: 0 7px; font-size: 11px; border-radius: 6px; margin-left: 6px; color: var(--muted); }
   .g-detail .mono { font-family: ui-monospace, Consolas, monospace; font-size: 12.5px; }
-  .alerts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; background: #2a1319; border: 1px solid var(--bad); border-radius: 12px; padding: 9px 14px; margin-bottom: 16px; font-size: 13px; cursor: pointer; }
-  .alerts b { color: var(--bad); } .alerts .a { border: 1px solid rgba(251, 113, 133, .45); border-radius: 999px; padding: 1px 10px; }
+  .alerts { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; background: rgba(242, 103, 123, .08); border: 1px solid var(--bad); border-radius: 12px; padding: 9px 14px; margin-bottom: 16px; font-size: 13px; cursor: pointer; }
+  .alerts b { color: var(--bad); } .alerts .a { border: 1px solid rgba(242, 103, 123, .45); border-radius: 999px; padding: 1px 10px; }
   .guide { border: 1px dashed var(--line); border-radius: 14px; padding: 18px; color: var(--muted); margin-bottom: 16px; line-height: 1.9; } .guide b { color: var(--text); }
   .main-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; margin-bottom: 16px; }
   .gather-on { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; margin-top: 10px; padding: 8px 14px; border: 1px solid var(--good); border-radius: 10px; }
@@ -245,10 +246,10 @@
   .wl-card { background: var(--bg); border: 1px solid var(--panel-2); border-radius: 10px; padding: 9px 14px; min-width: 150px; }
   .wl-card span { display: block; color: var(--muted); font-size: 12px; } .wl-card b { display: block; font-size: 19px; margin: 2px 0; }
   .wl-card.big { border-color: var(--accent-2); }
-  #view-wealth table { margin: 0; white-space: nowrap; } #view-wealth td.num, #view-wealth th.num { text-align: right; }
-  #view-wealth .wl-edit { padding: 0 7px; font-size: 11px; border-radius: 6px; margin-left: 4px; color: var(--muted); background: transparent; border: 1px solid var(--line); cursor: pointer; }
-  #view-wealth .wl-edit:hover { color: var(--text); border-color: var(--accent-2); }
-  #view-wealth .wl-opts { color: var(--accent-2); font-size: 11px; margin-top: 2px; }
+  #sub-wealth table { margin: 0; white-space: nowrap; } #sub-wealth td.num, #sub-wealth th.num { text-align: right; }
+  #sub-wealth .wl-edit { padding: 0 7px; font-size: 11px; border-radius: 6px; margin-left: 4px; color: var(--muted); background: transparent; border: 1px solid var(--line); cursor: pointer; }
+  #sub-wealth .wl-edit:hover { color: var(--text); border-color: var(--accent-2); }
+  #sub-wealth .wl-opts { color: var(--accent-2); font-size: 11px; margin-top: 2px; }
   .gather-wrap { max-height: 320px; overflow: auto; margin-top: 8px; } #gather-box { margin-bottom: 16px; } #gather-box table { margin: 0; white-space: nowrap; }
   .list-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
   .lv-row { display: grid; grid-template-columns: minmax(0, 1.2fr) 70px minmax(60px, 1fr) 64px; gap: 10px; align-items: center; font-size: 13px; padding: 4px 0; }
@@ -260,82 +261,268 @@
   .tl-row { cursor: pointer; } .tl-row.sel .tl-key { color: var(--accent-2); }
   .part-d { display: flex; gap: 10px; flex-wrap: wrap; margin: 10px 0 4px; }
   .part-d > div { flex: 1 1 260px; border: 1px solid var(--line); border-radius: 10px; padding: 8px 12px; font-size: 13px; min-width: 0; }
-  .part-d .now { border-color: var(--accent); background: rgba(139, 92, 246, .12); }
+  .part-d .now { border-color: var(--accent); background: rgba(138, 66, 218, .12); }
   .part-d .lg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
   .stale { opacity: .6; }
   .att-g { border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; margin-bottom: 10px; font-size: 13px; }
   .att-g .hd { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
   .att-g .ac { display: grid; grid-template-columns: minmax(0, 1.4fr) 90px minmax(0, 2fr); gap: 10px; padding: 2px 0; }
   .att-g .ac > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .att button, .att select { background: var(--panel-2); color: var(--accent-2); border: 1px solid var(--line); border-radius: 9px; padding: 5px 12px; font: 500 13px/1.4 inherit; cursor: pointer; width: auto; }
+  .att button, .att select { background: var(--panel-2); color: var(--accent-2); border: 1px solid var(--line); border-radius: 9px; padding: 5px 12px; font-family: inherit; font-weight: 500; font-size: 13px; line-height: 1.4; cursor: pointer; width: auto; }
   .att button:hover { border-color: var(--accent); } .att button.go { color: #fff; background: var(--accent); border-color: var(--accent); }
   .att-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 13px; padding: 4px 0; }
+
+  /* ================= Hyeong dash: Violet's look (near-black, Mirage surfaces, Purple Heart actions) =================
+     Comes last, and is scoped under #app where it has to win over the older, more specific rules above. */
+  button, select, input { font-family: inherit; }
+  .app { display: grid; grid-template-columns: 228px minmax(0, 1fr); min-height: 100vh; }
+  .side { position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; gap: 20px; padding: 18px 12px 14px; border-right: 1px solid var(--hair); background: rgba(7, 8, 11, .72); }
+  .brand { display: flex; align-items: center; gap: 11px; padding: 0 8px; }
+  .brand b { display: block; font-size: 15px; font-weight: 700; letter-spacing: -.01em; line-height: 1.25; }
+  .brand small { display: block; color: var(--muted); font-size: 11.5px; }
+  .mark { width: 38px; height: 38px; flex: none; border-radius: 11px; background: #efe7fb; padding: 2px; object-fit: contain; filter: none; }
+  #app .tabs { display: flex; flex-direction: column; gap: 3px; margin: 0; border: 0; }
+  #app .tab { position: relative; display: flex; align-items: center; gap: 11px; width: 100%; margin: 0; padding: 9px 11px; text-align: left; background: none;
+    border: 1px solid transparent; border-radius: 10px; color: var(--muted); font-family: inherit; font-weight: 600; font-size: 13.5px; line-height: 1.25; cursor: pointer; }
+  #app .tab svg { width: 18px; height: 18px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  #app .tab .px { width: 18px; height: 18px; flex: none; }
+  #app .tab:hover { color: var(--text); background: rgba(255, 255, 255, .04); border-color: transparent; }
+  #app .tab[aria-selected="true"] { color: #fff; background: var(--accent-soft); border-color: rgba(138, 66, 218, .6); }
+  #app .tab[aria-selected="true"]::before { content: ""; position: absolute; left: -13px; top: 8px; bottom: 8px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent); }
+  .tab-n { margin-left: auto; min-width: 20px; padding: 1px 6px; border-radius: 999px; background: rgba(242, 103, 123, .18); color: var(--bad); font-size: 11.5px; font-weight: 700; text-align: center; }
+  .tab-n:empty { display: none; }
+  .side-foot { margin-top: auto; display: flex; flex-direction: column; gap: 8px; }
+  .conn { display: flex; align-items: center; gap: 9px; border: 1px solid var(--hair); border-radius: 12px; padding: 9px 11px; font-size: 12px; line-height: 1.35; color: var(--muted); }
+  .conn .dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--good); box-shadow: 0 0 0 3px rgba(52, 211, 153, .16); }
+  .conn .dot.off { background: var(--bad); box-shadow: 0 0 0 3px rgba(242, 103, 123, .16); }
+  .side-link { color: var(--muted); font-size: 12px; text-decoration: none; padding: 2px 11px; } .side-link:hover { color: var(--text); }
+
+  .wrap { max-width: 2200px; margin: 0; padding: 22px 28px 56px; min-width: 0; }
+  header.top { display: flex; align-items: flex-start; gap: 16px; margin-bottom: 18px; }
+  h1 { font-family: inherit; font-weight: 650; font-size: 25px; line-height: 1.2; letter-spacing: -.02em; margin: 0; }
+  #page-sub { margin: 5px 0 0; min-height: 19px; color: var(--muted); font-size: 13px; }
+  .top-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+  .tokenin { margin-left: 0; }
+  .me { width: 36px; height: 36px; margin-left: 6px; border-radius: 50%; box-shadow: 0 0 0 2px var(--bg), 0 0 0 3.5px var(--accent); user-select: none; }
+
+  .subnav { display: flex; gap: 24px; margin: 0 0 18px; border-bottom: 1px solid var(--hair); overflow-x: auto; }
+  #app .sub { display: inline-flex; align-items: center; gap: 7px; margin: 0 0 -1px; padding: 9px 1px 11px; background: none; border: 0; border-bottom: 2px solid transparent; border-radius: 0;
+    color: var(--muted); font-family: inherit; font-weight: 600; font-size: 13.5px; line-height: 1.25; white-space: nowrap; cursor: pointer; }
+  #app .sub:hover { color: var(--text); background: none; }
+  #app .sub.sel { color: #fff; border-bottom-color: var(--accent); }
+  .sub .n { padding: 1px 7px; border-radius: 999px; background: var(--panel-2); color: var(--muted); font-size: 11.5px; font-weight: 600; }
+  .sub .n:empty { display: none; } .sub .n.bad { background: rgba(242, 103, 123, .16); color: var(--bad); }
+
+  .panel { border-color: var(--hair); border-radius: 16px; padding: 18px 20px; }
+  .list-head { align-items: center; } .list-head b { font-size: 14.5px; font-weight: 650; letter-spacing: -.01em; }
+  .list-head .px { width: 24px; height: 24px; image-rendering: pixelated; }
+  .hint { display: inline-flex; align-items: center; justify-content: center; width: 17px; height: 17px; flex: none; border: 1px solid var(--line); border-radius: 50%;
+    color: var(--muted); font-size: 11px; font-weight: 700; cursor: help; user-select: none; }
+  .hint:hover, .hint:focus-visible { color: var(--text); border-color: var(--accent); outline: none; }
+
+  /* buttons: Violet's quiet outline button, and its purple one for the main action of a panel */
+  #app button, #app .filelbl, #app label.filebtn, #app a.download, #app .tokenbtn {
+    background: transparent; color: var(--text); border: 1px solid var(--btn-line); border-radius: 10px; padding: 6px 12px; font-family: inherit; font-weight: 600; font-size: 12.5px; line-height: 1.4; cursor: pointer; width: auto; text-decoration: none; }
+  #app button:hover:not(:disabled), #app .filelbl:hover, #app label.filebtn:hover, #app a.download:hover, #app .tokenbtn:hover { border-color: rgba(255, 255, 255, .32); background: rgba(255, 255, 255, .04); }
+  #app button:focus-visible, #app .tab:focus-visible, #app .sub:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+  #app button.go, #app button.btn, #app .mk-sum button { background: var(--accent); border-color: var(--accent); color: #fff; box-shadow: 0 6px 18px rgba(138, 66, 218, .32); }
+  #app button.go:hover:not(:disabled), #app button.btn:hover:not(:disabled), #app .mk-sum button:hover:not(:disabled) { background: #9a55e6; border-color: #9a55e6; }
+  #app button.btn { padding: 9px 16px; font-size: 13px; }
+  #app button.ghost { background: transparent; border-color: var(--btn-line); color: var(--text); box-shadow: none; }
+  #app button.danger { color: var(--bad); border-color: rgba(242, 103, 123, .45); }
+  #app button.danger:hover:not(:disabled) { background: rgba(242, 103, 123, .1); border-color: var(--bad); }
+  #app button:disabled { box-shadow: none; }
+  #app button.mini, #app button.wl-edit { padding: 2px 8px; font-size: 11.5px; font-weight: 500; border-radius: 7px; color: var(--muted); }
+  #app .found-row button { color: var(--bad); }
+  #app button.pc-chip { border-radius: 999px; padding: 5px 13px; background: transparent; color: var(--muted); border-color: var(--btn-line); font-weight: 600; }
+  #app button.pc-chip.sel { background: var(--accent-soft); border-color: rgba(138, 66, 218, .7); color: #fff; box-shadow: none; }
+  #app button.gc { border-radius: 9px; padding: 4px 11px; background: var(--panel-2); border-color: rgba(52, 211, 153, .55); font-weight: 700; margin: 0 6px 6px 0; }
+  #app button.gc.wait { border-color: var(--line); border-style: dashed; color: var(--muted); }
+  #app button.gc.dead { border-color: var(--bad); background: rgba(242, 103, 123, .1); color: var(--bad); }
+  #app button.gc.sel { box-shadow: 0 0 0 2px var(--accent); }
+
+  /* fields */
+  #app input:not([type=checkbox]):not([type=radio]):not([type=file]), #app select, #app textarea {
+    background: #0a0c11; color: var(--text); border: 1px solid var(--line); border-radius: 10px; }
+  #app input:not([type=checkbox]):not([type=radio]):not([type=file]), #app select { padding: 6px 10px; font-family: inherit; font-weight: 500; font-size: 12.5px; line-height: 1.4; }
+  #app input:focus-visible, #app select:focus-visible, #app textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; border-color: transparent; }
+  #app input[type=checkbox], #app input[type=radio] { accent-color: var(--accent); width: auto; margin: 0 6px 0 0; vertical-align: -2px; cursor: pointer; }
+  #app ::placeholder { color: #5d667a; }
+
+  /* tables */
+  th { background: transparent; }
+  .fleet-table th { color: var(--muted); font-weight: 500; font-size: 12px; padding: 8px 9px; border-bottom-color: var(--line); }
+  .fleet-table td { padding: 8px 9px; }
+  .fleet-table tbody tr:hover td { background: rgba(255, 255, 255, .025); }
+
+  /* status pill with a dot (Violet's "Active" / "Idle") */
+  .st { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; border: 1px solid; white-space: nowrap; vertical-align: middle; }
+  .st i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .st.good { color: var(--good); background: rgba(52, 211, 153, .1); border-color: rgba(52, 211, 153, .35); }
+  .st.idle { color: var(--muted); background: rgba(255, 255, 255, .04); border-color: var(--line); }
+  .st.bad { color: var(--bad); background: rgba(242, 103, 123, .1); border-color: rgba(242, 103, 123, .4); }
+
+  /* MAIN */
+  .bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; min-height: 32px; font-size: 12.5px; }
+  .bar-right { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .hold { display: inline-flex; align-items: center; gap: 8px; }
+  .rail { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .rail .cell { position: relative; overflow: hidden; background: var(--panel); border: 1px solid var(--hair); border-radius: 16px; padding: 15px 18px 14px; min-width: 0; }
+  .rail .cell:first-child::after { content: ""; position: absolute; right: -60px; top: -70px; width: 190px; height: 190px; border-radius: 50%; background: radial-gradient(closest-side, rgba(138, 66, 218, .28), transparent); pointer-events: none; }
+  .rail .k { color: var(--muted); font-size: 12.5px; }
+  .rail .v { margin-top: 7px; font-size: 27px; font-weight: 650; letter-spacing: -.02em; line-height: 1.2; font-variant-numeric: tabular-nums; min-height: 33px; display: flex; align-items: center; }
+  .rail .v small { margin-left: 7px; color: var(--muted); font-size: 13.5px; font-weight: 500; letter-spacing: 0; }
+  .rail .d { margin-top: 6px; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .prog { margin-bottom: 16px; }
+  .prog-head { display: flex; align-items: baseline; gap: 10px; margin-bottom: 12px; } .prog-head b { font-size: 14.5px; font-weight: 650; }
+  .prog .seg-bar { height: 12px; border-radius: 7px; gap: 2px; background: none; } .prog .seg-bar > div { border-radius: 3px; min-width: 3px; }
+  .prog .keys { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-top: 16px; }
+  .prog .key span { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12.5px; }
+  .prog .key span i { width: 8px; height: 8px; border-radius: 2px; }
+  .prog .key b { display: block; margin-top: 3px; font-size: 22px; font-weight: 650; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
+  .prog .key.em b { font-size: 34px; line-height: 1.1; }
+  .pc-card { border-color: var(--hair); border-radius: 16px; padding: 15px 16px; gap: 11px; }
+  .pc-top { display: flex; align-items: center; gap: 9px; } .pc-top b { font-size: 16px; font-weight: 650; }
+  .sq { border-radius: 7px; } .sq.on, .sq.part { color: #07080b; }
+  .alerts { background: rgba(242, 103, 123, .07); border-color: rgba(242, 103, 123, .5); border-radius: 14px; }
+  .guide { border-radius: 16px; }
+
+  /* 스케줄 > 설정 */
+  .set-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px 40px; }
+  .set-grid h3 { margin: 0 0 12px; font-size: 13.5px; font-weight: 650; }
+  .farm-set #farm-settings { max-width: none; }
+  .farm-set .f { margin-bottom: 9px; } .farm-set .f label { color: var(--text); font-size: 13px; }
+  .jobs { display: flex; flex-direction: column; gap: 7px; margin: 8px 0 4px; }
+  .job { display: grid; grid-template-columns: 96px minmax(0, 1fr); align-items: center; gap: 10px; }
+  .job .jobon { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--text); font-size: 13px; cursor: pointer; }
+  .job.off b { color: var(--muted); text-decoration: line-through; }
+  #app .job select { width: 100%; max-width: 260px; }
+
+  /* MESO */
+  .wl-sum { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; margin: 6px 0 12px; }
+  .wl-card { position: relative; background: var(--bg); border: 1px solid var(--hair); border-radius: 14px; padding: 13px 15px; min-width: 0; }
+  .wl-card span { font-size: 12.5px; } .wl-card b { font-size: 24px; font-weight: 650; letter-spacing: -.02em; margin: 5px 0 2px; }
+  .wl-card.gold b { color: var(--gold); }
+  .wl-card.big { border-color: rgba(138, 66, 218, .7); background: var(--accent-soft); }
+  .wl-card .px { position: absolute; right: 12px; top: 11px; width: 32px; height: 32px; image-rendering: pixelated; }
+  #sub-wealth td .px { width: 16px; height: 16px; margin-right: 6px; vertical-align: -3px; }
+
+  @media (max-width: 1000px) {
+    .app { grid-template-columns: minmax(0, 1fr); }
+    .side { position: static; height: auto; flex-direction: row; align-items: center; flex-wrap: wrap; gap: 10px; padding: 10px 14px; border-right: 0; border-bottom: 1px solid var(--hair); }
+    .brand small, .side-link { display: none; }
+    #app .tabs { flex-direction: row; flex-wrap: wrap; }
+    #app .tab { width: auto; } #app .tab[aria-selected="true"]::before { display: none; }
+    .side-foot { margin: 0 0 0 auto; }
+    .wrap { padding: 16px 14px 48px; }
+    .rail { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .prog .keys { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header>
-    <img class="mark" src="/logo.png" alt="" draggable="false">
-    <div><h1>DASH</h1><small>Violet 계정 파밍 대시보드</small></div>
-    <input id="token" class="tokenin" type="password" autocomplete="off" placeholder="토큰">
-    <button class="tokenbtn" id="copy-token" type="button">토큰 복사</button>
-    <a class="tokenbtn" href="/setup.cmd" download="setup.cmd" title="VC++, Nexon Launcher, Jump Desktop, FixPing, Discord 설치">PC 초기 세팅</a>
-  </header>
-
-  <div class="tabs" role="tablist">
-    <button class="tab" role="tab" aria-selected="true" data-view="main">MAIN</button>
-    <button class="tab" role="tab" aria-selected="false" data-view="part">PART</button>
-    <button class="tab" role="tab" aria-selected="false" data-view="manage">관리</button>
-    <button class="tab" role="tab" aria-selected="false" data-view="attention">주의 <span id="nav-attention" class="c-bad"></span></button>
-    <button class="tab" role="tab" aria-selected="false" data-view="wealth">보유</button>
-    <button class="tab" role="tab" aria-selected="false" data-view="market">시세</button>
-    <button class="tab" role="tab" aria-selected="false" data-view="proxy">프록시 검사</button>
-  </div>
-
-  <!-- ================= 주의: 밴 연쇄 처리 (정지된 그룹 · 격리 프록시 · 삭제 대기 · 웹훅) ================= -->
-  <section class="view" id="view-attention" role="tabpanel" hidden>
-    <div class="stack att">
-      <div class="panel">
-        <div class="list-head"><b>주의 그룹</b><span class="fkv" id="att-head"></span><span class="fkv" id="att-conn" style="margin-left:auto"></span></div>
-        <div class="fkv" style="margin-bottom:10px">계정 밴이 보이면 그 프록시는 7일 동안 쓰지 않고, 그 프록시를 쓴 그룹은 전부 멈춰서 여기로 와요. 영구 밴 프로필은 삭제 대상, 기간 밴은 보고만, 밴이 아닌 계정은 확인이 끝날 때까지 쉬어요. 프록시를 바꾸거나 격리를 푼 뒤 <b>재개</b>를 누르면 다시 돌아요.</div>
-        <div id="att-groups"></div>
-        <div class="fkv msg" id="att-msg" role="status"></div>
-      </div>
-      <div class="panel">
-        <div class="list-head"><b>격리 중인 프록시</b><span class="fkv">밴이 난 프록시 · 7일 뒤 자동 해제</span></div>
-        <div id="att-quar"></div>
-      </div>
-      <div class="panel">
-        <div class="list-head"><b>영구 밴 프로필 삭제</b><label class="fkv" style="margin-left:auto;cursor:pointer"><input type="checkbox" id="att-auto" style="width:auto;margin-right:6px">자동 삭제 (꺼 두면 여기서 하나씩 확인하고 지워요)</label></div>
-        <div class="fkv" style="margin-bottom:8px">사이트가 "Perma ban"이라고 표시한 프로필만, 게임이 꺼져 있을 때, 타워가 Violet에서 지워요. 지우면 계정도 목록에서 빠져요.</div>
-        <div id="att-dels"></div>
-      </div>
-      <div class="panel">
-        <div class="list-head"><b>Discord 웹훅</b><span class="fkv" id="att-hook-state"></span></div>
-        <div class="fleet-add">
-          <input id="att-hook" class="findin" type="password" autocomplete="off" style="flex:1 1 380px" placeholder="https://discord.com/api/webhooks/…  (저장하면 다시 보이지 않아요)">
-          <button id="att-hook-save" class="go" type="button">저장</button>
-          <button id="att-hook-test" type="button">테스트 보내기</button>
-          <button id="att-hook-clear" type="button">삭제</button>
-        </div>
-        <div class="fkv msg" id="att-hook-msg" role="status"></div>
-      </div>
+<div class="app" id="app">
+  <aside class="side">
+    <div class="brand">
+      <img class="mark" src="/logo.png" alt="" draggable="false">
+      <div><b>Hyeong dash</b><small>Violet · Classic World</small></div>
     </div>
+    <nav class="tabs" role="tablist" aria-label="화면">
+      <button class="tab" role="tab" aria-selected="true" data-view="main"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg><span>MAIN</span></button>
+      <button class="tab" role="tab" aria-selected="false" data-view="sched"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg><span>스케줄</span></button>
+      <button class="tab" role="tab" aria-selected="false" data-view="profile"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 19.5c1.2-3.2 3.8-5 7-5s5.8 1.8 7 5"/></svg><span>PROFILE</span><span id="nav-attention" class="tab-n" title="밴으로 멈춘 그룹 · 삭제 대기"></span></button>
+      <button class="tab" role="tab" aria-selected="false" data-view="meso"><img class="px" src="/meso.png" alt=""><span>MESO</span></button>
+    </nav>
+    <div class="side-foot">
+      <div class="conn"><i class="dot" id="conn-dot"></i><span id="fleet-conn"></span></div>
+      <a class="side-link" href="/setup.cmd" download="setup.cmd" title="VC++, Nexon Launcher, Jump Desktop, FixPing, Discord 설치">PC 초기 세팅 받기</a>
+    </div>
+  </aside>
+
+  <div class="wrap">
+    <header class="top">
+      <div class="top-title"><h1 id="page-title">MAIN</h1><p id="page-sub"></p></div>
+      <div class="top-right">
+        <input id="token" class="tokenin" type="password" autocomplete="off" placeholder="토큰" aria-label="토큰">
+        <button class="tokenbtn" id="copy-token" type="button">토큰 복사</button>
+        <img class="me" src="/hyeong.png" alt="Hyeong" title="Hyeong" draggable="false">
+      </div>
+    </header>
+
+  <!-- ================= MAIN: 타워 · 워커 · 컴퓨터 · 세션 · 진척도 ================= -->
+  <section class="view" id="view-main" role="tabpanel">
+    <div class="bar">
+      <span id="agent-state"></span>
+      <span class="bar-right">
+        <span class="hold" id="hold-box" title="손으로 켠 게임을 시험할 때 써요. 켜 두는 동안 서버가 자리 없음 · 차례 아님 · 오늘 한도 이유로 게임을 닫지 않아요. 저절로 꺼지고, 전체 정지는 그대로 닫아요.">
+          <span class="fkv" id="hold-head"></span>
+          <button type="button" id="hold-on">종료 보류 30분</button>
+          <button type="button" id="hold-off">보류 해제</button>
+          <span class="fkv" id="hold-msg"></span>
+        </span>
+        <button type="button" id="main-refresh" title="화면을 새로고침하고 Firefox 에이전트에게 지금 다시 읽으라고 해요">새로고침</button><span class="fkv" id="main-refresh-msg"></span>
+        <button type="button" class="danger" id="main-halt" title="모든 클라이언트를 종료시키고 새 실행·프로필 생성을 막아요 (정지 해제를 누를 때까지)">전체 정지</button>
+      </span>
+    </div>
+    <div id="main-alerts"></div>
+    <div class="rail" id="main-rail"></div>
+    <div class="panel prog" id="main-prog"></div>
+    <div class="pc-cards" id="main-pcs"></div>
   </section>
 
-  <!-- ================= 관리: 계정 · 프록시 · 그룹 ================= -->
-  <section class="view" id="view-manage" role="tabpanel" hidden>
-    <div class="subnav">
-      <button class="pc-chip sel" type="button" data-sub="accounts">계정 <span class="n" id="nav-accounts"></span></button>
-      <button class="pc-chip" type="button" data-sub="proxies">프록시 <span class="n" id="nav-proxies"></span></button>
-      <button class="pc-chip" type="button" data-sub="groups">그룹 <span class="n" id="nav-groups"></span></button>
-      <button class="pc-chip" type="button" data-sub="profiles">기존 프로필 <span class="n" id="nav-profiles"></span></button>
-      <span class="fkv" id="manage-conn" style="margin-left:auto;align-self:center"></span>
+  <!-- ================= 스케줄: 하루 흐름 · PC와 세션 · 진행 · 설정 ================= -->
+  <section class="view" id="view-sched" role="tabpanel" hidden>
+    <div class="subnav" role="tablist">
+      <button class="sub sel" type="button" data-sub="timeline">하루 흐름</button>
+      <button class="sub" type="button" data-sub="pcs">PC · 세션 <span class="n" id="nav-pcs"></span></button>
+      <button class="sub" type="button" data-sub="progress">진행 <span class="n" id="nav-lv"></span></button>
+      <button class="sub" type="button" data-sub="settings">설정</button>
+    </div>
+    <section id="sub-timeline" class="stack">
+    <div class="pc-chips" id="part-chips"></div>
+    <div class="panel"><div class="tl" id="part-tl" hidden><div class="tl-axis"><div></div><div><div>0</div><div>3</div><div>6</div><div>9</div><div>12</div><div>15</div><div>18</div><div>21</div></div></div><div id="tl-rows"></div><div class="tl-now" id="tl-now"><span></span></div></div>
+      <div class="fkv" id="part-empty"></div>
+      <div id="part-detail"></div>
+      </div>
+    </section>
+    <section id="sub-pcs" class="stack" hidden>
+    <div class="panel fleet-box">
+      <div class="farm-top"><b>PC · 세션 설정</b><span class="fkv" id="part-counts"></span></div>
+      <div id="fleet-pcs" class="fleet-pcs"></div>
+      <div class="fleet-add">
+        <input id="fleet-pc-no" type="number" min="1" max="999" placeholder="PC 번호">
+        <input id="fleet-pc-sessions" type="number" min="0" max="100" placeholder="세션 수" value="10">
+        <button id="fleet-pc-add" type="button">PC 추가 / 세션 수 변경</button>
+      </div>
+    </div>
+    </section>
+    <section id="sub-progress" class="stack" hidden>
+    <div class="main-lists">
+      <div class="panel"><div class="list-head"><b>레벨링 진행</b><span class="fkv" id="lv-head"></span></div><div id="lv-list"></div></div>
+      <div class="panel"><div class="list-head"><b>곧 READY가 되는 계정</b><span class="fkv" id="soon-head"></span></div><div id="soon-list"></div></div>
+      <div class="panel"><div class="list-head"><b>이벤트 로그</b></div><div class="farm-log" id="farm-log"></div></div>
+    </div>
+    </section>
+    <section id="sub-settings" class="stack" hidden>
+      <div class="panel farm-set" id="farm-settings-box"><div id="farm-settings"><div class="fkv">불러오는 중…</div></div></div>
+    </section>
+  </section>
+
+  <!-- ================= PROFILE: 계정 · 프록시 · 그룹 · 기존 프로필 · 밴 관리 · 프록시 검사 ================= -->
+  <section class="view" id="view-profile" role="tabpanel" hidden>
+    <div class="subnav" role="tablist">
+      <button class="sub sel" type="button" data-sub="accounts">계정 <span class="n" id="nav-accounts"></span></button>
+      <button class="sub" type="button" data-sub="proxies">프록시 <span class="n" id="nav-proxies"></span></button>
+      <button class="sub" type="button" data-sub="groups">그룹 <span class="n" id="nav-groups"></span></button>
+      <button class="sub" type="button" data-sub="profiles">기존 프로필 <span class="n" id="nav-profiles"></span></button>
+      <button class="sub" type="button" data-sub="attention">밴 관리 <span class="n bad" id="nav-attention2"></span></button>
+      <button class="sub" type="button" data-sub="proxy">프록시 검사</button>
     </div>
     <div id="undo-bar"></div>
     <section id="sub-accounts" class="stack">
       <div class="panel">
-        <label for="raw">계정 (한 줄에 하나: 계정ID:PW — 뒤에 다른 칸이 붙어 있어도 ID:PW만 읽어요 · Ctrl+Enter로 등록)</label>
+        <label for="raw">계정 붙여넣기 <span class="fkv">한 줄에 계정ID:PW</span></label>
         <textarea id="raw" class="slim" spellcheck="false" placeholder="계정ID:PW"></textarea>
         <div class="fleet-add">
           <button id="fleet-import" class="go" type="button">등록</button>
@@ -343,17 +530,16 @@
           <button id="acct-ban" type="button" title="붙여넣은 계정을 밴으로 표시해요">밴 표시</button>
           <button id="acct-unban" type="button" title="붙여넣은 계정의 밴/오류 표시를 풀어요">밴 해제</button>
           <button id="acct-export" type="button" title="서버에 저장된 계정을 id:비밀번호 TXT로 내려받아요. 서버 변수 EXPORT_KEY가 필요해요">저장된 계정 TXT 내보내기</button>
-          <span class="fkv">비밀번호가 있는 줄은 서버(Railway) 암호화 저장소에 저장돼요. 저장된 값은 화면/내보내기/로그에 다시 나오지 않아요.</span>
         </div>
         <div class="fkv msg" id="fleet-import-msg" role="status"></div>
       </div>
       <div class="panel" id="prov-panel">
-        <div class="fkv" style="margin-bottom:8px">Violet 프로필 만들기 (그룹 단위 · 이름 묶음-세션-A/B/C 예: 1-1-A · 그룹의 프록시 사용 · 시간당 25개 · 계정당 500개 한도)</div>
+        <div class="list-head"><b>Violet 프로필 만들기</b><span class="hint" tabindex="0" title="그룹 단위로 만들어요. 이름은 묶음-세션-A/B/C (예: 1-1-A), 그룹의 프록시를 써요. 시간당 25개, 계정당 500개 한도.">?</span></div>
         <div class="fleet-add">
           <label class="fkv" for="prov-pc">PC</label><input id="prov-pc" class="findin" type="number" min="1" value="1" style="width:70px">
           <label class="fkv" for="prov-count">그룹 수</label><input id="prov-count" class="findin" type="number" min="1" max="500" value="1" style="width:80px">
           <label class="fkv" for="prov-type">프록시 종류</label><select id="prov-type"><option value="socks5">socks5</option><option value="http">http</option></select>
-          <label class="fkv" for="prov-settings">설정 프로필 (타워가 읽은 목록)</label><select id="prov-settings" style="max-width:200px"><option value="">(지정 안 함)</option></select>
+          <label class="fkv" for="prov-settings">설정 프로필</label><select id="prov-settings" style="max-width:200px"><option value="">(지정 안 함)</option></select>
           <button id="prov-go" class="go" type="button">생성 시작</button>
           <button id="prov-stop" type="button">중지</button>
         </div>
@@ -361,58 +547,53 @@
       </div>
       <div class="tiles" id="acct-tiles"></div>
       <div class="panel">
-        <div class="fkv" style="margin-bottom:8px">계정(프로필) 검색해서 지우기</div>
+        <div class="list-head"><b>계정 찾아서 지우기</b></div>
         <input id="acct-find" class="findin" type="search" autocomplete="off" placeholder="계정 ID 일부를 입력">
         <div class="lines" id="acct-found"></div>
         <div class="fkv msg" id="acct-find-msg" role="status"></div>
       </div>
       <div class="panel">
-        <div class="fkv" style="margin-bottom:10px">정리 (누르면 확인창이 뜨고, 확인해야 지워요 · 30분 안에는 되돌릴 수 있어요)</div>
+        <div class="list-head"><b>정리</b><span class="hint" tabindex="0" title="누르면 확인창이 뜨고, 확인해야 지워요. 30분 안에는 되돌릴 수 있어요.">?</span></div>
         <div class="cleanup" id="acct-clean"></div>
         <div class="fkv msg" id="acct-clean-msg" role="status"></div>
       </div>
-      <div class="fkv">계정이 어디에 배치됐는지는 그룹 탭에서 봐요. 여기는 몇 개가 있는지만 보여줘요.</div>
     </section>
     <section id="sub-proxies" class="stack" hidden>
       <div class="panel">
-        <label for="proxy-raw">프록시 (한 줄에 하나: IP:PORT, 뒤에 ID:PW가 붙어 있어도 돼요 · Ctrl+Enter로 등록)</label>
+        <label for="proxy-raw">프록시 붙여넣기 <span class="fkv">한 줄에 IP:PORT 또는 IP:PORT:ID:PW</span></label>
         <textarea id="proxy-raw" class="slim" spellcheck="false" placeholder="203.0.113.10:8080:proxyuser:proxypass"></textarea>
         <div class="fleet-add">
           <button id="pool-add" class="go" type="button">등록</button>
           <button id="proxy-ban" type="button" title="붙여넣은 프록시를 밴/오류로 표시해요. 그 프록시를 쓰는 그룹만 빠져요">밴 표시</button>
           <button id="proxy-unban" type="button">밴 해제</button>
-          <span class="fkv">IP:PORT는 목록에, 프록시 ID·PW는 암호화 저장소에 저장돼요.</span>
         </div>
         <div class="fkv msg" id="pool-msg" role="status"></div>
       </div>
       <div class="tiles" id="proxy-tiles"></div>
       <div class="panel">
-        <div class="fkv" style="margin-bottom:8px">프록시 검색해서 지우기</div>
+        <div class="list-head"><b>프록시 찾아서 지우기</b></div>
         <input id="proxy-find" class="findin" type="search" autocomplete="off" placeholder="IP 또는 IP:PORT 일부를 입력">
         <div class="lines" id="proxy-found"></div>
         <div class="fkv msg" id="proxy-find-msg" role="status"></div>
       </div>
       <div class="panel">
-        <div class="fkv" style="margin-bottom:10px">정리 (누르면 확인창이 뜨고, 확인해야 지워요 · 30분 안에는 되돌릴 수 있어요)</div>
+        <div class="list-head"><b>정리</b><span class="hint" tabindex="0" title="누르면 확인창이 뜨고, 확인해야 지워요. 30분 안에는 되돌릴 수 있어요.">?</span></div>
         <div class="cleanup" id="proxy-clean"></div>
         <div class="fkv msg" id="proxy-clean-msg" role="status"></div>
       </div>
-      <div class="fkv">프록시가 어느 그룹에 들어갔는지는 그룹 탭에서 봐요.</div>
     </section>
     <section id="sub-groups" class="stack" hidden>
       <div class="panel">
-        <b>그룹 만들기</b>
-        <div class="fkv" style="margin:4px 0 6px">묶음 종류별로 몇 개 만들지 정해요. 정한 만큼만 만들고, 나머지 계정·프록시는 그대로 남아요.</div>
+        <div class="list-head"><b>그룹 만들기</b><span class="hint" tabindex="0" title="묶음 종류별로 몇 개 만들지 정해요. 계정이나 프록시가 모자라면 만들기가 막히고 얼마나 모자란지 알려 줘요.">?</span></div>
         <div class="mk-row"><b>10묶음</b><span class="fkv">×</span><input id="mk-10" class="mk-n" type="number" min="0" max="200" value="0" inputmode="numeric"><span class="fkv" id="mk-10-t"></span></div>
         <div class="mk-row"><b>3묶음</b><span class="fkv">×</span><input id="mk-3" class="mk-n" type="number" min="0" max="200" value="0" inputmode="numeric"><span class="fkv" id="mk-3-t"></span></div>
         <div class="mk-row"><b>1묶음</b><span class="fkv">×</span><input id="mk-1" class="mk-n" type="number" min="0" max="200" value="0" inputmode="numeric"><span class="fkv" id="mk-1-t"></span></div>
         <div class="mk-sum"><div id="mk-total"></div><button id="group-make" class="go" type="button" disabled>만들기</button></div>
         <div class="fkv msg" id="group-msg" role="status"></div>
-        <div class="fkv">※ 부족하면 만들기가 막히고 얼마나 모자란지 알려줘요. 계정·프록시를 더 등록하거나 개수를 줄이면 돼요.</div>
       </div>
       <div class="g-wrap">
         <div class="panel g-list">
-          <div class="g-head"><b>현재 그룹</b><span class="fkv" id="group-stat"></span>
+          <div class="g-head"><b>현재 그룹</b><span class="hint" tabindex="0" title="번호를 누르면 자세히 떠요. 세션마다 계정 3개와 프록시 1개가 묶여 있어서, 하나가 밴되면 그 번호만 빠지고 나머지는 계속 돌아요.">?</span><span class="fkv" id="group-stat"></span>
             <span class="g-tools">
               <label class="fkv" for="group-auto" title="밴/오류 계정은 그룹에서 빼고(등록은 유지), 밴 프록시는 미사용 프록시로 바꾸고, 빈자리는 미배치 계정으로 채워요. 프로필 만들기를 한 번 시작해 두면 새 계정의 프로필도 이어서 만들어요. 전체 정지 중에는 하지 않아요." style="cursor:pointer"><input id="group-auto" type="checkbox" style="vertical-align:middle"> 자동 보충</label>
               <button id="group-fill" type="button" hidden>빈자리 채우기</button>
@@ -422,7 +603,6 @@
               <button id="group-clear" type="button">전체 해제</button>
             </span></div>
           <div id="group-lines"></div>
-          <div class="fkv">번호를 누르면 자세히 떠요. 묶음 안의 세션마다 계정 3개와 프록시 1개가 보이지 않는 하위 그룹으로 묶여 있어서, 계정이나 프록시 하나가 밴되면 그 번호만 통째로 빠지고 나머지는 계속 돌아요.</div>
         </div>
         <div class="g-detail" id="group-detail" hidden></div>
       </div>
@@ -430,11 +610,10 @@
     </section>
     <section id="sub-profiles" class="stack" hidden>
       <div class="panel">
-        <div class="list-head"><b>기존 프로필 (Classic)</b><span class="fkv" id="pm-head"></span>
+        <div class="list-head"><b>기존 프로필</b><span class="hint" tabindex="0" title="타워가 Violet 공식 Lua SDK로 읽어 온 목록이에요. 이메일과 비밀번호는 Violet이 알려 주지 않아서 여기에도 없어요.">?</span><span class="fkv" id="pm-head"></span>
           <input id="pm-filter" class="findin" type="search" autocomplete="off" placeholder="이름 · 프록시 · 설정 프로필로 찾기" style="margin-left:auto;max-width:280px"></div>
         <div class="fleet-add"><label class="fkv" for="pm-launch-pc">켤 PC</label><input id="pm-launch-pc" class="findin" type="number" min="1" max="999" value="1" style="width:70px">
           <button type="button" id="pm-launch" title="스케줄과 상관없이 Firefox 에이전트가 그 PC 페이지에서 Launch를 눌러요">선택한 프로필 켜기</button><span class="fkv" id="pm-launch-msg" role="status"></span></div>
-        <div class="fkv" style="margin-bottom:8px">타워의 컨트롤러가 Violet 공식 Lua SDK로 읽어 온 목록이에요. 이메일·비밀번호는 Violet이 알려 주지 않아서 여기에도 없어요. 이름이 없는 프로필은 Violet이 보여 주는 가린 이메일로 보여요.</div>
         <div id="pm-note"></div>
         <div class="pm-wrap"><table class="fleet-table pm-table">
           <thead><tr><th><input type="checkbox" id="pm-all" aria-label="보이는 프로필 모두 선택"></th><th>ID</th><th>이름</th><th>새 이름 (직접 입력)</th><th>프록시</th><th>설정 프로필</th><th>실행</th><th>결과</th></tr></thead>
@@ -469,13 +648,12 @@
         <div class="fleet-add">
           <button id="pm-preview" type="button">미리보기</button>
           <button id="pm-apply" class="go" type="button" disabled>적용</button>
-          <span class="fkv">켜져 있는 프로필은 건너뛰어요. Violet 한도(한 번에 5개, 그 뒤 초당 1개)에 맞춰 하나씩 나가요.</span>
         </div>
         <div class="fkv msg" id="pm-msg" role="status"></div>
         <div id="pm-plan"></div>
       </div>
       <div class="panel">
-        <div class="list-head"><b>진행 · 결과</b><span class="fkv" id="pm-tally"></span></div>
+        <div class="list-head"><b>진행 · 결과</b><span class="hint" tabindex="0" title="완료 = 타워가 다음에 보내는 목록에 실제로 반영됨. 켜져 있는 프로필은 건너뛰어요. 되돌리기는 이 서버가 켜져 있는 동안 바꾼 것을 처음 값으로 돌려요.">?</span><span class="fkv" id="pm-tally"></span></div>
         <div class="cleanup">
           <button type="button" id="pm-retry" disabled>건너뛴 · 실패한 것 다시 시도</button>
           <button type="button" id="pm-undo" disabled>되돌리기</button>
@@ -483,58 +661,34 @@
           <button type="button" id="pm-clear" disabled>결과 지우기</button>
         </div>
         <div class="fkv msg" id="pm-job-msg" role="status"></div>
-        <div class="fkv">결과는 타워가 다음에 보내는 프로필 목록과 비교해서 정해요(완료 = 목록에 실제로 반영됨). 되돌리기는 이 서버가 켜져 있는 동안 바꾼 프로필을 처음 값으로 돌려놓는 요청을 보내요.</div>
       </div>
     </section>
-  </section>
-
-  <!-- ================= 보유: 워커 · 타워의 메소와 아이템(주문서) 합계 + 시세 ================= -->
-  <section class="view" id="view-wealth" role="tabpanel" hidden>
-    <div class="stack">
+    <section id="sub-attention" class="stack att" hidden>
       <div class="panel">
-        <div class="list-head"><b>보유 현황</b><span class="fkv" id="wl-head"></span></div>
-        <div class="wl-sum" id="wl-sum"></div>
-        <div class="fkv" id="wl-note" style="line-height:1.7"></div>
+        <div class="list-head"><b>멈춘 그룹</b><span class="hint" tabindex="0" title="계정 밴이 보이면 그 프록시는 7일 동안 쓰지 않고, 그 프록시를 쓴 그룹은 전부 멈춰서 여기로 와요. 프록시를 바꾸거나 격리를 푼 뒤 재개를 누르면 다시 돌아요.">?</span><span class="fkv" id="att-head"></span></div>
+        <div id="att-groups"></div>
+        <div class="fkv msg" id="att-msg" role="status"></div>
       </div>
       <div class="panel">
-        <div class="list-head"><b>아이템 · 주문서</b><span class="fkv" id="wl-items-head"></span></div>
-        <div class="farm-row">
-          <input id="wl-add" class="findin" type="text" autocomplete="off" placeholder="아이템 ID 또는 게임 안 이름 (쉼표로 여러 개)" title="예: 2040002, Pan Lid — 이름은 게임에 보이는 영문 이름 그대로 넣어 주세요. 그 이름의 아이템을 가진 게임이 보고하면 ID가 저절로 붙어요." style="max-width:320px">
-          <button type="button" id="wl-add-btn">추가</button>
-          <label class="fkv" title="워커나 타워의 가방에서 이름에 Scroll이 들어간 아이템이 보이면 이 목록에 저절로 들어와요"><input type="checkbox" id="wl-auto" style="width:auto"> 주문서(이름에 Scroll)는 자동으로 추가</label>
-          <label class="fkv">정렬 <select id="wl-sort"><option value="price">비싼 순 (시세)</option><option value="value">평가액 큰 순</option><option value="total">많이 가진 순</option><option value="name">이름 순</option></select></label>
-          <span class="fkv" id="wl-msg" role="status"></span>
+        <div class="list-head"><b>격리 중인 프록시</b><span class="fkv">7일 뒤 자동 해제</span></div>
+        <div id="att-quar"></div>
+      </div>
+      <div class="panel">
+        <div class="list-head"><b>영구 밴 프로필 삭제</b><span class="hint" tabindex="0" title="사이트가 Perma ban이라고 표시한 프로필만, 게임이 꺼져 있을 때 타워가 Violet에서 지워요. 지우면 계정도 목록에서 빠져요.">?</span><label class="fkv" style="margin-left:auto;cursor:pointer"><input type="checkbox" id="att-auto" style="width:auto;margin-right:6px">자동 삭제</label></div>
+        <div id="att-dels"></div>
+      </div>
+      <div class="panel">
+        <div class="list-head"><b>Discord 웹훅</b><span class="fkv" id="att-hook-state"></span></div>
+        <div class="fleet-add">
+          <input id="att-hook" class="findin" type="password" autocomplete="off" style="flex:1 1 380px" placeholder="https://discord.com/api/webhooks/…  (저장하면 다시 보이지 않아요)">
+          <button id="att-hook-save" class="go" type="button">저장</button>
+          <button id="att-hook-test" type="button">테스트 보내기</button>
+          <button id="att-hook-clear" type="button">삭제</button>
         </div>
-        <div id="wl-items" style="max-height:56vh;overflow:auto;margin-top:8px"></div>
+        <div class="fkv msg" id="att-hook-msg" role="status"></div>
       </div>
-      <div class="panel">
-        <div class="list-head"><b>캐릭터별</b><span class="fkv" id="wl-chars-head"></span></div>
-        <div id="wl-chars" style="max-height:56vh;overflow:auto"></div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ================= 시세: 공개 가격 파일을 하루에 한 번 복사해 보여 줘요 ================= -->
-  <section class="view" id="view-market" role="tabpanel" hidden>
-    <div class="stack">
-      <div class="panel">
-        <div class="list-head"><b>아이템 시세 (자유시장)</b><span class="fkv" id="mkt-head"></span>
-          <button type="button" id="mkt-refresh" style="margin-left:auto" title="가격 파일을 지금 한 번 더 복사해요. 원본에 부담을 주지 않게 10분에 한 번까지만 돼요.">지금 다시 가져오기</button><span class="fkv" id="mkt-msg" role="status"></span></div>
-        <div class="fkv" id="mkt-src" style="margin-bottom:10px;line-height:1.7"></div>
-        <div class="farm-row">
-          <input id="mkt-q" class="findin" type="search" autocomplete="off" spellcheck="false" placeholder="아이템 이름으로 찾기 (영문 이름)" style="max-width:320px">
-          <label class="fkv">분류 <select id="mkt-cat"><option value="">전체</option></select></label>
-          <label class="fkv">정렬 <select id="mkt-sort"><option value="pd">비싼 순</option><option value="sold">많이 팔린 순</option><option value="pa">싼 순</option><option value="n">이름 순</option></select></label>
-          <label class="fkv" title="몇 번 안 팔린 아이템은 장난 가격이 섞여 있어서 비싼 순으로 보면 맨 위를 차지해요"><input type="checkbox" id="mkt-thin" style="width:auto" checked> 거래 5건 미만 숨기기</label>
-          <span class="fkv" id="mkt-count"></span>
-        </div>
-        <div id="mkt-list" style="max-height:66vh;overflow:auto;margin-top:8px"></div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ================= 프록시 검사 ================= -->
-  <section class="view" id="view-proxy" role="tabpanel" hidden>
+    </section>
+    <section id="sub-proxy" class="stack" hidden>
     <div class="grid">
       <div class="panel">
         <label for="targets">검사 대상 (한 줄에 하나: IP 또는 host:port / host:port:user:pass / http://...)</label>
@@ -546,9 +700,6 @@
           <button class="btn ghost" id="clear">결과 지우기</button>
         </div>
         <div class="message" id="message" role="status"></div>
-      </div>
-      <div class="panel">
-        
       </div>
     </div>
 
@@ -570,6 +721,86 @@
       </table>
       <div class="empty" id="empty">아직 결과가 없어.</div>
     </div>
+    </section>
+  </section>
+
+  <!-- ================= MESO: 보유 · 시세 · 이전 ================= -->
+  <section class="view" id="view-meso" role="tabpanel" hidden>
+    <div class="subnav" role="tablist">
+      <button class="sub sel" type="button" data-sub="wealth">보유</button>
+      <button class="sub" type="button" data-sub="market">시세</button>
+      <button class="sub" type="button" data-sub="move">이전 <span class="n" id="nav-move"></span></button>
+    </div>
+    <section id="sub-wealth" class="stack">
+    <div class="stack">
+      <div class="panel">
+        <div class="list-head"><img class="px" src="/meso.png" alt=""><b>보유 현황</b><span class="fkv" id="wl-head"></span></div>
+        <div class="wl-sum" id="wl-sum"></div>
+        <div class="fkv" id="wl-note" style="line-height:1.7"></div>
+      </div>
+      <div class="panel">
+        <div class="list-head"><img class="px" src="/scroll.png" alt=""><b>아이템 · 주문서</b><span class="fkv" id="wl-items-head"></span></div>
+        <div class="farm-row">
+          <input id="wl-add" class="findin" type="text" autocomplete="off" placeholder="아이템 ID 또는 게임 안 이름 (쉼표로 여러 개)" title="예: 2040002, Pan Lid — 이름은 게임에 보이는 영문 이름 그대로 넣어 주세요. 그 이름의 아이템을 가진 게임이 보고하면 ID가 저절로 붙어요." style="max-width:320px">
+          <button type="button" id="wl-add-btn">추가</button>
+          <label class="fkv" title="워커나 타워의 가방에서 이름에 Scroll이 들어간 아이템이 보이면 이 목록에 저절로 들어와요"><input type="checkbox" id="wl-auto" style="width:auto"> 주문서(이름에 Scroll)는 자동으로 추가</label>
+          <label class="fkv">정렬 <select id="wl-sort"><option value="price">비싼 순 (시세)</option><option value="value">평가액 큰 순</option><option value="total">많이 가진 순</option><option value="name">이름 순</option></select></label>
+          <span class="fkv" id="wl-msg" role="status"></span>
+        </div>
+        <div id="wl-items" style="max-height:56vh;overflow:auto;margin-top:8px"></div>
+      </div>
+      <div class="panel">
+        <div class="list-head"><b>캐릭터별</b><span class="fkv" id="wl-chars-head"></span></div>
+        <div id="wl-chars" style="max-height:56vh;overflow:auto"></div>
+      </div>
+    </div>
+    </section>
+    <section id="sub-market" class="stack" hidden>
+    <div class="stack">
+      <div class="panel">
+        <div class="list-head"><img class="px" src="/scroll.png" alt=""><b>자유시장 시세</b><span class="fkv" id="mkt-head"></span>
+          <button type="button" id="mkt-refresh" style="margin-left:auto" title="가격 파일을 지금 한 번 더 복사해요. 원본에 부담을 주지 않게 10분에 한 번까지만 돼요.">지금 다시 가져오기</button><span class="fkv" id="mkt-msg" role="status"></span></div>
+        <div class="fkv" id="mkt-src" style="margin-bottom:10px;line-height:1.7"></div>
+        <div class="farm-row">
+          <input id="mkt-q" class="findin" type="search" autocomplete="off" spellcheck="false" placeholder="아이템 이름으로 찾기 (영문 이름)" style="max-width:320px">
+          <label class="fkv">분류 <select id="mkt-cat"><option value="">전체</option></select></label>
+          <label class="fkv">정렬 <select id="mkt-sort"><option value="pd">비싼 순</option><option value="sold">많이 팔린 순</option><option value="pa">싼 순</option><option value="n">이름 순</option></select></label>
+          <label class="fkv" title="몇 번 안 팔린 아이템은 장난 가격이 섞여 있어서 비싼 순으로 보면 맨 위를 차지해요"><input type="checkbox" id="mkt-thin" style="width:auto" checked> 거래 5건 미만 숨기기</label>
+          <span class="fkv" id="mkt-count"></span>
+        </div>
+        <div id="mkt-list" style="max-height:66vh;overflow:auto;margin-top:8px"></div>
+      </div>
+    </div>
+    </section>
+    <section id="sub-move" class="stack" hidden>
+    <div class="panel" id="gather-box">
+      <div class="list-head"><b>집결</b><span class="hint" tabindex="0" title="켜져 있는 모든 작업 게임(타워 제외)이 한 채널 · 맵으로 모여요. 맵 ID는 아래 '지금 위치' 표에서 읽을 수 있어요. 게임마다 0~60초 차이를 두고 출발해요.">?</span><span class="fkv" id="gather-head"></span></div>
+      <div class="farm-row gather-form">
+        <label class="fkv" title="타워 게임이 서 있는 채널 · 맵으로 모여요. 타워가 옮겨가면 따라가요 (타워 스크립트가 ROLE = &quot;tower&quot;, CTL 4 여야 해요)"><input type="checkbox" id="gather-follow"> 타워 따라가기</label>
+        <label class="fkv">채널 <input type="number" id="gather-ch" min="1" max="200" step="1" value="38" inputmode="numeric"></label>
+        <label class="fkv">맵 ID <input type="number" id="gather-map" min="1" step="1" placeholder="숫자" inputmode="numeric"></label>
+        <label class="fkv">메모 <input type="text" id="gather-label" maxlength="60" placeholder="예: 커닝시티 니오라호텔"></label>
+        <button type="button" class="go" id="gather-start" disabled title="켜져 있는 모든 작업 게임(타워 제외)이 이 채널 · 맵으로 이동해요. 집결 해제를 누를 때까지 유지돼요">집결 시작</button>
+        <button type="button" id="gather-stop" title="집결을 풀어요. 각 게임은 다음 신호(약 5초) 때 원래 하던 일로 돌아가요">집결 해제</button>
+        <span class="fkv" id="gather-msg"></span>
+      </div>
+      <div class="fkv" id="tower-pos" style="margin-top:6px"></div>
+      <div id="gather-status"></div>
+      <div class="list-head" style="margin-top:14px"><b>지금 위치</b><span class="fkv" id="where-head"></span></div>
+      <div id="where-list"></div>
+    </div>
+    <div class="panel" id="xf-box">
+      <div class="list-head"><b>드롭 이전</b><span class="fkv">워커 → 타워</span><span class="hint" tabindex="0" title="워커가 타워 자리로 걸어가서 아래 아이템을 가방에서 다 떨어질 때까지 바닥에 버리고, 타워가 주워요. 우리 게임이 아닌 캐릭터가 그 맵에 한 명이라도 있으면 버리지 않고 기다려요. 메소는 버릴 수 없어요 (SDK에 그 기능이 없어요).">?</span><span class="fkv" id="xf-head"></span></div>
+      <div class="farm-row gather-form">
+        <label class="fkv">워커 <select id="xf-aid"><option value="">(같은 맵의 워커 없음)</option></select></label>
+        <label class="fkv" title="버릴 아이템의 ID. 여러 개면 쉼표로 나눠요 (최대 10개)">아이템 ID <input type="text" id="xf-items" class="findin" placeholder="예: 4000000, 4000016" style="width:240px" inputmode="numeric" autocomplete="off"></label>
+        <button type="button" class="go" id="xf-start" disabled>이전 시작</button>
+        <button type="button" id="xf-stop">중단</button>
+        <span class="fkv" id="xf-msg"></span>
+      </div>
+      <div id="xf-result"></div>
+    </div>
+    </section>
   </section>
 
   <div hidden id="legacy">
@@ -642,115 +873,43 @@
   </section>
 
   </div>
-
-  <!-- ================= MAIN (총괄) ================= -->
-  <section class="view" id="view-main" role="tabpanel">
-    <div class="farm-top"><span class="fkv" id="fleet-conn"></span><span class="fkv" id="agent-state" style="margin-left:auto"></span><button type="button" class="mini" id="main-halt" style="color:var(--bad)" title="모든 클라이언트를 종료시키고 새 실행·프로필 생성을 막아요 (정지 해제를 누를 때까지)">전체 정지</button><button type="button" class="mini" id="main-refresh" title="화면을 새로고침하고 Firefox 에이전트에게 지금 다시 읽으라고 해요">새로고침</button><span class="fkv" id="main-refresh-msg"></span></div>
-    <div id="main-alerts"></div>
-    <div class="donuts" id="main-donuts"></div>
-    <div class="pc-cards" id="main-pcs"></div>
-    <div class="panel" id="gather-box">
-      <div class="list-head"><b>집결</b><span class="fkv" id="gather-head"></span></div>
-      <div class="farm-row gather-form">
-        <label class="fkv" title="타워 게임이 서 있는 채널 · 맵으로 모여요. 타워가 옮겨가면 따라가요 (타워 스크립트가 ROLE = &quot;tower&quot;, CTL 4 여야 해요)"><input type="checkbox" id="gather-follow"> 타워 따라가기</label>
-        <label class="fkv">채널 <input type="number" id="gather-ch" min="1" max="200" step="1" value="38" inputmode="numeric"></label>
-        <label class="fkv">맵 ID <input type="number" id="gather-map" min="1" step="1" placeholder="숫자" inputmode="numeric"></label>
-        <label class="fkv">메모 <input type="text" id="gather-label" maxlength="60" placeholder="예: 커닝시티 니오라호텔"></label>
-        <button type="button" id="gather-start" disabled title="켜져 있는 모든 작업 게임(타워 제외)이 이 채널 · 맵으로 이동해요. 집결 해제를 누를 때까지 유지돼요">집결 시작</button>
-        <button type="button" class="mini" id="gather-stop" title="집결을 풀어요. 각 게임은 다음 신호(약 5초) 때 원래 하던 일로 돌아가요">집결 해제</button>
-        <span class="fkv" id="gather-msg"></span>
-      </div>
-      <div class="fkv" id="tower-pos" style="margin-top:6px"></div>
-      <div id="gather-status"></div>
-      <div class="list-head" style="margin-top:14px"><b>지금 위치</b><span class="fkv" id="where-head"></span></div>
-      <div id="where-list"></div>
-      <p class="fkv" style="margin-bottom:0">맵 ID는 직접 넣어요(이름으로 찾는 기능은 Violet에 없어요). 캐릭터 하나를 원하는 곳에 세워 두면 위 표에서 그 맵 ID를 읽을 수 있어요. 게임마다 0~60초 차이를 두고 이동을 시작해요(요청이 한꺼번에 몰리지 않게). 종료할 차례인 게임은 집결 중에도 그대로 종료돼요.</p>
-    </div>
-    <div class="panel" id="hold-box">
-      <div class="list-head"><b>수동 시험 (종료 보류)</b><span class="fkv" id="hold-head"></span></div>
-      <p class="fkv" style="margin-top:0">손으로 켠 게임에서 워커 스크립트를 시험할 때 써요. 켜 두는 동안 서버가 "자리 없음 · 차례 아님 · 오늘 한도" 이유로 게임을 닫지 않아요. 로테이션이 멈추는 셈이라 시간이 지나면 저절로 꺼져요. 전체 정지는 그대로 닫아요.</p>
-      <div class="farm-row gather-form">
-        <button type="button" id="hold-on">30분 켜기</button>
-        <button type="button" class="mini" id="hold-off">끄기</button>
-        <span class="fkv" id="hold-msg"></span>
-      </div>
-    </div>
-    <div class="panel" id="tt-box">
-      <div class="list-head"><b>거래창 시험 (put_item)</b><span class="fkv" id="tt-head"></span></div>
-      <p class="fkv" style="margin-top:0">Classic에서 <code>core.trade.put_item</code> / <code>put_meso</code>가 되는지만 확인해요(문서에는 GMS 전용). 워커가 타워에게 거래를 걸고, 거래창에 아이템을 올려 보고 결과를 알려 준 뒤 <b>거래를 취소</b>해요. 타워는 이 워커의 요청만 자동 수락하고 오퍼는 수락하지 않아서 아무것도 넘어가지 않아요. 워커와 타워가 같은 맵(위 집결)에 있어야 해요.</p>
-      <div class="farm-row gather-form">
-        <label class="fkv">워커 <select id="tt-login"><option value="">(같은 맵의 워커 없음)</option></select></label>
-        <label class="fkv">탭 <select id="tt-tab"><option value="1">1 장비</option><option value="2">2 소비</option><option value="3">3 설치</option><option value="4" selected>4 기타</option><option value="5">5 캐시</option></select></label>
-        <label class="fkv">위치 <input type="number" id="tt-pos" min="1" max="200" step="1" value="1" inputmode="numeric"></label>
-        <label class="fkv">개수 <input type="number" id="tt-count" min="1" max="65535" step="1" value="1" inputmode="numeric"></label>
-        <label class="fkv" title="0이면 메소는 시험하지 않아요">메소 <input type="number" id="tt-meso" min="0" step="1" value="1" inputmode="numeric"></label>
-        <button type="button" id="tt-start" disabled>시험 시작</button>
-        <button type="button" class="mini" id="tt-stop">중단</button>
-        <span class="fkv" id="tt-msg"></span>
-      </div>
-      <div id="tt-result"></div>
-    </div>
-    <div class="panel" id="xf-box">
-      <div class="list-head"><b>드롭 이전 (워커 → 타워)</b><span class="fkv" id="xf-head"></span></div>
-      <p class="fkv" style="margin-top:0">워커가 타워가 서 있는 자리로 걸어가서 아래 아이템을 <b>가방에서 다 떨어질 때까지</b> 바닥에 버리고, 타워가 주워요. 바닥에 버린 아이템은 누구나 주울 수 있어서, <b>우리 게임이 아닌 캐릭터가 그 맵에 한 명이라도 있으면 버리지 않고 기다려요</b>(버리는 도중에 들어와도 멈춰요). 워커와 타워가 같은 맵 · 같은 발판에 있어야 해요. 메소는 '메소도'를 켜면 아이템을 다 버린 뒤 10,000씩 버려요.</p>
-      <div class="farm-row gather-form">
-        <label class="fkv">워커 <select id="xf-aid"><option value="">(같은 맵의 워커 없음)</option></select></label>
-        <label class="fkv" title="버릴 아이템의 ID. 여러 개면 쉼표로 나눠요 (최대 10개)">아이템 ID <input type="text" id="xf-items" class="findin" placeholder="예: 4000000, 4000016" style="width:240px" inputmode="numeric" autocomplete="off"></label>
-        <label class="fkv" title="가방의 메소 버튼을 눌러 10,000씩 버려요 (게임의 '몇 메소를 버릴까요' 창을 사람처럼 눌러요)"><input type="checkbox" id="xf-meso" style="width:auto"> 메소도 (10,000씩)</label>
-        <label class="fkv" title="워커에게 남겨 둘 메소">남길 메소 <input type="number" id="xf-keep" min="0" step="1" value="0" style="width:110px" inputmode="numeric"></label>
-        <button type="button" id="xf-start" disabled>이전 시작</button>
-        <button type="button" class="mini" id="xf-stop">중단</button>
-        <span class="fkv" id="xf-msg"></span>
-      </div>
-      <div id="xf-result"></div>
-    </div>
-    <div class="main-lists">
-      <div class="panel"><div class="list-head"><b>레벨링 진행</b><span class="fkv" id="lv-head"></span></div><div id="lv-list"></div></div>
-      <div class="panel"><div class="list-head"><b>곧 ON이 되는 계정</b><span class="fkv" id="soon-head"></span></div><div id="soon-list"></div></div>
-      <div class="panel"><div class="list-head"><b>이벤트 로그</b></div><div class="farm-log" id="farm-log"></div></div>
-    </div>
-    <details class="panel farm-set" id="farm-settings-box"><summary>설정 (목표 레벨 · 직업 · 대기 시간)</summary><div id="farm-settings"></div></details>
-  </section>
-
-  <!-- ================= PART (교대) ================= -->
-  <section class="view" id="view-part" role="tabpanel" hidden>
-    <div class="pc-chips" id="part-chips"></div>
-    <div class="panel"><div class="tl" id="part-tl" hidden><div class="tl-axis"><div></div><div><div>0</div><div>3</div><div>6</div><div>9</div><div>12</div><div>15</div><div>18</div><div>21</div></div></div><div id="tl-rows"></div><div class="tl-now" id="tl-now"><span></span></div></div>
-      <div class="fkv" id="part-empty"></div>
-      <div id="part-detail"></div>
-      <p class="fkv">대략적인 하루 흐름이에요. 교대 시간은 매일 조금씩 달라지고 계정마다 같은 시간대 근처에서 시작해요. 줄을 누르면 그 세션의 계정이 보여요.</p></div>
-    <div class="panel fleet-box">
-      <div class="farm-top"><b>PC · 세션 설정</b><span class="fkv" id="part-counts"></span></div>
-      <div id="fleet-pcs" class="fleet-pcs"></div>
-      <div class="fleet-add">
-        <input id="fleet-pc-no" type="number" min="1" max="999" placeholder="PC 번호">
-        <input id="fleet-pc-sessions" type="number" min="0" max="100" placeholder="세션 수" value="10">
-        <button id="fleet-pc-add" type="button">PC 추가 / 세션 수 변경</button>
-        <span class="fkv">컨트롤러 파일의 PC_ID 를 같은 번호로 맞추면 그 PC가 자동으로 나타나요.</span>
-      </div>
-    </div>
-  </section>
+  </div>
 </div>
 
 <script>
 (() => {
   const $ = (id) => document.getElementById(id);
 
-  // ---- tabs ----
+  // ---- navigation: four screens (MAIN / 스케줄 / PROFILE / MESO), the last three with inner tabs ----
+  // FEED: which server view ("v=" of /api/fleet/state) fills what is on screen. Blocks keep their old renderers, so a block that
+  // moved to another screen is still drawn from the view it always came from (집결 · 드롭 이전 · 진행 · 설정 come with "main").
+  const FEED = { main: { "": "main" }, sched: { timeline: "part", pcs: "part", progress: "main", settings: "main" },
+    profile: { accounts: "manage", proxies: "manage", groups: "manage", profiles: "manage", attention: "attention", proxy: "manage" },
+    meso: { wealth: "wealth", market: "wealth", move: "main" } };
+  const TITLE = { main: "MAIN", sched: "스케줄", profile: "PROFILE", meso: "MESO" };
+  const nav = { top: "main", sub: { main: "", sched: "timeline", profile: "accounts", meso: "wealth" } };
   const tabs = Array.from(document.querySelectorAll(".tab"));
-  tabs.forEach((tab) => tab.addEventListener("click", () => {
-    tabs.forEach((other) => {
-      const on = other === tab;
-      other.setAttribute("aria-selected", on ? "true" : "false");
-      $("view-" + other.dataset.view).hidden = !on;
-    });
+  function go(top, sub) {
+    nav.top = top;
+    if (sub !== undefined) nav.sub[top] = sub;
+    tabs.forEach((t) => { const on = t.dataset.view === top; t.setAttribute("aria-selected", on ? "true" : "false"); $("view-" + t.dataset.view).hidden = !on; });
+    document.querySelectorAll("#view-" + top + " [data-sub]").forEach((b) => { const on = b.dataset.sub === nav.sub[top]; b.classList.toggle("sel", on); $("sub-" + b.dataset.sub).hidden = !on; });
+    $("page-title").textContent = TITLE[top];
+    pageSub();
+    if (top === "meso" && nav.sub.meso === "market") mktLoad();
+    if (top === "sched" && nav.sub.sched === "settings") settingsOpen();
     showCached(); fleetRefresh(true);
-  }));
-  document.querySelectorAll("[data-sub]").forEach((chip) => chip.addEventListener("click", () => {
-    document.querySelectorAll("[data-sub]").forEach((o) => o.classList.toggle("sel", o === chip));
-    ["accounts", "proxies", "groups", "profiles"].forEach((k) => { $("sub-" + k).hidden = chip.dataset.sub !== k; });
-    if (chip.dataset.sub === "profiles") fleetRefresh(true);
-  }));
+  }
+  tabs.forEach((tab) => tab.addEventListener("click", () => go(tab.dataset.view)));
+  document.querySelectorAll("[data-sub]").forEach((b) => b.addEventListener("click", () => go(b.closest(".view").id.slice(5), b.dataset.sub)));
+  function pageSub() {                      // one line under the title: what this screen is about right now
+    const m = fleet.states.main, w = fleet.states.wealth && fleet.states.wealth.wealth;
+    const text = nav.top === "main" ? (m ? "컴퓨터 " + m.pcs.length + "대 중 " + m.pcs.filter((p) => p.online).length + "대 켜짐, 워커 " + ((m.gather || {}).n || 0) + "개 실행 중" : "")
+      : nav.top === "sched" ? "하루 교대 흐름, PC별 세션, 레벨링 진행, 설정"
+      : nav.top === "profile" ? "계정, 프록시, 그룹, Violet 프로필, 밴 관리"
+      : w ? "메소 " + manText(w.meso.total) + ", 아이템 " + manText(w.itemsValue) + " (시세 기준)" : "보유 메소와 주문서, 자유시장 시세, 타워로 이전";
+    if ($("page-sub").textContent !== text) $("page-sub").textContent = text;
+  }
 
   // ================= Proxy check =================
   const counts = { total: 0, pass: 0, fail: 0, error: 0 };
@@ -1190,12 +1349,13 @@
   const p2 = (n) => String(n).padStart(2, "0");
   const hhmm = (ms) => { const d = new Date(ms); return p2(d.getHours()) + ":" + p2(d.getMinutes()); };
   const hms = (ms) => hhmm(ms) + ":" + p2(new Date(ms).getSeconds());
-  const activeView = () => (!$("view-part").hidden ? "part" : !$("view-manage").hidden ? "manage" : !$("view-attention").hidden ? "attention" : !$("view-wealth").hidden ? "wealth" : "main");
+  const activeView = () => FEED[nav.top][nav.sub[nav.top]];
   const partSel = { pc: null, key: null };
   const groupSel = { id: null, data: null, etag: "" };
   const fleetNow = () => Date.now() + fleet.skew;
   function setConn(text, stale) {
-    ["fleet-conn", "manage-conn", "att-conn"].forEach((id) => { $(id).textContent = text; });
+    $("fleet-conn").textContent = text;
+    $("conn-dot").classList.toggle("off", text.indexOf("live") !== 0);
     document.querySelectorAll(".view").forEach((v) => v.classList.toggle("stale", !!stale));
   }
 
@@ -1230,7 +1390,7 @@
       const [res, detail, pmRes] = await Promise.all(jobs);
       fleet.okAt = Date.now(); fleet.delay = POLL_MS;
       if (pmRes && pmOn()) { pm.data = pmRes.state.pm; pmRender(); if (pmBusy()) fleet.delay = 2000; }
-      setConn("● live · " + hms(fleet.okAt), false);
+      setConn("live · " + hms(fleet.okAt), false);
       if (activeView() === view) {
         if (res.changed || fleet.state !== res.state) { fleet.state = res.state; fleetRender(); }
         if (detail && groupSel.id != null && detail.state.group !== undefined) { groupSel.data = detail.state.group; groupDetailRender(); }
@@ -1260,7 +1420,9 @@
   function fleetRender() {
     const st = fleet.state;
     if (!st) return;
-    put("nav-attention", st.counts && st.counts.attention ? String(st.counts.attention) : "");
+    const att = st.counts && st.counts.attention ? String(st.counts.attention) : "";
+    put("nav-attention", att); put("nav-attention2", att);
+    pageSub();
     if (st.view === "main") mainRender();
     else if (st.view === "part") partRender();
     else if (st.view === "manage") manageRender();
@@ -1269,14 +1431,14 @@
   }
 
   // ---- MAIN: overview ----
-  const SHIFT = [["#6d28d9", "#ffffff", "교대 1"], ["#2dd4bf", "#0d0916", "교대 2"], ["#fb923c", "#0d0916", "교대 3"]];
-  const SEG = { NEW: "#9a8fbd", lv: "#8b5cf6", WAIT: "#38bdf8", ON: "#4ade80", ERR: "#fb7185", Q: "#2e2150" };
+  const SHIFT = [["#8a42da", "#ffffff", "교대 1"], ["#2dd4bf", "#07080b", "교대 2"], ["#f2b544", "#07080b", "교대 3"]];
+  const SEG = { NEW: "#566076", lv: "#8a42da", WAIT: "#f2b544", ON: "#34d399", ERR: "#f2677b", Q: "#252c3b" };
   const segBar = (parts) => { const tot = parts.reduce((n, p) => n + p[0], 0) || 1; return '<div class="seg-bar">' + parts.map((p) => (p[0] ? '<div style="flex:' + p[0] / tot + ';background:' + p[1] + '"></div>' : "")).join("") + "</div>"; };
   const legend = (items) => '<div class="legend">' + items.map((i) => '<span><span class="lg-dot" style="background:' + i[2] + '"></span>' + i[0] + " <b>" + i[1] + "</b></span>").join("") + "</div>";
   const donut = (done, total, color) => { const p = total ? Math.round(done / total * 100) : 0;
     return '<div class="donut" style="background:conic-gradient(' + color + " 0 " + p + "%, var(--line) " + p + '% 100%)"><i>' + done + " / " + total + "</i></div>"; };
   const acctParts = (c) => [[c.NEW, SEG.NEW], [c.lv, SEG.lv], [c.WAIT, SEG.WAIT], [c.ON, SEG.ON], [c.ERR, SEG.ERR]];
-  const ALERT = [["hold", "주의로 멈춘 그룹 (주의 탭)"], ["quarantine", "격리 중인 프록시"], ["delWait", "삭제 대기 영구 밴 프로필"], ["ban", "계정 밴으로 빠진 그룹"], ["proxy", "프록시 밴으로 빠진 그룹"], ["short", "계정이 모자란 그룹"], ["noproxy", "프록시 없는 그룹"],
+  const ALERT = [["hold", "밴으로 멈춘 그룹"], ["quarantine", "격리 중인 프록시"], ["delWait", "삭제 대기 영구 밴 프로필"], ["ban", "계정 밴으로 빠진 그룹"], ["proxy", "프록시 밴으로 빠진 그룹"], ["short", "계정이 모자란 그룹"], ["noproxy", "프록시 없는 그룹"],
     ["noSeat", "자리가 없어 못 도는 그룹"], ["badAccounts", "밴/오류 계정"], ["badProxies", "밴/오류 프록시"], ["unlinked", "Violet 프로필 못 찾은 배정 계정"],
     ["agentOff", "Firefox 에이전트 응답 없음"], ["launchFail", "Launch를 눌러도 안 켜지는 계정"], ["noCtl", "켜졌지만 컨트롤러 신호 없는 계정"],
     ["held", "이전 교대가 아직 켜져 있어 기다리는 세션"], ["proxyFix", "새 프록시 반영을 기다리는 프로필"]];
@@ -1291,40 +1453,45 @@
     if (haltBtn.hidden !== halted) haltBtn.hidden = halted;
     const chips = ALERT.filter((a) => al[a[0]]).map((a) => '<span class="a">' + a[1] + " <b>" + al[a[0]] + "</b></span>").join("");
     const hb = st.halt && st.halt.on ? '<div class="alerts" style="cursor:default"><b>전체 정지 중</b><span class="fkv">' + esc(st.halt.reason || "") + " · 모든 클라이언트가 종료되고 새 실행이 막혀 있어요</span>" + '<button type="button" id="halt-resume" style="margin-left:auto">정지 해제</button></div>' : "";
-    put("main-alerts", hb + (chips ? '<div class="alerts" id="alerts-go" title="관리 › 그룹에서 확인"><b>확인 필요</b>' + chips + '<span class="fkv" style="margin-left:auto">관리 › 그룹에서 처리 →</span></div>' : ""));
+    put("main-alerts", hb + (chips ? '<div class="alerts" id="alerts-go" title="PROFILE에서 확인"><b>확인 필요</b>' + chips + "</div>" : ""));
+    const g = st.gather || {}, tw = g.tower, twOn = !!(tw && tw.age < 30000);
+    const pill = (ok, text) => '<span class="st ' + (ok ? "good" : "idle") + '"><i></i>' + text + "</span>";
+    const cell = (k, v, d) => '<div class="cell"><div class="k">' + k + '</div><div class="v">' + v + '</div><div class="d">' + (d || "&nbsp;") + "</div></div>";
     if (!st.pcs.length && !st.counts.total) {
-      put("main-donuts", ""); putKeyed("main-pcs", []);
-      put("main-alerts", '<div class="guide"><b>처음이면 이 순서로 해요</b><br>① 관리 › 계정에 계정 목록 붙여넣기 → ② 관리 › 프록시에 프록시 붙여넣기 → ③ 관리 › 그룹에서 묶음 개수 정해 만들기<br>④ PART에서 PC 번호와 세션 수 추가 → ⑤ 각 PC에서 컨트롤러(PC_ID = PC 번호)를 켠 클라이언트 하나 실행</div>');
+      put("main-rail", ""); put("main-prog", ""); $("main-prog").hidden = true; putKeyed("main-pcs", []);
+      put("main-alerts", '<div class="guide"><b>처음이면 이 순서로 해요</b><br>① PROFILE › 계정에 계정 붙여넣기 → ② PROFILE › 프록시에 프록시 붙여넣기 → ③ PROFILE › 그룹에서 묶음 만들기<br>④ 스케줄 › PC · 세션에서 PC 번호와 세션 수 추가 → ⑤ 타워 PC에서 farm_tower.lua 를 켠 게임 하나 실행</div>');
     } else {
-      const pcDots = st.pcs.slice(0, 60).map((p) => '<span style="margin-right:12px;white-space:nowrap"><span class="lg-dot" style="background:' + (p.online ? "var(--good)" : "transparent") + ";border:1.5px solid " + (p.online ? "var(--good)" : "var(--muted)") + '"></span>PC' + p.pc + "</span>").join("") + (st.pcs.length > 60 ? '<span class="fkv">외 ' + (st.pcs.length - 60) + "대</span>" : "");
-      put("main-donuts",
-        '<div class="panel donut-card"><div class="fkv">PC 켜짐</div><div class="donut-row">' + donut(on, st.pcs.length, "var(--good)") + '<div class="fkv">PC ' + st.pcs.length + "대 중 " + on + "대가 켜져 있어요</div></div><div>" + (pcDots || '<span class="fkv">PC 없음 (PART에서 추가)</span>') + "</div></div>" +
-        '<div class="panel donut-card"><div class="fkv">세션 활성</div><div class="donut-row">' + donut(se.on, se.total, "var(--accent)") + '<div class="fkv">배정된 세션 ' + se.total + "개 중 " + se.on + "개에서 플레이 중</div></div>" +
-        '<div class="fkv">비어 있는 자리 ' + se.empty + " · 실행 대기 " + se.waiting + " · 오류 " + c.ERR + "</div></div>" +
-        '<div class="panel donut-card"><div class="fkv">계정 진척도</div><div style="font-size:26px;font-weight:700">' + st.counts.total + ' <span class="fkv">계정</span></div>' +
-        segBar(acctParts(c)) + legend([["NEW", c.NEW, SEG.NEW], ["레벨링", c.lv, SEG.lv], ["WAIT", c.WAIT, SEG.WAIT], ["ON", c.ON, SEG.ON], ["오류/밴", c.ERR, SEG.ERR]]) +
-        '<div class="fkv">그룹 ' + st.groupTally.total + "개 · 자리 배정 " + st.groupTally.seated + (st.groupTally.dead ? ' · <span class="c-bad">빠짐 ' + st.groupTally.dead + "</span>" : "") + "</div></div>");
+      const pcDots = st.pcs.slice(0, 40).map((p) => '<span style="margin-right:10px;white-space:nowrap"><span class="lg-dot" style="background:' + (p.online ? "var(--good)" : "transparent") + ";border:1.5px solid " + (p.online ? "var(--good)" : "var(--muted)") + '"></span>PC' + p.pc + "</span>").join("");
+      $("main-prog").hidden = false;
+      put("main-rail",
+        cell("타워", pill(twOn, twOn ? "켜짐" : "꺼짐"), tw ? esc(tw.char || "-") + " · 채널 " + tw.ch + " · 맵 " + tw.map : "타워 신호가 없어요") +
+        cell("워커", (g.n || 0) + "<small>실행 중</small>", "실행 대기 " + se.waiting) +
+        cell("컴퓨터", on + "<small>/ " + st.pcs.length + " 켜짐</small>", pcDots || "스케줄 › PC · 세션에서 추가") +
+        cell("세션", se.on + "<small>/ " + se.total + " 활성</small>", "빈자리 " + se.empty + (st.groupTally.dead ? ' · <span class="c-bad">빠진 그룹 ' + st.groupTally.dead + "</span>" : "")));
+      put("main-prog", '<div class="prog-head"><b>진척도</b><span class="fkv">계정 <b>' + st.counts.total + "</b>개 · 그룹 " + st.groupTally.total + "개 · 자리 배정 " + st.groupTally.seated + "</span></div>" + segBar(acctParts(c)) +
+        '<div class="keys">' + [["NEW", c.NEW, SEG.NEW, ""], ["레벨링", c.lv, SEG.lv, ""], ["WAIT", c.WAIT, SEG.WAIT, " em"], ["READY", c.ON, SEG.ON, " em"], ["오류 · 밴", c.ERR, SEG.ERR, ""]]
+          .map((x) => '<div class="key' + x[3] + '"><span><i style="background:' + x[2] + '"></i>' + x[0] + "</span><b>" + x[1] + "</b></div>").join("") + "</div>");
       const byPc = {}; st.pcs.forEach((p) => { byPc[p.pc] = p; });
       putKeyed("main-pcs", st.pcCards.map((k) => {
         const p = byPc[k.pc], pc = k.counts, live = k.sq.split("o").length - 1;
         const sq = k.sq.split("").map((x, i) => '<div class="sq ' + SQ[x] + '">' + (i + 1) + "</div>").join("");
-        const line = [["WAIT", pc.WAIT], ["레벨링", pc.lv], ["ON", pc.ON], ["NEW", pc.NEW], ["오류", pc.ERR]].filter((x) => x[1]).map((x) => x[0] + " " + x[1]).join(" · ");
-        return [k.pc, '<div class="pc-card' + (p.online ? "" : " off") + '"><div class="farm-row"><b>PC' + p.pc + '</b><span class="fkv" style="margin-left:auto">' + (p.online ? live + "/" + p.sessions + " 활성" : "오프라인") + "</span></div>" +
-          '<div class="sq-row">' + sq + '</div><div class="fkv">계정 ' + k.accounts + "</div>" + segBar(acctParts(pc)) +
-          '<div class="fkv">' + (p.online || k.accounts ? (line || "-") : "") + (p.online ? "" : (k.accounts ? " · " : "") + "시드 클라이언트를 켜면 시작해요") + "</div></div>"];
+        const line = [["WAIT", pc.WAIT], ["레벨링", pc.lv], ["READY", pc.ON], ["NEW", pc.NEW], ["오류", pc.ERR]].filter((x) => x[1]).map((x) => x[0] + " " + x[1]).join(" · ");
+        return [k.pc, '<div class="pc-card' + (p.online ? "" : " off") + '"><div class="pc-top"><b>PC' + p.pc + "</b>" + pill(p.online, p.online ? "켜짐" : "꺼짐") + '<span class="fkv" style="margin-left:auto">' + live + " / " + p.sessions + " 세션</span></div>" +
+          '<div class="sq-row">' + sq + "</div>" + segBar(acctParts(pc)) + '<div class="fkv">계정 ' + k.accounts + (line ? " · " + line : "") + "</div></div>"];
       }));
     }
     const lv = st.leveling, tg = lv.target || 1;
     put("lv-head", "목표 Lv" + lv.target + (lv.n ? " · " + lv.n + "개" : ""));
+    put("nav-lv", lv.n ? String(lv.n) : ""); put("nav-pcs", st.pcs.length ? String(st.pcs.length) : "");
     put("lv-list", lv.top.length ? lv.top.map((a) => '<div class="lv-row"><span title="' + esc(a.login) + '">' + esc(a.login) + '</span><span class="fkv">' + (a.seat || "-") + '</span><div class="fbar"><i style="width:' + Math.min(100, Math.round(a.level / tg * 100)) + '%"></i></div><span class="fkv">Lv ' + a.level + "/" + lv.target + "</span></div>").join("") +
       (lv.n > lv.top.length ? '<div class="fkv">외 ' + (lv.n - lv.top.length) + "개</div>" : "") : '<div class="fkv">지금 레벨링 중인 계정이 없어요.</div>');
     const now = fleetNow(), soon = st.soonOn;
     put("soon-head", soon.n ? "WAIT " + soon.n + "개" : "");
-    put("soon-list", soon.top.length ? soon.top.map((a) => '<div class="soon-row"><span title="' + esc(a.login) + '">' + esc(a.login) + '</span><span class="fkv">ON까지 ' + fmtDuration(Math.ceil((a.until - now) / 6e4) * 6e4) + "</span></div>").join("") +
+    put("soon-list", soon.top.length ? soon.top.map((a) => '<div class="soon-row"><span title="' + esc(a.login) + '">' + esc(a.login) + '</span><span class="fkv">READY까지 ' + fmtDuration(Math.ceil((a.until - now) / 6e4) * 6e4) + "</span></div>").join("") +
       (soon.n > soon.top.length ? '<div class="fkv">외 ' + (soon.n - soon.top.length) + "개</div>" : "") : '<div class="fkv">WAIT 중인 계정이 없어요.</div>');
     put("farm-log", st.events.length ? st.events.slice().reverse().map((e) => '<div class="' + esc(e.level) + '"><time>' + hms(e.t) + "</time><span>" + (e.account ? "<b>" + esc(e.account) + "</b> " : "") + esc(e.msg) + "</span></div>").join("") : '<div class="fkv">아직 기록이 없어요.</div>');
     gatherRender(st.gather);
-    if ($("farm-settings-box").open && !settingsDirty) settingsRender();
+    if (!$("sub-settings").hidden && nav.top === "sched" && !settingsDirty) settingsRender();
   }
   // ---- 집결: every worker game goes to one channel + map ----
   const GATHER_ST = { arrived: ["도착", "c-good"], channel: ["채널 변경 중", "c-acc"], moving: ["이동 중", "c-acc"], sent: ["명령 보냄", "c-dim"], wait: ["대기", "c-dim"], failed: ["실패", "c-bad"], old: ["구버전 컨트롤러", "c-warn"] };
@@ -1351,12 +1518,12 @@
     $("gather-stop").disabled = !g.on;
     const tw = g.tower;
     put("tower-pos", tw ? "타워: 채널 <b>" + tw.ch + "</b> · 맵 <b>" + tw.map + "</b>" + (tw.mapName ? " (" + esc(tw.mapName) + ")" : "") + (tw.char ? " · " + esc(tw.char) : "") + " · " + (tw.age < 15000 ? "방금" : Math.round(tw.age / 1000) + "초 전")
-      : "타워 위치를 아직 못 받았어요. 타워 스크립트가 ROLE = \"tower\", CTL 4 인지, 타워가 필드에 있는지 확인해 주세요.");
+      : "타워 위치를 아직 못 받았어요. 타워 게임이 필드에 있어야 해요.");
     put("gather-head", g.on ? '<span class="c-good">집결 중</span>' + (g.follow ? " · 타워 따라가기" : "") + " · 도착 <b>" + g.arrived + "</b> / " + g.total : "꺼짐");
     put("gather-status", g.on ? '<div class="gather-on"><b class="c-good">집결 중</b><span class="fkv">' + (g.map === null ? "타워 위치를 기다리는 중" : "채널 <b>" + g.channel + "</b> · 맵 <b>" + g.map + "</b>") + (g.follow ? " · 타워 따라가기" : "") + (g.label ? " · " + esc(g.label) : "") + " · " + hms(g.t) + " 시작 · 도착 <b>" + g.arrived + "</b> / " + g.total + "</span></div>" : "");
-    put("hold-head", g.hold ? '<span class="c-warn">켜짐</span> · ' + Math.ceil(g.hold / 60000) + "분 남음" : "꺼짐");
-    $("hold-off").disabled = !g.hold;
-    ttRender(g);
+    put("hold-head", g.hold ? '<span class="st idle"><i style="background:var(--warn)"></i>종료 보류 ' + Math.ceil(g.hold / 60000) + "분 남음</span>" : "");
+    if ($("hold-off").hidden !== !g.hold) $("hold-off").hidden = !g.hold;
+    put("nav-move", g.on ? "집결 중" : g.xfer && g.xfer.on ? "이전 중" : "");
     xfRender(g);
     put("where-head", g.n ? "신호가 오는 게임 " + g.n + "개" + (g.n > g.workers.length ? " (앞 " + g.workers.length + "개 표시)" : "") : "");
     put("where-list", g.workers.length ? '<div class="gather-wrap"><table class="fleet-table"><thead><tr><th>계정</th><th>자리</th><th>캐릭터</th><th>채널</th><th>맵 ID</th><th>맵 이름</th>' + (g.on ? "<th>집결</th>" : "") + "</tr></thead><tbody>" +
@@ -1384,36 +1551,9 @@
     try { await fleetPost("/api/fleet/gather", { action: "release" }); gatherDirty = false; gatherSeen = null; msg.textContent = "집결을 풀었어요."; } catch (e) { msg.textContent = e.message; }
     setTimeout(() => { msg.textContent = ""; }, 6000);
   });
-  // ---- 거래창 시험 (put_item) ----
-  const TT_ST = { sent: "명령 보냄", start: "거래 요청 중", open: "거래창 열림", check: "결과 확인 중", done: "끝", failed: "실패", timeout: "시간 초과", stopped: "중단됨", old: "구버전 컨트롤러" };
-  const TT_KEY = { request: "거래 요청", item: "put_item", meso: "put_meso", cancel: "거래 취소", reason: "끝난 이유" };
-  let ttOpts = "";
-  function ttCall(r) {
-    if (!r) return "-";
-    if (r.missing) return '<span class="c-bad">함수가 없어요</span> <span class="fkv">(이 클라이언트에는 없는 API)</span>';
-    if (r.raised) return '<span class="c-bad">오류</span> <span class="fkv">' + esc(r.err || "") + "</span>";
-    return r.ok ? '<span class="c-good">성공</span>' : '<span class="c-warn">거절</span>' + (r.err ? ' <span class="fkv">' + esc(r.err) + "</span>" : "");
-  }
-  function ttRender(g) {
-    const t = g.tradetest, tw = g.tower;
-    const same = tw ? g.workers.filter((w) => w.ch === tw.ch && w.map === tw.map && w.char && w.char !== tw.char) : [];
-    const opts = same.map((w) => w.login).join("|");
-    if (opts !== ttOpts && (document.activeElement || {}).id !== "tt-login") {
-      const cur = $("tt-login").value;
-      ttOpts = opts;
-      $("tt-login").innerHTML = same.length ? same.map((w) => '<option value="' + esc(w.aid) + '">' + esc(w.login) + " · " + esc(w.char) + "</option>").join("") : '<option value="">(같은 맵의 워커 없음)</option>';
-      if (same.some((w) => w.aid === cur)) $("tt-login").value = cur;
-    }
-    const busy = !!(t && t.on);
-    $("tt-start").disabled = busy || !same.length || !tw;
-    $("tt-stop").disabled = !busy;
-    put("tt-head", busy ? '<span class="c-acc">시험 중</span>' : t ? "마지막: " + (TT_ST[t.st] || esc(t.st)) : "");
-    put("tt-result", t ? '<div class="fkv">' + esc(t.login) + " (" + esc(t.char) + ") → 타워 " + esc(t.target) + " · 탭 " + t.tab + " 위치 " + t.pos + " · " + t.count + "개 · 메소 " + t.meso + " · " + hms(t.t) + " · <b>" + (TT_ST[t.st] || esc(t.st)) + "</b>" + (t.open ? " · 거래창 열림" : "") + "</div>" +
-      "<table class=\"fleet-table\"><tbody>" + Object.keys(TT_KEY).filter((k) => t.res[k]).map((k) => "<tr><td>" + TT_KEY[k] + "</td><td>" + ttCall(t.res[k]) + "</td></tr>").join("") + "</tbody></table>" : '<div class="fkv">아직 시험한 적이 없어요.</div>');
-  }
-  const XF_ST = { sent: "명령 보냄", wait: "기다리는 중", moving: "타워 자리로 이동 중", dropping: "버리는 중", done: "끝", failed: "실패", stopped: "중단됨", timeout: "시간 초과", old: "워커 스크립트가 예전 것 (v0.4.0 필요)" };
-  const XF_WHY = { stranger: "다른 사람이 맵에 있어요", tower: "타워 위치를 못 받고 있어요", not_same_map: "타워와 다른 맵 · 채널이에요", not_same_level: "타워와 높이(발판)가 달라요", cannot_reach: "타워 자리까지 못 갔어요", drop_refused: "게임이 버리기를 받아 주지 않았어요", no_inventory: "가방 창을 못 찾았어요", no_meso_prompt: "메소 버리기 창이 안 떴어요", meso_prompt: "메소 금액을 입력하지 못했어요", meso_refused: "메소가 줄지 않았어요", no_api: "이 Violet에 버리기 기능이 없어요", stopped: "명령이 끊겼어요", timeout: "시간 초과" };
-  const XF_STEP = { inv: "가방 창 찾기", key: "I 키 누르기", focus0: "입력칸 확인(누르기 전)", button: "메소 버튼 찾기", click: "메소 버튼 누르기", focus1: "금액 창 확인", type: "금액 입력(키 입력)", check: "입력된 금액 확인", enter: "Enter", wait: "메소 줄어드는지 확인" };
+  // ---- 드롭 이전: a worker drops the named items on the tower's spot (items only: no SDK function drops meso) ----
+  const XF_ST = { sent: "명령 보냄", wait: "기다리는 중", moving: "타워 자리로 이동 중", dropping: "버리는 중", done: "끝", failed: "실패", stopped: "중단됨", timeout: "시간 초과", old: "워커 스크립트가 예전 것" };
+  const XF_WHY = { stranger: "다른 사람이 맵에 있어요", tower: "타워 위치를 못 받고 있어요", not_same_map: "타워와 다른 맵 · 채널이에요", not_same_level: "타워와 높이(발판)가 달라요", cannot_reach: "타워 자리까지 못 갔어요", drop_refused: "게임이 버리기를 받아 주지 않았어요", no_api: "이 Violet에 버리기 기능이 없어요", stopped: "명령이 끊겼어요", timeout: "시간 초과" };
   let xfOpts = "";
   function xfRender(g) {
     const x = g.xfer, tw = g.tower;
@@ -1431,40 +1571,23 @@
     put("xf-head", busy ? '<span class="c-good">진행 중</span>' : "");
     if (!x) { put("xf-result", '<div class="fkv">아직 이전한 적이 없어요.</div>'); return; }
     const why = x.why ? (XF_WHY[x.why.split(":")[0]] || x.why) + (x.why.indexOf(":") > 0 ? " (" + esc(x.why.split(":").slice(1).join(":")) + ")" : "") : "";
-    put("xf-result", '<div class="fkv"><b>' + esc(x.login) + "</b> · " + esc(x.char) + " → " + esc(x.target) + " · 아이템 " + esc(x.items.join(", ")) + ' · <b class="' + (x.st === "done" ? "c-good" : x.st === "failed" || x.st === "timeout" || x.st === "old" ? "c-bad" : "c-acc") + '">' + (XF_ST[x.st] || esc(x.st)) + "</b>" + (why ? " · " + why : "") + " · 아이템 <b>" + x.n + "</b>개" + (x.meso ? " · 메소 <b>" + x.m.toLocaleString() + "</b>" + (x.step ? " · 메소 단계: <b>" + (XF_STEP[x.step] || esc(x.step)) + "</b>" : "") : "") + " (" + x.drops + "번) · " + hms(x.t) + " 시작" + (x.end ? " · " + hms(x.end) + " 끝" : "") + "</div>" +
-      (x.dump ? '<div class="fkv" style="margin-top:6px">게임 창 구조 (이 부분을 캡처해서 보내 주세요):</div><pre style="white-space:pre-wrap;font-size:11px;max-height:260px;overflow:auto;margin:4px 0 0">' + esc(x.dump) + "</pre>" : ""));
+    put("xf-result", '<div class="fkv"><b>' + esc(x.login) + "</b> · " + esc(x.char) + " → " + esc(x.target) + " · 아이템 " + esc(x.items.join(", ")) + ' · <b class="' + (x.st === "done" ? "c-good" : x.st === "failed" || x.st === "timeout" || x.st === "old" ? "c-bad" : "c-acc") + '">' + (XF_ST[x.st] || esc(x.st)) + "</b>" + (why ? " · " + why : "") + " · 버린 수 <b>" + x.n + "</b>개 (" + x.drops + "번) · " + hms(x.t) + " 시작" + (x.end ? " · " + hms(x.end) + " 끝" : "") + "</div>");
   }
   $("xf-start").addEventListener("click", async () => {
     const msg = $("xf-msg"), aid = $("xf-aid").value, opt = $("xf-aid").selectedOptions[0];
     const items = $("xf-items").value.split(/[\s,]+/).filter(Boolean).map(Number);
     if (!aid) return;
-    const meso = $("xf-meso").checked, keep = Number($("xf-keep").value || 0);
-    if ((!items.length && !meso) || items.some((n) => !Number.isInteger(n) || n < 1)) { msg.textContent = "아이템 ID를 숫자로 넣거나(쉼표로 구분) '메소도'를 켜 주세요."; return; }
-    if (!confirm((opt ? opt.textContent : aid) + " 이(가) " + (items.length ? "아이템 " + items.join(", ") + " 을(를) 가방에서 전부" : "") + (meso ? (items.length ? ", 그리고 " : "") + "메소를 10,000씩(" + keep.toLocaleString() + " 남김)" : "") + " 바닥에 버리고 타워가 주워요.\n맵에 다른 사람이 있으면 버리지 않아요. 시작할까요?")) return;
+    if (!items.length || items.some((n) => !Number.isInteger(n) || n < 1)) { msg.textContent = "아이템 ID를 숫자로 넣어 주세요 (쉼표로 구분)."; return; }
+    if (!confirm((opt ? opt.textContent : aid) + " 이(가) 아이템 " + items.join(", ") + " 을(를) 가방에서 전부 바닥에 버리고 타워가 주워요.\n맵에 다른 사람이 있으면 버리지 않아요. 시작할까요?")) return;
     try {
-      const r = await fleetPost("/api/fleet/xfer", { action: "start", aid, items, meso, keep });
-      const E = { halt: "전체 정지 중이라 시작할 수 없어요.", busy: "이미 이전 중이에요.", tower_unknown: "타워 위치를 못 받았어요.", tower_old: "타워 스크립트가 예전 것이에요 (v0.3.0 필요).", worker_unknown: "워커 위치를 못 받았어요.", not_same_map: "워커와 타워가 같은 맵에 있지 않아요.", "no such account": "그 게임을 못 찾았어요.", "bad items": "아이템 ID를 확인해 주세요 (1~10개).", "bad keep": "남길 메소 값을 확인해 주세요." };
+      const r = await fleetPost("/api/fleet/xfer", { action: "start", aid, items });
+      const E = { halt: "전체 정지 중이라 시작할 수 없어요.", busy: "이미 이전 중이에요.", tower_unknown: "타워 위치를 못 받았어요.", tower_old: "타워 스크립트가 예전 것이에요.", worker_unknown: "워커 위치를 못 받았어요.", not_same_map: "워커와 타워가 같은 맵에 있지 않아요.", "no such account": "그 게임을 못 찾았어요.", "bad items": "아이템 ID를 확인해 주세요 (1~10개)." };
       msg.textContent = r.error ? (E[r.error] || r.error) : "이전을 시작했어요.";
     } catch (e) { msg.textContent = e.message; }
     setTimeout(() => { msg.textContent = ""; }, 6000);
   });
   $("xf-stop").addEventListener("click", async () => {
     try { await fleetPost("/api/fleet/xfer", { action: "stop" }); } catch (e) { $("xf-msg").textContent = e.message; }
-  });
-  $("tt-start").addEventListener("click", async () => {
-    const msg = $("tt-msg"), aid = $("tt-login").value, opt = $("tt-login").selectedOptions[0];
-    if (!aid) return;
-    const login = opt ? opt.textContent : aid;
-    if (!confirm(login + " 이(가) 타워에게 거래를 걸고 아이템 올리기를 시험할까요?\n거래는 마지막에 취소돼요. 위치·개수는 그 워커의 가방에서 실제로 있는 칸으로 맞춰 주세요.")) return;
-    try {
-      const r = await fleetPost("/api/fleet/tradetest", { action: "start", aid, tab: +$("tt-tab").value, pos: +$("tt-pos").value, count: +$("tt-count").value, meso: +$("tt-meso").value });
-      const E = { halt: "전체 정지 중이라 시작할 수 없어요.", busy: "이미 시험 중이에요.", tower_unknown: "타워 위치를 못 받았어요.", worker_unknown: "워커 위치를 못 받았어요.", not_same_map: "워커와 타워가 같은 맵에 있지 않아요.", "no such account": "그 계정을 못 찾았어요.", "bad tab": "탭 값을 확인해 주세요.", "bad pos": "위치 값을 확인해 주세요.", "bad count": "개수 값을 확인해 주세요.", "bad meso": "메소 값을 확인해 주세요." };
-      msg.textContent = r.error ? (E[r.error] || r.error) : "시험을 시작했어요.";
-    } catch (e) { msg.textContent = e.message; }
-    setTimeout(() => { msg.textContent = ""; }, 6000);
-  });
-  $("tt-stop").addEventListener("click", async () => {
-    try { await fleetPost("/api/fleet/tradetest", { action: "stop" }); } catch (e) { $("tt-msg").textContent = e.message; }
   });
   const holdSet = async (minutes) => {
     try { await fleetPost("/api/fleet/hold", { minutes }); $("hold-msg").textContent = ""; } catch (e) { $("hold-msg").textContent = e.message; }
@@ -1489,45 +1612,52 @@
     }
     if (!event.target.closest("#alerts-go")) return;
     const al = (fleet.state && fleet.state.alerts) || {};
-    if (al.hold || al.delWait) { document.querySelector('.tab[data-view="attention"]').click(); return; }
-    document.querySelector('.tab[data-view="manage"]').click(); document.querySelector('[data-sub="groups"]').click();
+    go("profile", al.hold || al.delWait ? "attention" : "groups");
   });
 
-  // ---- MAIN: settings (drawn only when opened) ----
+  // ---- 스케줄 › 설정: drawn when that tab is open ----
+  // 직업 = Classic World's jobs this farm runs (the server's own list). A new character is a Beginner, so a job only decides which
+  // Violet settings profile plays it: the profile chosen next to it, or the profile that carries the job's own name.
   let settingsDirty = false;
+  function settingsOpen() { settingsDirty = false; drawn.delete("farm-settings"); if (fleet.states.main) { fleet.state = fleet.states.main; settingsRender(); } }
   function settingsRender() {
-    const st = fleet.state.settings, classes = fleet.state.classes;
-    const chips = classes.length ? classes.map((c) => '<span class="fchip' + (st.excluded.includes(c) ? " off" : "") + '" data-class="' + esc(c) + '">' + esc(c) + "</span>").join("")
-      : '<span class="fkv">직업 목록은 컨트롤러가 처음 접속하면 채워져요.</span>';
-    const fixed = ['<option value="">-</option>'].concat(classes.map((c) => "<option" + (st.fixedClass === c ? " selected" : "") + ">" + esc(c) + "</option>")).join("");
+    const st = fleet.state.settings, classes = fleet.state.classes, profs = fleet.state.settingsProfiles || [];
     const sel = (value, current) => (value === current ? " selected" : "");
-    put("farm-settings",
-      '<div class="f"><label>직업 선택</label><select id="fs-mode"><option value="random"' + sel("random", st.classMode) + '>랜덤</option><option value="fixed"' + sel("fixed", st.classMode) + ">고정</option></select></div>" +
-      '<div class="f"><label>고정 직업</label><select id="fs-fixed">' + fixed + "</select></div>" +
-      '<div class="fkv">랜덤 풀 (눌러서 제외/포함)</div><div class="farm-classes" id="fs-classes">' + chips + "</div>" +
-      '<div class="f"><label>목표 레벨</label><input id="fs-target" type="number" value="' + st.targetLevel + '"></div>' +
-      '<div class="f"><label>WAIT → ON (시간)</label><input id="fs-wait" type="number" value="' + st.waitHours + '"></div>' +
-      '<div class="f"><label>21런 목표 레벨 (READY)</label><input id="fs-run" type="number" value="' + st.runTarget + '"></div>' +
-      '<div class="f"><label>계정당 21런 횟수 (슬롯 2 · 3)</label><input id="fs-runs" type="number" min="1" max="10" value="' + st.runsPerAccount + '"></div>' +
-      '<div class="f"><label>목표 달성 뒤 더 플레이 최소 (분)</label><input id="fs-tmin" type="number" value="' + st.tailMinMinutes + '"></div>' +
-      '<div class="f"><label>목표 달성 뒤 더 플레이 최대 (분)</label><input id="fs-tmax" type="number" value="' + st.tailMaxMinutes + '"></div>' +
-      '<div class="f"><label>WAIT 하루 플레이 최소 (분 · UTC 0시 기준)</label><input id="fs-wmin" type="number" value="' + st.waitDayMinMinutes + '"></div>' +
-      '<div class="f"><label>WAIT 하루 플레이 최대 (분)</label><input id="fs-wmax" type="number" value="' + st.waitDayMaxMinutes + '"></div>' +
-      '<div class="f"><label>READY 하루 최대 (시간)</label><input id="fs-rday" type="number" value="' + st.readyDayHours + '"></div>' +
-      '<div class="f"><label>연속 실패 한도</label><input id="fs-fails" type="number" value="' + st.maxFails + '"></div>' +
-      '<div class="f"><label>종료 방식</label><select id="fs-finish"><option value="terminate"' + sel("terminate", st.finishAction) + '>게임 종료</option><option value="logout"' + sel("logout", st.finishAction) + '>로그아웃</option><option value="stay"' + sel("stay", st.finishAction) + ">그대로</option></select></div>" +
-      '<div class="actions"><button class="btn" id="fs-save">저장</button></div><div class="message" id="fs-msg"></div>');
+    const num = (id, label, value, extra) => '<div class="f"><label for="' + id + '">' + label + '</label><input id="' + id + '" type="number" value="' + value + '"' + (extra || "") + "></div>";
+    const jobs = classes.map((c) => { const cur = (st.profileMap || {})[c] || "", off = st.excluded.includes(c);
+      const opts = ['<option value="">이름이 같은 프로필 (' + esc(c) + ")</option>"].concat(profs.map((p) => '<option value="' + esc(p) + '"' + sel(p, cur) + ">" + esc(p) + "</option>"));
+      if (cur && !profs.includes(cur)) opts.push('<option value="' + esc(cur) + '" selected>' + esc(cur) + " (타워 목록에 없음)</option>");
+      return '<div class="job' + (off ? " off" : "") + '" data-class="' + esc(c) + '"><label class="jobon"><input type="checkbox" class="fs-on"' + (off ? "" : " checked") + "><b>" + esc(c) + '</b></label><select class="fs-prof" aria-label="' + esc(c) + ' 설정 프로필">' + opts.join("") + "</select></div>"; }).join("");
+    const fixed = ['<option value="">-</option>'].concat(classes.map((c) => "<option" + sel(c, st.fixedClass) + ">" + esc(c) + "</option>")).join("");
+    put("farm-settings", '<div class="set-grid">' +
+      '<div><h3>직업</h3>' +
+      '<div class="f"><label for="fs-mode">고르는 방식</label><select id="fs-mode"><option value="random"' + sel("random", st.classMode) + '>랜덤</option><option value="fixed"' + sel("fixed", st.classMode) + ">고정</option></select></div>" +
+      '<div class="f"><label for="fs-fixed">고정 직업</label><select id="fs-fixed">' + fixed + "</select></div>" +
+      '<div class="fkv" title="체크한 직업만 랜덤에 들어가요. 오른쪽은 그 직업을 플레이할 Violet 설정 프로필이에요.">랜덤에 넣을 직업과 그 설정 프로필</div><div class="jobs" id="fs-classes">' + jobs + "</div></div>" +
+      "<div><h3>레벨 · 횟수</h3>" +
+      num("fs-target", "첫 캐릭터 목표 레벨", st.targetLevel) + num("fs-wait", "WAIT → READY (시간)", st.waitHours) + num("fs-run", "21런 목표 레벨", st.runTarget) +
+      num("fs-runs", "계정당 21런 횟수 (슬롯 2 · 3)", st.runsPerAccount, ' min="1" max="10"') + num("fs-fails", "연속 실패 한도", st.maxFails) +
+      '<div class="f"><label for="fs-finish">끝났을 때</label><select id="fs-finish"><option value="terminate"' + sel("terminate", st.finishAction) + '>게임 종료</option><option value="logout"' + sel("logout", st.finishAction) + '>로그아웃</option><option value="stay"' + sel("stay", st.finishAction) + ">그대로</option></select></div></div>" +
+      '<div><h3 title="하루는 UTC 0시에 바뀌어요">하루 플레이 시간</h3>' +
+      num("fs-wmin", "WAIT 하루 최소 (분)", st.waitDayMinMinutes) + num("fs-wmax", "WAIT 하루 최대 (분)", st.waitDayMaxMinutes) + num("fs-rday", "READY 하루 최대 (시간)", st.readyDayHours) +
+      num("fs-tmin", "목표 달성 뒤 더 플레이 최소 (분)", st.tailMinMinutes) + num("fs-tmax", "목표 달성 뒤 더 플레이 최대 (분)", st.tailMaxMinutes) + "</div></div>" +
+      '<div class="actions"><button class="btn" id="fs-save" type="button">저장</button><span class="message" id="fs-msg" role="status" style="margin:0;align-self:center"></span></div>');
   }
-  $("farm-settings-box").addEventListener("toggle", () => { if ($("farm-settings-box").open && fleet.state && fleet.state.view === "main") { settingsDirty = false; drawn.delete("farm-settings"); settingsRender(); } });
-  $("farm-settings").addEventListener("input", () => { settingsDirty = true; });
+  ["input", "change"].forEach((ev) => $("farm-settings").addEventListener(ev, (event) => {
+    settingsDirty = true;
+    const job = event.target.closest && event.target.closest(".job");
+    if (job && event.target.classList.contains("fs-on")) job.classList.toggle("off", !event.target.checked);
+  }));
   $("farm-settings").addEventListener("click", async (event) => {
-    const chip = event.target.closest(".fchip");
-    if (chip) { chip.classList.toggle("off"); settingsDirty = true; return; }
     if (!event.target.closest("#fs-save")) return;
-    const excluded = Array.from(document.querySelectorAll("#fs-classes .fchip.off")).map((c) => c.dataset.class);
+    const excluded = [], profileMap = {};
+    document.querySelectorAll("#fs-classes .job").forEach((j) => {
+      if (!j.querySelector(".fs-on").checked) excluded.push(j.dataset.class);
+      if (j.querySelector(".fs-prof").value) profileMap[j.dataset.class] = j.querySelector(".fs-prof").value;
+    });
     try {
       await farmPost("/api/farm/settings", {
-        classMode: $("fs-mode").value, fixedClass: $("fs-fixed").value, excluded,
+        classMode: $("fs-mode").value, fixedClass: $("fs-fixed").value, excluded, profileMap,
         targetLevel: $("fs-target").value, waitHours: $("fs-wait").value, runTarget: $("fs-run").value, runsPerAccount: $("fs-runs").value,
         tailMinMinutes: $("fs-tmin").value, tailMaxMinutes: $("fs-tmax").value, waitDayMinMinutes: $("fs-wmin").value,
         waitDayMaxMinutes: $("fs-wmax").value, readyDayHours: $("fs-rday").value,
@@ -2039,7 +2169,7 @@
       (hasBad ? '<button type="button" data-act="delete_bad">밴 계정 삭제</button>' : "") +
       (short && !hasBad ? '<button type="button" data-act="fill"' + (g.freeAccounts ? "" : " disabled") + ">빈자리 채우기</button>" : "") + "</div>" +
       '<div class="acts">' + (opts ? '<select id="gd-proxy" aria-label="바꿀 프록시">' + opts + '</select><button type="button" data-act="replace_proxy">프록시 교체</button>' : '<span class="fkv">교체할 미사용 프록시가 없어요 (프록시 탭에서 등록)</span>') + "</div>" +
-      (g.hold ? '<div class="acts"><span class="c-bad">밴 연쇄로 멈춘 그룹이에요.</span><button type="button" data-act="to_attention">주의 탭에서 처리 →</button></div>' : "") +
+      (g.hold ? '<div class="acts"><span class="c-bad">밴 연쇄로 멈춘 그룹이에요.</span><button type="button" data-act="to_attention">밴 관리에서 처리</button></div>' : "") +
       '<div class="fkv msg" id="gd-msg"></div>');
   }
 
@@ -2068,7 +2198,7 @@
   async function attPost(path, body, done, id) {
     try { const r = await fleetPost(path, body); attSay(r.error ? "하지 못했어요: " + r.error : done(r), id); return r; } catch (e) { attSay(e.message, id); return {}; }
   }
-  $("view-attention").addEventListener("click", async (event) => {
+  $("sub-attention").addEventListener("click", async (event) => {
     const b = event.target.closest("[data-att]");
     if (!b) return;
     const box = b.closest(".att-g"), act = b.dataset.att, gid = box ? Number(box.dataset.gid) : null, name = box ? box.dataset.name : "";
@@ -2131,7 +2261,7 @@
         const logins = act === "force" ? [b.dataset.login] : g.accounts.filter((m) => !m.bad).map((m) => m.login);
         const r = await fleetPost("/api/fleet/force", { logins });
         say(r.error === "halt" ? "전체 정지 중이라 켤 수 없어요." : r.queued ? "Firefox에 켜 달라고 했어요 (" + r.queued + "개). 에이전트가 5초 안에 눌러요." : r.running && r.running.length ? "이미 켜져 있어요." : "보낼 게 없어요 (자리가 없거나 목록에 없는 계정).");
-      } else if (act === "to_attention") { document.querySelector('.tab[data-view="attention"]').click(); }
+      } else if (act === "to_attention") { go("profile", "attention"); }
       else if (act === "close") { groupSel.id = null; groupSel.data = null; groupDetailRender(); groupsRender(); }
       else if (act === "release") { if (confirm("그룹 " + g.name + "을(를) 해제할까요? 계정 " + g.accounts.length + "개와 프록시는 미배치로 돌아가요.")) await groupAct({ action: "release", id: g.id }, () => "그룹 " + g.name + "을(를) 해제했어요."); }
       else if (act === "delete_bad") { if (confirm("그룹 " + g.name + "의 밴/오류 계정을 목록에서 지울까요? 빈자리는 '빈자리 채우기'로 채울 수 있어요.")) { const r = await groupAct({ action: "delete_bad", id: g.id }, (x) => "밴 계정 " + x.removed + "개를 지웠어요."); if (r.ok) say("지웠어요. 빈자리 채우기를 누르면 미배치 계정으로 채워요."); } }
@@ -2187,12 +2317,11 @@
   function wealthRender() {
     const w = fleet.state && fleet.state.wealth;
     if (!w) return;
-    const card = (label, v, cls) => '<div class="wl-card' + (cls ? " " + cls : "") + '"><span>' + label + "</span><b>" + manText(v) + "</b><span>" + wlNum(v) + "</span></div>";
+    const card = (label, v, cls, icon) => '<div class="wl-card' + (cls ? " " + cls : "") + '">' + (icon ? '<img class="px" src="/' + icon + '.png" alt="">' : "") + "<span>" + label + "</span><b>" + manText(v) + "</b><span>" + wlNum(v) + "</span></div>";
     put("wl-head", w.n ? "게임 " + w.n + "개 · 지금 켜져 있는 것 " + w.live + "개" : "");
-    put("wl-sum", card("메소 합계", w.meso.total) + card("타워 메소", w.meso.tower) + card("워커 메소", w.meso.workers) + card("아이템 평가액", w.itemsValue) + card("메소 + 아이템", w.grand, "big"));
-    put("wl-note", (w.n ? "" : "아직 보고한 게임이 없어요. 워커 · 타워 스크립트가 v0.5.0 이상이어야 메소와 가방을 보내요.<br>") +
-      "메소는 5초마다, 가방은 바뀔 때마다 들어와요. 주문서가 아닌 아이템을 이름으로 세는 것(냄비 뚜껑 · 노가다 목장갑 등)과 장비 옵션 표시는 스크립트 v0.5.2부터예요. 꺼진 게임은 마지막으로 본 값으로 합계에 남아요. 평가액 = 보유 수 × 시세(실제로 팔린 가격의 중앙값)" +
-      (w.priceSource ? " · 시세 출처 " + esc(w.priceSource) + (w.priceAt ? " (" + mktWhen(w.priceAt) + " 복사)" : " (아직 가져오기 전)") : "") + ". 시세가 없는 아이템은 평가액에서 빠져요.");
+    put("wl-sum", card("메소 합계", w.meso.total, "gold", "meso") + card("타워 메소", w.meso.tower, "gold") + card("워커 메소", w.meso.workers, "gold") + card("아이템 평가액", w.itemsValue, "", "scroll") + card("메소 + 아이템", w.grand, "big"));
+    put("wl-note", (w.n ? "" : "아직 보고한 게임이 없어요. ") + "평가액 = 보유 수 × 시세 (팔린 가격의 중앙값)" +
+      (w.priceSource ? " · 시세 " + esc(w.priceSource) + (w.priceAt ? " (" + mktWhen(w.priceAt) + ")" : " (아직 가져오기 전)") : "") + " · 꺼진 게임은 마지막으로 본 값으로 남아요");
     if (document.activeElement !== $("wl-auto")) $("wl-auto").checked = !!w.auto;
     const have = w.items.filter((i) => i.total > 0).length;
     const wait = w.items.filter((i) => i.id == null).length;
@@ -2201,7 +2330,7 @@
       '<th class="num" title="실제로 팔린 가격의 중앙값 (메소)">시세</th><th class="num" title="팔린 가격의 가운데 절반 (25% ~ 75%)">보통 범위</th><th class="num">평가액</th><th></th></tr></thead><tbody>' +
       wlSorted(w.items).map((i) => { const byName = i.id == null;
         const opts = (i.opts || []).map((o) => esc(o.o) + " ×" + wlNum(o.n)).join(" · ");
-        return "<tr" + (byName ? ' data-name="' + esc(i.en) + '"' : ' data-id="' + i.id + '"') + "><td><b>" + (i.ko ? esc(i.ko) : '<span class="c-dim">(이름 없음)</span>') + "</b>" +
+        return "<tr" + (byName ? ' data-name="' + esc(i.en) + '"' : ' data-id="' + i.id + '"') + "><td>" + (/scroll/i.test(i.en) ? '<img class="px" src="/scroll.png" alt="">' : "") + "<b>" + (i.ko ? esc(i.ko) : '<span class="c-dim">(이름 없음)</span>') + "</b>" +
         (i.koAuto ? ' <span class="fkv" title="영문 이름을 정해진 낱말 표로 옮긴 표시용 이름이에요. 게임의 공식 한글 이름이 아니에요.">자동</span>' : "") +
         (byName ? "" : '<button type="button" class="wl-edit" data-act="ko" title="한글 이름 고치기">고치기</button>') + '</td><td class="fkv">' + esc(i.en || "-") +
         (opts ? '<div class="wl-opts" title="장비의 옵션 줄 / 성공한 주문서 수(+N)가 다른 것만 따로 세요. 표시가 없는 나머지는 옵션 줄이 없는 것이에요.">옵션: ' + opts + "</div>" : "") +
@@ -2276,11 +2405,10 @@
     const d = mkt.data;
     if (!d) return;
     put("mkt-head", d.count ? d.count.toLocaleString() + "개 아이템" : "");
-    put("mkt-src", '가격 출처: <a href="' + esc(d.sourcePage) + '" target="_blank" rel="noopener noreferrer">' + esc(d.source) + "</a> — 그 사이트가 개발자용으로 공개한 가격 파일을 " + d.everyHours + "시간에 한 번 복사해요. " +
-      (d.fetchedAt ? "가져온 시각 <b>" + mktWhen(d.fetchedAt) + "</b>" + (d.updatedAt ? " · 원본이 만들어진 때 " + mktAgo(d.updatedAt) : "") : "아직 가져온 적이 없어요.") +
+    put("mkt-src", '출처 <a href="' + esc(d.sourcePage) + '" target="_blank" rel="noopener noreferrer">' + esc(d.source) + "</a> · " +
+      (d.fetchedAt ? "<b>" + mktWhen(d.fetchedAt) + "</b> 복사" + (d.updatedAt ? " (원본 " + mktAgo(d.updatedAt) + ")" : "") : "아직 가져온 적이 없어요") + " · 하루 한 번 · 가격 = 팔린 가격의 중앙값" +
       (d.busy ? ' · <span class="c-acc">가져오는 중…</span>' : "") + (d.error ? ' · <span class="c-warn">마지막 시도 실패: ' + esc(d.error) + "</span>" : "") +
-      (d.enabled ? "" : ' · <span class="c-warn">자동 복사가 꺼져 있어요 (MARKET_URL)</span>') +
-      "<br>'가격'은 실제로 팔린 가격의 중앙값이에요. 어느 월드의 가격인지는 그 사이트가 밝히지 않아요. 참고용으로 봐 주세요.");
+      (d.enabled ? "" : ' · <span class="c-warn">자동 복사가 꺼져 있어요 (MARKET_URL)</span>'));
     const cats = Array.from(new Set(d.items.map((i) => i.k).filter(Boolean))).sort();
     if (cats.join("|") !== mkt.catSig) {
       mkt.catSig = cats.join("|");
@@ -2313,7 +2441,6 @@
       mktRender();
     } catch (e) { put("mkt-src", "가격을 불러오지 못했어요: " + esc(e.message)); } finally { mkt.busy = false; }
   }
-  document.querySelector('.tab[data-view="market"]').addEventListener("click", mktLoad);
   ["mkt-q", "mkt-cat", "mkt-sort", "mkt-thin"].forEach((id) => ["input", "change"].forEach((ev) => $(id).addEventListener(ev, mktRender)));
   $("mkt-refresh").addEventListener("click", async () => {
     const msg = $("mkt-msg");

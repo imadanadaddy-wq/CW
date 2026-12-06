@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Tower",
-    version = "0.5.2",
+    version = "0.6.0",
     author = "VXNQR",
     description = "Control tower: reads / edits Violet profiles for the dashboard, reports its position. It never follows close / switch / level commands.",
     load = true,
@@ -16,13 +16,14 @@ local HELLO_MS      = 60000
 local HTTP_TIMEOUT  = 15000
 local RETRY_MS      = 10000
 local ROLE          = "tower"                             -- FIXED in this file: the control tower. It NEVER follows finish / switch / level / rest / gather commands, so the server cannot close it.
-local CTL           = 8                                   -- what this script can do, told to the server: 2 = knows the `update` op, 3 = also the `gather` action,
-                                                         -- 4 = also the `tradetest` action; the tower reports its own position (집결 can follow it);
+local CTL           = 9                                   -- what this script can do, told to the server: 2 = knows the `update` op, 3 = also the `gather` action,
+                                                         -- 4 = the tower reports its own position (집결 can follow it);
                                                          -- 5 = also the `dropxfer` action, x / y in the position, and a tower that picks up when told to;
-                                                         -- 6 = dropxfer can also drop meso (through the game's own "how many will you drop" window);
-                                                         -- 7 = reports its meso and its bag (보유 현황)
+                                                         -- 7 = reports its meso and its bag (보유 현황);
                                                          -- 8 = the bag report also counts the items the server lists by name, and says what
-                                                         --     the documented fields tell about an equip (option lines, scrolls that worked)
+                                                         --     the documented fields tell about an equip (option lines, scrolls that worked);
+                                                         -- 9 = Classic World: a character is created without a class (the job is the settings
+                                                         --     profile's business); the trade-window test and the meso drop are gone (not possible)
 local GATHER_RETRY_MS  = 15000                            -- 집결: a channel change / rush is asked again no sooner than this (+ up to GATHER_JITTER_MS)
 local GATHER_JITTER_MS = 5000
 local GATHER_CH_TRIES  = 6                                -- channel changes asked before the worker reports a failure
@@ -41,14 +42,12 @@ local GATHER_RUSH_TRIES = 3                               -- rushes asked before
 -- (core.get_channel_id, map:get_id, core.get_active_sessions); the tower also says role = "tower" (집결 can follow it).
 -- 보유 현황: a game in the field also sends its meso (player:get_meso) with every report, and the part of its bag the dashboard
 -- counts, added up by item id (core.inventory.get_all_items: id, count, name; slots do not matter): the items named "Scroll" and
--- the ids the server asks for. Sent when those counts changed or the server asks. Nothing else of the bag is sent.
+-- the ids / names the server asks for. Sent when those counts changed or the server asks. Nothing else of the bag is sent.
 -- Command `gather` (dashboard: 집결): go to the given channel (core.change_channel) and map (core.rusher.rush); nothing else is changed, no other auto is touched.
--- Command `tradetest` (dashboard: 거래창 시험): ask the tower for a trade, try core.trade.put_item / put_meso once, report the API's answer and
 -- Command `dropxfer` (dashboard: 드롭 이전): walk to the tower's spot and drop the named items (core.inventory.change_slot_position to
 -- slot 0) until none is left; the tower picks them up (core.input.loot). Nothing is dropped while map:get_players() shows a character
--- that is not one of the dashboard's own games. Meso (when asked): the game's own windows are operated like a player does, with core.game_ui
--- (key I opens the item inventory, the meso button, the amount typed with key taps into the "How many will you drop?" box, Enter). No packet is built or sent by this script.
--- cancel the trade. Nothing is accepted and nothing is handed over. The tower only auto-accepts that one character (core.trade.allowlist).
+-- that is not one of the dashboard's own games. Items only: the SDK has no function that drops meso. No packet is built or sent by this script.
+-- Character creation (Classic World): core.autochar.create() without a class; the job the server chose only picks the settings profile.
 local FLEET = PC_ID ~= 0
 local PC_SEND = PC_ID >= 1 and PC_ID or nil               -- the number the server is told (nil: it works the PC out itself)
 local API   = FLEET and "/api/fleet" or "/api/farm"
@@ -192,8 +191,6 @@ local st = {
     g = nil,                               -- 집결 in progress: { id, ch, map, state, why, ch_tries, ch_next, rush_tries, rush_at, failed }
     x = nil,                               -- drop transfer in progress: { id, state, why, n, drops, tx, total0, done }
     loot_until = 0,                        -- tower: pick up what lies nearby until then (set by the server's reply while a drop transfer runs)
-    tt = nil,                              -- trade-window test in progress: { id, step, t0, res, req_n, req_at, open, done }
-    allow_key = nil,                       -- tower: the allowlist this script last set (as one string)
 }
 
 -- Script timers run on the WALL clock (core.get_system_time().epoch, ms). The game's own update time (core.get_update_time) is not
@@ -306,22 +303,6 @@ local function queue_op(op)
     end
 end
 
--- The tower: character names the server allows to open a trade with it (the one being tested); core.trade.allowlist accepts only those.
-local function apply_allow(names)
-    local list, seen = {}, {}
-    for _, n in ipairs(names) do
-        if type(n) == "string" and n ~= "" and not seen[n] and #list < 5 then seen[n] = true; list[#list + 1] = n end
-    end
-    table.sort(list)
-    local key = table.concat(list, "|")
-    if key == st.allow_key then return end
-    if type(core.trade) ~= "table" or type(core.trade.allowlist) ~= "table" then return end
-    pcall(core.trade.allowlist.clear)
-    for _, n in ipairs(list) do pcall(core.trade.allowlist.add, n) end
-    st.allow_key = key
-    log("trade allowlist: " .. (key == "" and "(empty)" or key))
-end
-
 local function post(path, body)
     local t = now_ms()
     if st.inflight and t - st.inflight_at < HTTP_TIMEOUT then return false end
@@ -347,7 +328,6 @@ local function post(path, body)
         if ok and type(data) == "table" and type(data.ops) == "table" then
             for _, op in ipairs(data.ops) do queue_op(op) end
         end
-        if ok and ROLE == "tower" and type(data) == "table" and type(data.allow) == "table" then apply_allow(data.allow) end
         if ok and ROLE == "tower" and type(data) == "table" and data.loot == true then st.loot_until = now_ms() + 15000 end
         if ok and type(data) == "table" and data.wantInv == true then st.inv_want = true end      -- 보유 현황: the server has no bag of this game
         if ok and type(data) == "table" and type(data.invIds) == "table" then                    -- ... and these ids are counted besides the scrolls
@@ -490,10 +470,9 @@ local function send_hello(stage)
             settings[#settings + 1] = p.name
             slist[#slist + 1] = { id = p.id, name = p.name }
         end
-        local ok, classes = pcall(core.autochar.get_classes)
         local body = {
             pc = PC_SEND, current = st.account.id, profiles = profs, proxies = proxies, settingsProfiles = settings, settingsList = slist,
-            classes = ok and classes or {}, stage = stage_name(stage), ctl = CTL, role = ROLE,
+            stage = stage_name(stage), ctl = CTL, role = ROLE,
             profilesCut = (plist and plist[1] and plist[1].truncated) and true or nil,   -- Violet cut the list (more than 512)
         }
         local player = (stage == core.stage.FIELD) and core.object_manager.get_local_player() or nil
@@ -508,11 +487,7 @@ local function send_hello(stage)
     local px = core.game_profiles.proxies()
     for _, p in ipairs(px or {}) do proxies[#proxies + 1] = { id = p.id, name = p.name } end
     for _, p in ipairs(core.profiles.list() or {}) do profiles[#profiles + 1] = p.name end
-    local ok, classes = pcall(core.autochar.get_classes)
-    local body = {
-        current = st.account.id, accounts = accounts, proxies = proxies, profiles = profiles,
-        classes = ok and classes or {}, stage = stage_name(stage),
-    }
+    local body = { current = st.account.id, accounts = accounts, proxies = proxies, profiles = profiles, stage = stage_name(stage) }
     local player = (stage == core.stage.FIELD) and core.object_manager.get_local_player() or nil
     if player and player:is_valid() then body.level = player:get_level() end
     return post(API .. "/hello", body)
@@ -530,10 +505,8 @@ local function send_heartbeat(stage)
     add_where(body, stage)
     local g = st.g
     if g and st.cmd and st.cmd.action == "gather" then body.gather = { id = g.id, st = g.state, why = g.why } end
-    local tt = st.tt
-    if tt and st.cmd and st.cmd.action == "tradetest" then body.tradetest = { id = tt.id, st = tt.step, res = tt.res, open = tt.open } end
     local x = st.x
-    if x and st.cmd and st.cmd.action == "dropxfer" then body.xfer = { id = x.id, st = x.state, why = x.why, n = x.n, drops = x.drops, meso = x.meso, dump = x.dump, step = x.step } end
+    if x and st.cmd and st.cmd.action == "dropxfer" then body.xfer = { id = x.id, st = x.state, why = x.why, n = x.n, drops = x.drops } end
     local sig = add_wealth(body, stage)
     local sent = post(API .. "/report", body)
     if sent and sig then st.inv_sig, st.inv_sent, st.inv_want = sig, now_ms(), false end
@@ -729,16 +702,14 @@ local function create_flow(cmd)
                 report_error("no_slot", "no empty character slot")
                 return
             end
-            if not cmd.class then
-                report_error("bad_class", "server sent no class")
-                return
-            end
-            local ok, err = core.autochar.create({ class = cmd.class })
+            -- Classic World: a new character is a Beginner, there is no class to pick. `class` is left out, so Violet's Auto Char
+            -- uses what its own panel is set to; cmd.class is the server's job choice (= which settings profile plays the character).
+            local ok, err = core.autochar.create()
             if ok then
                 st.create_state = "started"
-                log("creating character, class " .. tostring(cmd.class))
+                log("creating character (job " .. tostring(cmd.class) .. ")")
             else
-                report_error("bad_class", "create failed: " .. tostring(err))
+                report_error("create_failed", "create failed: " .. tostring(err))
             end
             return
         end
@@ -912,52 +883,6 @@ local function play_gather(cmd)
     log("gather: rush to map " .. tostring(map_id) .. " (try " .. tostring(g.rush_tries) .. ")")
 end
 
----------------------------------------------------------------- 거래창 시험 (trade window test): put_item / put_meso on Classic?
-local function tt_try(fn, ...)
-    if type(fn) ~= "function" then return { missing = true, ok = false } end       -- the function does not exist on this client
-    local r = { pcall(fn, ...) }
-    if not r[1] then return { raised = true, ok = false, err = tostring(r[2]):sub(1, 160) } end
-    return { ok = r[2] == true, err = r[3] ~= nil and tostring(r[3]):sub(1, 160) or nil }
-end
-
-local function tt_end(s, step, why)
-    s.step, s.done = step, true
-    if why then s.res.reason = { ok = false, err = why } end
-    if type(core.trade) == "table" and type(core.trade.is_open) == "function" and core.trade.is_open() then
-        s.res.cancel = tt_try(core.trade.cancel)                                    -- the test never completes a trade
-    end
-    log("tradetest " .. step .. (why and (": " .. why) or ""))
-end
-
-local function play_tradetest(cmd)
-    if type(core.trade) ~= "table" then return end
-    local s = st.tt
-    if not s or s.id ~= cmd.id then
-        s = { id = cmd.id, step = "start", t0 = now_ms(), res = {}, req_n = 0, req_at = -1e9, open = false }
-        st.tt = s
-    end
-    if s.done then return end
-    local t = now_ms()
-    s.open = core.trade.is_open() and true or false
-    if t - s.t0 > 60000 then return tt_end(s, "timeout", "timeout") end
-    if s.step == "start" then
-        if s.open then s.step = "open"; return end
-        if t - s.req_at < 8000 then return end
-        if s.req_n >= 3 then return tt_end(s, "failed", "trade_not_opened") end
-        s.req_n, s.req_at = s.req_n + 1, t
-        s.res.request = tt_try(core.trade.request, cmd.target)
-        log("tradetest: trade request to " .. tostring(cmd.target) .. " (try " .. tostring(s.req_n) .. ")")
-    elseif s.step == "open" then
-        if not s.open then return tt_end(s, "failed", "trade_closed") end
-        s.res.item = tt_try(core.trade.put_item, cmd.tab, cmd.pos, cmd.count)
-        if cmd.meso and cmd.meso > 0 then s.res.meso = tt_try(core.trade.put_meso, cmd.meso) end
-        s.step, s.wait_at = "check", t
-    elseif s.step == "check" then
-        if t - s.wait_at < 2500 then return end          -- the window answers a moment later
-        tt_end(s, "done")
-    end
-end
-
 ---------------------------------------------------------------- 드롭 이전 (dropxfer): drop the named items on the tower's spot
 local XF_DROP_MS  = 900                                  -- one drop request per this long
 local XF_REACH_MS = 40000                                -- walking to the tower's spot may take this long
@@ -991,167 +916,6 @@ local function xf_scan(items)
         end
     end
     return first, total
-end
-
--- ---- meso: there is no SDK function that drops meso, so the game's own windows are used (core.game_ui), like a player would.
--- As few calls as possible, one per pass, and until the first drop went through each step is ANNOUNCED first (console line + the
--- step name in the report) and carried out some seconds later: if the game closes on a call, the last step named is the one.
-local XF_SLOW_MS, XF_FAST_MS = 6000, 500
-
-local function xf_call(obj, name, ...)                   -- obj:name(...) that never raises; nil when it cannot be called
-    local f = obj and obj[name]
-    if type(f) ~= "function" then return nil end
-    local ok, a = pcall(f, obj, ...)
-    if ok then return a end
-    return nil
-end
-
-local function xf_ui(name, ...)                          -- core.game_ui.name(...) that never raises
-    local f = core.game_ui[name]
-    if type(f) ~= "function" then return nil end
-    local ok, a = pcall(f, ...)
-    if ok then return a end
-    return nil
-end
-
--- what was found, for the dashboard (sent only when the meso drop gives up): the windows by kind / type / artwork / size. No control is read here.
-local function xf_dump(m)
-    local out = {}
-    for i, w in ipairs(xf_ui("get_windows") or {}) do
-        if i > 20 then break end
-        local size, wp = xf_call(w, "get_size") or {}, xf_call(w, "get_position") or {}
-        out[#out + 1] = tostring(xf_call(w, "get_kind")) .. " ui=" .. tostring(xf_call(w, "get_ui_type")) .. " res=" .. tostring(xf_call(w, "get_resource_path"))
-            .. " at " .. tostring(wp.x) .. "," .. tostring(wp.y) .. " " .. tostring(size.width) .. "x" .. tostring(size.height)
-    end
-    out[#out + 1] = "inventory found: " .. tostring(m.invw ~= nil) .. " · buttons: " .. tostring(m.btn_info or "-") .. " · focus after click: " .. tostring(m.focus_info or "-")
-    return string.sub(table.concat(out, "\n"), 1, 3500)
-end
-
-local function xf_fail_dump(x, why)
-    x.dump = xf_dump(x.m or {})
-    return xf_end(x, "failed", why)
-end
-
-local function xf_meso(x, cmd, player, t)
-    if type(core.game_ui) ~= "table" or type(core.game_ui.find_window) ~= "function" or type(core.game_ui.get_focused_control) ~= "function"
-        or type(player.get_meso) ~= "function" then
-        return xf_end(x, "failed", "no_api")
-    end
-    local okb, bal = pcall(player.get_meso, player)
-    if not okb or type(bal) ~= "number" then return end
-    local m = x.m
-    if not m then
-        m = { start = bal, tries = 0, inv_tries = 0, phase = "inv", next_at = 0 }
-        x.m = m
-    end
-    x.meso = math.max(0, m.start - bal)                  -- what left the purse so far
-    x.state, x.why = "dropping", nil
-    local unit = type(cmd.unit) == "number" and cmd.unit >= 1 and math.floor(cmd.unit) or 10000
-    local left = bal - (type(cmd.keep) == "number" and cmd.keep > 0 and math.floor(cmd.keep) or 0)
-    if m.phase ~= "wait" and left <= 0 then return xf_end(x, "done") end
-    if t < m.next_at then return end
-    local gap = m.ok_once and XF_FAST_MS or XF_SLOW_MS
-    if not m.ok_once and m.announced ~= m.phase then      -- say it first, do it one gap later
-        m.announced = m.phase
-        x.step = m.phase
-        m.next_at = t + gap
-        log("dropxfer meso: next step = " .. m.phase)
-        return
-    end
-    m.next_at = t + XF_FAST_MS
-    x.step = m.phase
-    local function go(phase) m.phase, m.announced = phase, nil end
-
-    if m.phase == "inv" then                             -- the item inventory window
-        local w = xf_ui("find_window", { kind = "ui_window", resource = "Item" })
-        local size = w and xf_call(w, "get_size") or nil
-        if w and type(size) == "table" and type(size.height) == "number" then
-            m.invw, m.inv_h = w, size.height
-            return go("focus0")
-        end
-        m.inv_tries = m.inv_tries + 1
-        if m.inv_tries > 3 then return xf_fail_dump(x, "no_inventory") end
-        return go("key")
-    elseif m.phase == "key" then
-        pcall(core.input.press_key, 0x49)                -- I: the item inventory (the game's default key)
-        return go("inv")
-    elseif m.phase == "focus0" then                      -- which text box has the keyboard BEFORE the click (the chat box, if someone is typing)
-        if xf_call(m.invw, "is_valid") ~= true then m.invw = nil; return go("inv") end
-        local f = xf_ui("get_focused_control")
-        m.f0 = f and xf_call(f, "get_handle") or nil
-        return go(m.btn_done and "click" or "button")
-    elseif m.phase == "button" then                      -- the coin button: the button in the bottom-left corner of the inventory
-        local wp, n = xf_call(m.invw, "get_position"), 0
-        for _, c in ipairs(xf_call(m.invw, "find_controls", { type = "button" }) or {}) do
-            n = n + 1
-            local p = xf_call(c, "get_position")
-            if not m.btn and type(p) == "table" and type(p.x) == "number" and type(p.y) == "number" then
-                local cands = { p }
-                if type(wp) == "table" and type(wp.x) == "number" then cands[2] = { x = p.x - wp.x, y = p.y - wp.y } end
-                for _, r in ipairs(cands) do
-                    if r.x >= 0 and r.x <= 45 and r.y >= m.inv_h - 45 and r.y <= m.inv_h then m.btn = c end
-                end
-            end
-        end
-        m.btn_done, m.btn_info = true, tostring(n) .. " found, coin " .. (m.btn and "matched" or "not matched")
-        return go("click")
-    elseif m.phase == "click" then
-        if m.btn and xf_call(m.btn, "is_valid") == true then xf_call(m.btn, "click")
-        else xf_call(m.invw, "click_at", 13, m.inv_h - 14) end   -- no such control: the window draws the coin itself
-        m.focus_tries = 0
-        return go("focus1")
-    elseif m.phase == "focus1" then                      -- the amount box: the text box that got the keyboard AFTER the click
-        local f = xf_ui("get_focused_control")
-        local h, kind = f and xf_call(f, "get_handle") or nil, f and xf_call(f, "get_type") or nil
-        m.focus_info = tostring(kind) .. (h ~= nil and h == m.f0 and " (same as before)" or "")
-        if f and kind == "edit" and h ~= nil and h ~= m.f0 and xf_call(f, "is_read_only") ~= true then
-            m.edit = f
-            return go("type")
-        end
-        m.focus_tries = m.focus_tries + 1                -- never typed into a box that already had the keyboard, or into nothing
-        if m.focus_tries >= 3 then return xf_fail_dump(x, "no_meso_prompt") end
-        return
-    elseif m.phase == "type" then                        -- typed like a player (core.input.press_key): Backspace until the box is empty, then the digits
-        if not m.keys then
-            m.amount = tostring(math.min(unit, left))
-            m.keys, m.key_i = {}, 0
-            for _ = 1, 12 do m.keys[#m.keys + 1] = 0x08 end
-            for i = 1, #m.amount do m.keys[#m.keys + 1] = 0x30 + tonumber(string.sub(m.amount, i, i)) end
-        end
-        m.key_i = m.key_i + 1
-        m.next_at = t + 150                              -- one key per pass
-        if m.key_i <= #m.keys then
-            pcall(core.input.press_key, m.keys[m.key_i])
-            return
-        end
-        m.keys = nil
-        return go("check")
-    elseif m.phase == "check" then                       -- the box must show exactly the amount, or nothing is confirmed
-        local text = string.gsub(tostring(xf_call(m.edit, "get_text") or ""), "[,%s]", "")
-        m.focus_info = tostring(m.focus_info) .. " text='" .. string.sub(text, 1, 16) .. "' wanted " .. tostring(m.amount)
-        if text ~= m.amount then
-            pcall(core.input.press_key, 0x1B)            -- Esc: close the prompt
-            return xf_fail_dump(x, "meso_prompt")
-        end
-        return go("enter")
-    elseif m.phase == "enter" then
-        pcall(core.input.press_key, 0x0D)                -- Enter = OK
-        m.before, m.sent_at, m.edit = bal, t, nil
-        m.next_at = t + XF_FAST_MS
-        return go("wait")
-    elseif m.phase == "wait" then
-        m.next_at = t + XF_FAST_MS
-        if bal < m.before then
-            m.ok_once, m.tries = true, 0
-            x.drops = x.drops + 1
-            x.meso = math.max(0, m.start - bal)
-            return go("focus0")
-        end
-        if t - m.sent_at < 4000 then return end
-        m.tries = m.tries + 1
-        if m.tries >= 3 then return xf_fail_dump(x, "meso_refused") end
-        return go("focus0")
-    end
 end
 
 local function play_dropxfer(cmd)
@@ -1208,13 +972,7 @@ local function play_dropxfer(cmd)
     local it, total = xf_scan(cmd.items)
     x.total0 = x.total0 or total
     x.n = x.total0 - total                               -- what left the bag so far
-    if not it then
-        if cmd.meso == true then
-            x.next_at = t + 250
-            return xf_meso(x, cmd, player, t)
-        end
-        return xf_end(x, "done")
-    end
+    if not it then return xf_end(x, "done") end
     local key = tostring(it.tab_id) .. ":" .. tostring(it.position) .. ":" .. tostring(it.count)
     if key == x.last_key then
         x.same = x.same + 1
@@ -1258,7 +1016,6 @@ local function act(stage)
     if a ~= "finish" then st.finishing = false end
     if a ~= "switch" then st.sw_sent = nil end
     if a ~= "gather" and st.g then gather_end() end
-    if a ~= "tradetest" and st.tt and not st.tt.done then tt_end(st.tt, "failed", "stopped") end
     if a ~= "dropxfer" and st.x and not st.x.done then xf_end(st.x, "failed", "stopped") end
     if a == "finish" then
         do_finish(cmd)
@@ -1269,8 +1026,6 @@ local function act(stage)
         elseif stage == core.stage.FIELD then play_field(cmd) end
     elseif a == "gather" then
         if stage == core.stage.FIELD then play_gather(cmd) end      -- any other stage (loading, login, cash shop): wait
-    elseif a == "tradetest" then
-        if stage == core.stage.FIELD then play_tradetest(cmd) end
     elseif a == "dropxfer" then
         if stage == core.stage.FIELD then play_dropxfer(cmd) end
     end
