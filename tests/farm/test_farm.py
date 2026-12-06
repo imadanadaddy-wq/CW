@@ -138,63 +138,90 @@ class TwentyOneRunTest(unittest.TestCase):
     def rep(self, event, **kw):
         return self.store.report({"account": 1, "event": event, **kw})["cmd"]
 
-    def test_run_is_pinned_and_holds_at_21(self):
+    def to_ready(self):
         a = self.store.s["accounts"]["1"]
         self.assertEqual(a["state"], "WAIT")
         self.t += 73 * H
-        cmd = self.rep("heartbeat", level=15, charName="MAIN", stage="FIELD")
-        self.assertEqual(a["state"], "ON")
-        self.assertEqual(a["mainChar"], "MAIN")
-        self.assertEqual((cmd["action"], cmd["target"], cmd["needCreate"]), ("level", 21, True))
-        self.assertIn(cmd["class"], CLASSES)                                      # one of the four jobs (no magician in the list)
+        return a, self.rep("heartbeat", level=15, charName="MAIN", stage="FIELD")
+
+    def test_three_runs_slot2_slot3_then_the_first_character_then_complete(self):
+        a, cmd = self.to_ready()
+        self.assertEqual((a["state"], a["mainChar"], a["mainClass"]), ("ON", "MAIN", "전사"))
+        self.assertEqual((cmd["action"], cmd["target"], cmd["needCreate"], cmd["quests"]), ("level", 22, True, []))
+        self.assertIn(cmd["class"], CLASSES)
         pinned = cmd["class"]
-        self.assertEqual(cmd["profile"], pinned)
         self.rep("char_created", charName="ALT1", **{"class": "궁수" if pinned != "궁수" else "전사"})
         self.assertEqual(a["class"], pinned)                                       # a different class report cannot move the run
-        for lv in (5, 20):
-            cmd = self.rep("heartbeat", level=lv, charName="ALT1", stage="FIELD")
-            self.assertEqual((cmd["action"], cmd["class"], cmd["target"]), ("level", pinned, 21))
-        self.rep("heartbeat", level=300, charName="MAIN", stage="FIELD")           # the main's level never ends the run
-        self.assertTrue(a["run"])
-        cmd = self.rep("heartbeat", level=21, charName="ALT1", stage="FIELD")
-        self.assertFalse(a["runDone"])                                            # run 1 of 2: the next one starts by itself (slot 3)
-        self.assertEqual((a["runs"], a["run"]["n"], a["charName"]), (1, 2, None))
-        self.assertEqual((cmd["action"], cmd["needCreate"], cmd["target"]), ("level", True, 21))
-        self.assertEqual(self.rep("heartbeat", level=21, charName="ALT1", stage="FIELD")["action"], "level")   # the old character's level ends nothing
-        self.assertEqual(a["run"]["n"], 2)
+        self.assertEqual(self.rep("heartbeat", level=21, charName="ALT1", stage="FIELD")["target"], 22)
+        self.rep("heartbeat", level=300, charName="MAIN", stage="FIELD")           # another character's level never ends the run
+        self.assertEqual(a["run"]["n"], 1)
+        cmd = self.rep("heartbeat", level=22, charName="ALT1", stage="FIELD")      # run 1 (slot 2) done -> run 2 starts by itself
+        self.assertEqual((a["runs"], a["run"]["n"], cmd["needCreate"]), (1, 2, True))
         self.rep("char_created", charName="ALT2")
-        cmd = self.rep("heartbeat", level=21, charName="ALT2", stage="FIELD")
-        self.assertTrue(a["runDone"])                                             # 2 of 2: slots full, holds
-        self.assertIsNone(a["run"])
-        self.assertEqual(a["runs"], 2)
-        self.assertNotEqual(cmd["action"], "level")
-        self.assertEqual(a["mainChar"], "MAIN")
+        cmd = self.rep("heartbeat", level=22, charName="ALT2", stage="FIELD")      # run 2 (slot 3) done -> run 3: the first character
+        self.assertEqual((a["run"]["n"], a["run"].get("main"), cmd["needCreate"], cmd["charName"], cmd["class"]), (3, True, False, "MAIN", "전사"))
+        self.assertEqual(self.rep("heartbeat", level=21, charName="MAIN", stage="FIELD")["action"], "level")
+        cmd = self.rep("heartbeat", level=22, charName="MAIN", stage="FIELD")
+        self.assertEqual((a["state"], a["runs"], a["mainDone"], a["run"]), ("COMPLETE", 3, True, None))
+        self.assertNotEqual(cmd["action"], "level")                                # COMPLETE is not played
 
-    def test_one_run_per_account_holds_after_the_first(self):
+    def test_each_finished_run_leaves_a_statistic(self):
+        st = self.store.s["stats"]
+        self.assertEqual([(r["kind"], r["cls"]) for r in st], [("new", "전사")])        # the New run of setUp (MAIN, 전사) to 15
+        a, cmd = self.to_ready()
+        self.rep("char_created", charName="ALT1")
+        self.store.note_meso(a, 1000)                                              # the first meso after the start = the start value
+        self.t += 2 * H
+        self.store.note_meso(a, 51000)
+        self.rep("heartbeat", level=22, charName="ALT1", stage="FIELD")
+        r = st[-1]
+        self.assertEqual((r["kind"], r["cls"], r["n"], r["main"], r["meso0"], r["meso1"], r["t1"] - r["t0"]), ("r21", cmd["class"], 1, False, 1000, 51000, 2 * H))
+        from fleet import Fleet
+        v = Fleet(self.store)._stats_view()
+        job = next(j for j in v["jobs"] if j["cls"] == cmd["class"])
+        self.assertEqual((job["r21"]["n"], job["r21"]["mesoAvg"], v["total"]), (1, 50000, 2))
+
+    def test_the_quests_have_to_be_completed_too(self):
+        self.store.update_settings({"runQuests": [1001, "1002", "x", -5]})
+        self.assertEqual(self.store.s["settings"]["runQuests"], [1001, 1002])
+        a, cmd = self.to_ready()
+        self.assertEqual(cmd["quests"], [1001, 1002])
+        self.rep("char_created", charName="ALT1")
+        self.rep("heartbeat", level=22, charName="ALT1", stage="FIELD", quests={"1001": 2, "1002": 1})
+        self.assertEqual(a["run"]["n"], 1)                                         # 22 but one quest still in progress: keeps playing
+        self.rep("heartbeat", level=23, charName="ALT1", stage="FIELD", quests={"1001": 2, "1002": 2})
+        self.assertEqual((a["runs"], a["run"]["n"]), (1, 2))
+
+    def test_complete_goes_back_to_ready_by_hand_and_starts_three_new_character_runs(self):
         self.store.update_settings({"runsPerAccount": 1})
-        a = self.store.s["accounts"]["1"]
-        self.t += 73 * H
-        self.rep("heartbeat", level=15, charName="MAIN", stage="FIELD")
-        self.rep("char_created", charName="ALT1")
-        self.rep("heartbeat", level=21, charName="ALT1", stage="FIELD")
-        self.assertTrue(a["runDone"])
-        self.assertEqual(a["runs"], 1)
+        a, cmd = self.to_ready()
+        self.assertIn("error", self.store.account_action({"id": 1, "action": "ready_again"}))   # only from COMPLETE
+        self.assertEqual((cmd["needCreate"], cmd["charName"]), (False, "MAIN"))
+        self.rep("heartbeat", level=22, charName="MAIN", stage="FIELD")            # (runsPerAccount 1: the only run is the first character)
+        self.assertEqual(a["state"], "COMPLETE")
+        self.store.update_settings({"runsPerAccount": 3})
+        self.assertEqual(self.store.account_action({"id": 1, "action": "ready_again"}), {"ok": True})
+        self.assertEqual((a["state"], a["runs"], a["mainChar"]), ("ON", 0, None))
+        for n in (1, 2, 3):                                                        # the characters were deleted by hand: all three are new
+            cmd = self.rep("heartbeat", level=1, charName="X", stage="FIELD")
+            self.assertEqual((a["run"]["n"], cmd["needCreate"]), (n, True))
+            self.rep("char_created", charName=f"N{n}")
+            self.rep("heartbeat", level=22, charName=f"N{n}", stage="FIELD")
+        self.assertEqual(a["state"], "COMPLETE")
 
-    def test_next_run_picks_again_and_needs_ready(self):
-        a = self.store.s["accounts"]["1"]
-        self.assertIn("error", self.store.account_action({"id": 1, "action": "next_run"}))   # still WAIT
-        self.t += 73 * H
-        self.rep("heartbeat", level=15, charName="MAIN", stage="FIELD")
-        self.rep("char_created", charName="ALT1")
-        self.rep("heartbeat", level=21, charName="ALT1", stage="FIELD")
-        self.rep("char_created", charName="ALT2")
-        self.rep("heartbeat", level=21, charName="ALT2", stage="FIELD")
-        self.assertTrue(a["runDone"])
-        self.assertEqual(self.store.account_action({"id": 1, "action": "next_run"}), {"ok": True})
-        cmd = self.rep("heartbeat", level=21, charName="ALT2", stage="FIELD")
-        self.assertEqual((cmd["action"], cmd["needCreate"], cmd["target"]), ("level", True, 21))
-        self.assertEqual(a["run"]["n"], 3)
-
+    def test_an_old_holding_account_becomes_complete_and_old_settings_move_to_the_new_terms(self):
+        import json
+        self.store.s["accounts"]["1"].update(state="ON", runDone=True)
+        self.store.s["settings"].update(runTarget=21, runsPerAccount=2, waitDayMinMinutes=120)
+        self.store.s["settings"].pop("termsV")
+        b = FarmStore(None, clock=lambda: self.t)
+        data = json.loads(json.dumps(self.store.s))
+        import tempfile, os
+        path = os.path.join(tempfile.mkdtemp(), "s.json")
+        open(path, "w").write(json.dumps(data))
+        b = FarmStore(path, clock=lambda: self.t)
+        st = b.s["settings"]
+        self.assertEqual((b.s["accounts"]["1"]["state"], st["runTarget"], st["runsPerAccount"], st["waitDayMinMinutes"]), ("COMPLETE", 22, 3, 60))
 
 if __name__ == "__main__":
     unittest.main()

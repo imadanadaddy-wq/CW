@@ -882,7 +882,9 @@ class Views(unittest.TestCase):
         main = fl.public_state("main")
         self.assertEqual(main["leveling"]["top"], [{"login": "user0@mail.com", "seat": "1-1", "level": 7}])
         self.assertEqual(main["soonOn"]["top"], [{"login": "user1@mail.com", "until": clock.t + 5 * HOUR}])
-        self.assertEqual(main["summary"]["accounts"], {"NEW": 1, "lv": 1, "WAIT": 1, "ON": 0, "ERR": 0})
+        self.assertEqual(main["summary"]["accounts"], {"NEW": 2, "WAIT": 1, "ON": 0, "CPL": 0, "ERR": 0})      # by State only (a NEW account leveling is NEW)
+        farm.s["accounts"]["102"].update(state="COMPLETE")
+        self.assertEqual(fl.public_state("main")["summary"]["accounts"]["CPL"], 1)
 
     def test_state_response_etag_ignores_the_clock_and_cache_follows_actions(self):
         farm, fl, clock = make()

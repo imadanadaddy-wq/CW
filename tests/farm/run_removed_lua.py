@@ -40,4 +40,13 @@ g.lua.execute("W.stage = 1; core.autochar.create = function() return false, 'mod
 g.run(12)
 err = [b for b in g.bodies() if b.get("event") == "error"]
 check(err and err[0].get("code") == "create_failed" and "module not ready" in err[0].get("msg", ""), "a refused create is reported as create_failed (never as bad_class)")
+# 21 run: the quest ids the server names are read with core.quester and their state is in every heartbeat
+g = Game(cmd={"action": "level", "needCreate": False, "class": "궁수", "profile": "궁수", "charName": "Kim", "target": 22, "quests": [1001, 1002]})
+g.lua.execute("core.quester = { get_quest_state = function(id) if id == 1001 then return 2 end return 1 end }")
+g.run(12)
+qs = [b.get("quests") for b in g.beats() if "quests" in b]
+check(qs and qs[-1] == {"1001": 2, "1002": 1}, f"quest states are reported for the named ids ({qs[-1:] if qs else qs})")
+g = Game(cmd={"action": "level", "needCreate": False, "class": "궁수", "profile": "궁수", "charName": "Kim", "target": 15, "quests": []})
+g.run(12)
+check(not any("quests" in b for b in g.beats()), "no quest ids: no quest part in the report")
 raise SystemExit(0 if ns["ok_all"] else 1)

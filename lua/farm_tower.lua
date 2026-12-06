@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Tower",
-    version = "0.6.0",
+    version = "0.6.1",
     author = "VXNQR",
     description = "Control tower: reads / edits Violet profiles for the dashboard, reports its position. It never follows close / switch / level commands.",
     load = true,
@@ -48,6 +48,7 @@ local GATHER_RUSH_TRIES = 3                               -- rushes asked before
 -- slot 0) until none is left; the tower picks them up (core.input.loot). Nothing is dropped while map:get_players() shows a character
 -- that is not one of the dashboard's own games. Items only: the SDK has no function that drops meso. No packet is built or sent by this script.
 -- Character creation (Classic World): core.autochar.create() without a class; the job the server chose only picks the settings profile.
+-- 21 run: when the server names quest ids, each heartbeat says their state (core.quester.get_quest_state), nothing else about quests.
 local FLEET = PC_ID ~= 0
 local PC_SEND = PC_ID >= 1 and PC_ID or nil               -- the number the server is told (nil: it works the PC out itself)
 local API   = FLEET and "/api/fleet" or "/api/farm"
@@ -507,6 +508,21 @@ local function send_heartbeat(stage)
     if g and st.cmd and st.cmd.action == "gather" then body.gather = { id = g.id, st = g.state, why = g.why } end
     local x = st.x
     if x and st.cmd and st.cmd.action == "dropxfer" then body.xfer = { id = x.id, st = x.state, why = x.why, n = x.n, drops = x.drops } end
+    -- 21 run: the quests the server named (cmd.quests) and their state now (core.quester.get_quest_state: 2 = completed); the run
+    -- ends only at the target level with all of them completed. The quests themselves are the settings profile's job.
+    local c = st.cmd
+    if stage == core.stage.FIELD and c and type(c.quests) == "table" and #c.quests > 0 and type(core.quester) == "table"
+            and type(core.quester.get_quest_state) == "function" then
+        local q = {}
+        for i = 1, math.min(#c.quests, 10) do
+            local id = c.quests[i]
+            if type(id) == "number" then
+                local ok, v = pcall(core.quester.get_quest_state, id)
+                if ok and type(v) == "number" then q[tostring(id)] = v end
+            end
+        end
+        body.quests = q
+    end
     local sig = add_wealth(body, stage)
     local sent = post(API .. "/report", body)
     if sent and sig then st.inv_sig, st.inv_sent, st.inv_want = sig, now_ms(), false end

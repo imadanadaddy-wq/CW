@@ -38,7 +38,7 @@ try:
         pg.on("dialog", lambda d: (dialogs.append(d.message), d.accept()))
         pg.add_init_script(f"localStorage.setItem('proxycheck-token','{TOKEN}')")
         pg.goto(BASE + "/")
-        check([t.inner_text().strip() for t in pg.locator(".tab").all()] == ["MAIN", "스케줄", "PROFILE", "MESO"], "the four screens are MAIN / 스케줄 / PROFILE / MESO")
+        check([t.inner_text().strip() for t in pg.locator(".tab").all()] == ["MAIN", "스케줄", "PROFILE", "MESO", "통계"], "the screens are MAIN / 스케줄 / PROFILE / MESO / 통계")
         check(pg.title() == "Hyeong dash" and "Hyeong dash" in pg.inner_text(".brand") and pg.inner_text("#page-title") == "MAIN", "the dashboard is called Hyeong dash")
         imgs = pg.evaluate("Array.from(document.images).filter((i) => i.offsetParent !== null).map((i) => [i.getAttribute('src'), i.complete && i.naturalWidth > 0])")
         check({"/logo.png", "/hyeong.png", "/meso.png"} <= {s for s, ok in imgs} and all(ok for s, ok in imgs), f"the Violet mark, the owner's symbol and the meso icon load ({imgs})")
@@ -105,7 +105,7 @@ try:
         check("가동" in pg.inner_text("#group-detail"), "프록시 교체: the group runs again with the new proxy")
         # account ban -> drop, delete banned, fill
         # account ban -> ban chain: the group is held (attention tab), its proxy quarantined for 7 days
-        dialogs.clear(); pg.click('#group-detail [data-act="ban"][data-login="user1@mail.com"]'); pg.wait_for_selector("#group-detail:has-text('주의 (멈춤')")
+        dialogs.clear(); pg.click('#group-detail [data-act="ban"][data-login="user1@mail.com"]'); pg.wait_for_selector("#group-detail:has-text('멈춤 (밴 관리')")
         check(len(dialogs) == 1 and "7일 격리" in dialogs[0], "계정 밴: the confirm says what will happen (held, proxy quarantined)")
         pg.wait_for_selector("#nav-attention:text-is('1')"); pg.wait_for_selector("#nav-attention2:text-is('1')"); check(True, "PROFILE and its 밴 관리 tab show how many groups are held")
         pg.click('#group-detail [data-act="to_attention"]'); pg.wait_for_selector("#att-groups .att-g")
@@ -176,9 +176,17 @@ try:
         rail = [c.inner_text().split("\n")[0] for c in pg.locator("#main-rail .cell").all()]
         check(rail == ["타워", "워커", "컴퓨터", "세션"], f"MAIN: the status rail is tower / workers / computers / sessions ({rail})")
         prog = pg.inner_text("#main-prog").replace("\n", " ")
-        check("진척도" in prog and "계정 6개" in prog and all(k in prog for k in ("NEW", "레벨링", "WAIT", "READY")) and pg.locator("#main-prog .key.em").count() == 2, "MAIN: progress shows the account states, WAIT and READY set large")
+        check("진척도" in prog and "계정 6개" in prog and all(k in prog for k in ("NEW", "WAIT", "READY", "COMPLETE", "New run", "Ready waiting", "21 run")) and pg.locator("#main-prog .key.em").count() == 2, "MAIN: progress shows the States (WAIT and READY large) and the Runs playing now")
+        pg.wait_for_selector("#main-grid .gt")
+        check(pg.locator("#main-grid .gt").count() == 2 and pg.locator("#main-grid .gt .gb i").count() == 6, "MAIN › 그룹 한눈에: one tile per group, one bar per account")
+        pg.click('#grid-filter [data-gf="problem"]'); pg.wait_for_selector("#grid-head:has-text('/ 2')")
+        bad_n = pg.locator("#main-grid .gt").count()
+        pg.click('#grid-filter [data-gf="all"]')
+        pg.locator("#main-grid .gt").first.click(); pg.wait_for_selector("#sub-groups:visible"); pg.wait_for_selector("#group-detail:not([hidden])")
+        check(True, f"그룹 한눈에: the problem filter works ({bad_n} shown) and a tile opens the group in PROFILE › 그룹")
+        pg.click('button[data-view="main"]'); pg.wait_for_selector("#main-rail .cell")
         check(pg.locator("#main-pcs .pc-card").count() == 1 and pg.locator("#main-pcs .sq").count() == 2, "MAIN: 1 PC card with 2 session squares")
-        check(pg.locator("#view-main .panel").count() == 1 and pg.locator("#view-main #gather-box, #view-main #lv-list, #view-main #farm-settings, #view-main .farm-card").count() == 0,
+        check(pg.locator("#view-main .panel").count() == 2 and pg.locator("#view-main #gather-box, #view-main #lv-list, #view-main #farm-settings, #view-main .farm-card").count() == 0,
               "MAIN: nothing else (no gather, lists, settings or per-account cards)")
         check("컴퓨터 1대 중 1대 켜짐" in pg.inner_text("#page-sub"), "MAIN: the line under the title says how many computers and workers are on")
         shot(pg, "main")
@@ -437,6 +445,9 @@ try:
         pg.click('[data-sub="groupv"]'); pg.wait_for_selector("#gv-list table, #gv-list .fkv")
         gvt = pg.inner_text("#sub-groupv")
         check("그룹 수익" in gvt and ("합계" in gvt or "그룹이 없어요" in gvt) and pg.locator("#gv-chart svg, #gv-chart .fkv").count() >= 1, "MESO › 그룹 수익: groups with their value and a per-day chart")
+        pg.click('.tab[data-view="stats"]'); pg.wait_for_selector("#stat-recent table, #stat-recent .fkv")
+        check(pg.locator("#view-stats").is_visible() and "직업별 21 run" in pg.inner_text("#view-stats"), "통계: the per-job screen opens")
+        pg.click('.tab[data-view="meso"]')
         pg.click('[data-sub="wealth"]'); pg.wait_for_selector("#wl-chars tbody tr")
         check(pg.locator("#wl-sum .wl-card.gold").count() == 3 and pg.locator('#wl-sum img[src="/meso.png"]').count() == 1 and pg.locator('#wl-sum img[src="/scroll.png"]').count() == 1
               and pg.locator('#wl-items tr[data-id="2040002"] img[src="/scroll.png"]').count() == 1 and "메소 200만" in pg.inner_text("#page-sub"), "MESO: the meso pouch and scroll icons are used, and the title line carries the totals")

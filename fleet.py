@@ -326,7 +326,7 @@ class Fleet:
         return None, None
 
     def _runnable(self, a) -> bool:
-        return bool(a) and a["enabled"] and a["state"] not in ("BANNED", "ERROR") and not a.get("runDone")
+        return bool(a) and a["enabled"] and a["state"] not in ("BANNED", "ERROR", "COMPLETE") and not a.get("runDone")
 
     # -------- daily hours (owner rule 4). The shift plan only says WHOSE block it is; how long an account may play per UTC day is
     # decided here: WAIT about 2-3 h, READY (21-run) at most 8 h, and 1-2 h more right after reaching the target level. Play time is
@@ -345,9 +345,24 @@ class Fleet:
         if self._tail_on(a, now):
             return None
         if a["state"] == "WAIT":
-            lo, hi = st["waitDayMinMinutes"], max(st["waitDayMinMinutes"], st["waitDayMaxMinutes"])
-            return int((lo + (hi - lo) * day_fraction(self.f["seed"], login, self._day(now))) * 60_000)
+            return self._wait_cap(login, now)
+        if a["state"] == "NEW":                              # New run: what the group's Ready-waiting accounts leave of the day, 8 h at least
+            slot, _ = self._find_member(login)
+            others = [m for m in (slot["members"] if slot else []) if m and m != login]
+            used = 0
+            for m in others:
+                b = self._acct(m)
+                if b is None or not self._runnable(b) or (self.f["roster"].get(m) or {}).get("bad"):
+                    continue
+                used += self._wait_cap(m, now) if b["state"] == "WAIT" else int(st["readyDayHours"] * HOUR)
+            free = 24 * HOUR - used if others else int(st["readyDayHours"] * HOUR)
+            return int(max(st["readyDayHours"] * HOUR, min(free, st.get("newDayMaxHours", 16) * HOUR)))
         return int(st["readyDayHours"] * HOUR)
+
+    def _wait_cap(self, login: str, now: int) -> int:
+        st = self.farm.s["settings"]
+        lo, hi = st["waitDayMinMinutes"], max(st["waitDayMinMinutes"], st["waitDayMaxMinutes"])
+        return int((lo + (hi - lo) * day_fraction(self.f["seed"], login, self._day(now))) * 60_000)
 
     def _played(self, a: dict, now: int) -> int:
         return int(a.get("dayMs") or 0) if a.get("dayN") == self._day(now) else 0
@@ -360,6 +375,8 @@ class Fleet:
         last = a.get("dayAt")
         if last and 0 < now - last <= PLAY_GAP_MS and a["activity"] in ("leveling", "resting"):
             a["dayMs"] = int(a.get("dayMs") or 0) + (now - last)
+            if a["activity"] == "leveling" and a.get("statKind"):
+                a["statPlay"] = int(a.get("statPlay") or 0) + (now - last)      # 통계: play time of the run
         a["dayAt"] = now
         self._day_rules(a, now)
 
@@ -936,7 +953,7 @@ class Fleet:
                     for label in [k for k, q in self.f["proxyQ"].items() if q.get("by") == login]:
                         del self.f["proxyQ"][label]
                     if a and a["state"] in ("BANNED", "ERROR"):
-                        if a.get("run") or a.get("runDone") or a.get("mainChar"):
+                        if a.get("run") or a.get("runs") or a.get("mainChar"):
                             a.update(state="ON", activity="idle", fails=0, note="")      # it was READY: its run (and the run's class) stay
                         else:
                             self.farm._fresh(a)
@@ -1621,6 +1638,9 @@ class Fleet:
         login = self._pc_login(aid) or (a["name"] if a else "")
         if login:
             self.hold.note(aid, body, "worker", login, now)
+        m = body.get("meso")
+        if a is not None and isinstance(m, int) and not isinstance(m, bool) and 0 <= m < 10 ** 13:
+            self.farm.note_meso(a, m)
 
     def items_set(self, body: dict) -> dict:
         with self.farm._lock:
@@ -2765,9 +2785,11 @@ class Fleet:
             m["acctId"] = a["id"]
         run = a.get("run") or a.get("lastRun")
         if run:
-            m["run"] = {"n": run.get("n"), "class": run.get("class"), "target": run.get("target"), "done": bool(a.get("runDone"))}
-        if a.get("runDone"):
-            m["runDone"] = True              # 21 reached: held until "next run" (storage / delete are not automated)
+            need = run.get("quests") or []
+            m["run"] = {"n": run.get("n"), "class": run.get("class"), "target": run.get("target"), "done": a.get("state") == "COMPLETE",
+                        "main": bool(run.get("main")), "q": [sum(1 for q in need if (a.get("quests") or {}).get(str(q)) == 2), len(need)]}
+        if a.get("state") == "COMPLETE":
+            m["runDone"] = True              # COMPLETE: not played until it is set READY again by hand
         if a.get("state") and a.get("name"):                  # today's play time (UTC day), in minutes so the view changes once a minute
             cap = self._day_cap(a, login, now)
             m["day"] = {"min": self._played(a, now) // 60_000, "cap": None if cap is None else cap // 60_000,
@@ -2810,10 +2832,34 @@ class Fleet:
 
     @staticmethod
     def _bucket(state, activity) -> str:
-        return "ERR" if state in ("ERROR", "BANNED") else "lv" if activity == "leveling" else state if state in ("WAIT", "ON") else "NEW"
+        return "ERR" if state in ("ERROR", "BANNED") else "CPL" if state == "COMPLETE" else state if state in ("WAIT", "ON") else "NEW"
+
+    def _stats_view(self) -> dict:
+        """통계: per job, the finished New runs (to WAIT) and 21 runs - how long they played and what meso the character ended with."""
+        recs = self.farm.s.get("stats") or []
+        jobs = {}
+        for r in recs:
+            j = jobs.setdefault(r.get("cls") or "?", {"new": [], "r21": []})
+            j["new" if r["kind"] == "new" else "r21"].append(r)
+
+        def agg(rs):
+            if not rs:
+                return None
+            play = sorted(r["play"] for r in rs)
+            gain = [(r["meso1"] or 0) - (r["meso0"] or 0) for r in rs if r.get("meso1") is not None]
+            per_h = [g / (r["play"] / HOUR) for g, r in zip(gain, [r for r in rs if r.get("meso1") is not None]) if r["play"] >= 600_000]
+            return {"n": len(rs), "playAvg": sum(play) // len(play), "playMed": play[len(play) // 2], "playMin": play[0], "playMax": play[-1],
+                    "wallAvg": sum((r["t1"] or 0) - (r["t0"] or r["t1"] or 0) for r in rs) // len(rs),
+                    "mesoAvg": int(sum(gain) / len(gain)) if gain else None, "mesoPerH": int(sum(per_h) / len(per_h)) if per_h else None}
+        rows = [{"cls": c, "new": agg(v["new"]), "r21": agg(v["r21"]), "r21main": agg([r for r in v["r21"] if r.get("main")]),
+                 "r21newc": agg([r for r in v["r21"] if not r.get("main")])} for c, v in jobs.items()]
+        rows.sort(key=lambda r: r["cls"])
+        names = {a["id"]: a["name"] for a in self.farm.s["accounts"].values()}
+        recent = [dict(r, acct=names.get(r.get("acct"), r.get("acct"))) for r in recs[-60:]][::-1]
+        return {"jobs": rows, "recent": recent, "total": len(recs)}
 
     def _counts(self, logins) -> dict:
-        c = {"NEW": 0, "lv": 0, "WAIT": 0, "ON": 0, "ERR": 0}
+        c = {"NEW": 0, "WAIT": 0, "ON": 0, "CPL": 0, "ERR": 0}
         roster = self.f["roster"]
         for login in logins:
             if not login:
@@ -2946,9 +2992,28 @@ class Fleet:
                 else:
                     out["group"] = None
 
+            if view == "stats":
+                out["stats"] = self._stats_view()
             if view in ("all", "main"):
                 farm = self.farm
                 out["summary"] = {"accounts": self._counts(roster), "queued": out["counts"]["queued"]}
+                runs = {"new": 0, "wait": 0, "r21": 0}            # Run kinds of the games playing right now
+                for a in farm.s["accounts"].values():
+                    if a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS and a["state"] in ("NEW", "WAIT", "ON"):
+                        runs[{"NEW": "new", "WAIT": "wait", "ON": "r21"}[a["state"]]] += 1
+                out["summary"]["runs"] = runs
+                # 그룹 한눈에: per group one letter per account (N/W/R/C = State, E = banned / error, - = empty), who is playing, group state
+                code = {"NEW": "N", "WAIT": "W", "ON": "R", "COMPLETE": "C"}
+                grid = []
+                for g in sorted(self.f["groups"], key=lambda g: (g["bundle"], g["n"])):
+                    letters, live = "", ""
+                    for i in range(PER_SLOT):
+                        login = g["accounts"][i] if i < len(g["accounts"]) else None
+                        a = self._acct(login) if login else None
+                        letters += "-" if not login else "E" if self._acct_bad(login) or (a and a["state"] in ("BANNED", "ERROR")) else code.get((a or {}).get("state"), "N")
+                        live += "1" if login and ((a and a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS) or self._web_running(login, now)) else "0"
+                    grid.append([g["id"], self._gname(g), letters, live, self._group_state(g)])
+                out["grid"] = grid
                 cards, sess = [], {"total": 0, "on": 0, "waiting": 0, "empty": 0}
                 for p in pcs:
                     sq, mem = [], []

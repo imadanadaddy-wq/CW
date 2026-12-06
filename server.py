@@ -301,7 +301,7 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 except ValueError:
                     gid = None
                 view = (q.get("v") or ["main"])[0]
-                if view not in ("main", "part", "manage", "group", "attention", "profiles", "wealth", "all"):
+                if view not in ("main", "part", "manage", "group", "attention", "profiles", "wealth", "stats", "all"):
                     return self._send(400, {"error": "unknown view"})
                 return self._send_state(*fleet.state_response(view, pc_sel, gid))
             if parsed.path == "/api/market" and market is not None:
