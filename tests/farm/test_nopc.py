@@ -254,5 +254,61 @@ class TradeTestOnAHeldGame(unittest.TestCase):
         self.assertEqual(fl.hello(w)["cmd"]["action"], "finish")
 
 
+
+class DropTransfer(unittest.TestCase):
+    def setup(self):
+        farm, fl, clock, profs = make()
+        tw = {"pc": 1, "role": "tower", "current": 999, "event": "heartbeat", "account": 999, "stage": "FIELD", "ctl": 5, "ch": 37, "map": 10003004, "charName": "Tower", "x": 512, "y": 88}
+        fl.hello(dict(tw, profiles=profs, proxies=[], classes=["Hero"]))
+        fl.farm.s["accounts"]["700"] = dict(fl.farm.s["accounts"]["100"], id="700", name="클레")
+        hb = {"event": "heartbeat", "account": 700, "stage": "FIELD", "level": 30, "charName": "IWantCrepe", "ch": 37, "map": 10003004, "x": 300, "y": 88, "ctl": 5, "role": "worker"}
+        fl.hold_set({"minutes": 30})
+        fl.report(dict(hb))
+        return farm, fl, clock, tw, hb
+
+    def test_start_command_progress_and_end(self):
+        farm, fl, clock, tw, hb = self.setup()
+        for bad in ([], ["x"], [0], list(range(1, 12)), None):
+            self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": bad}), {"error": "bad items"})
+        self.assertEqual(fl.xfer_set({"action": "start", "aid": "nope", "items": [4000000]}), {"error": "no such account"})
+        self.assertNotIn("loot", fl.report(dict(tw)))
+        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": [4000000, 4000000, 4000016]}), {"ok": True})
+        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": [1]}), {"error": "busy"})
+        cmd = fl.report(dict(hb))["cmd"]
+        self.assertEqual((cmd["action"], cmd["items"], cmd["x"], cmd["y"], cmd["ch"], cmd["map"]), ("dropxfer", [4000000, 4000016], 512, 88, 37, 10003004))
+        self.assertEqual(cmd["allow"], ["IWantCrepe", "Tower"])                       # our own characters: nobody else may be on the map
+        self.assertTrue(fl.report(dict(tw))["loot"])                                  # the tower is told to pick up
+        fl.report(dict(hb, xfer={"id": cmd["id"], "st": "dropping", "n": 120, "drops": 1}))
+        v = fl._gather_view(clock.t)["xfer"]
+        self.assertEqual((v["on"], v["st"], v["n"], v["drops"]), (True, "dropping", 120, 1))
+        fl.report(dict(hb, xfer={"id": cmd["id"], "st": "done", "n": 150, "drops": 2}))
+        v = fl._gather_view(clock.t)["xfer"]
+        self.assertEqual((v["on"], v["st"], v["n"]), (False, "done", 150))
+        self.assertEqual(fl.report(dict(hb))["cmd"], {"action": "idle", "reason": "hold"})
+        self.assertTrue(fl.report(dict(tw))["loot"])                                  # a little longer: the last drops lie on the ground
+        clock.t += 25_000
+        self.assertNotIn("loot", fl.report(dict(tw)))
+
+    def test_old_scripts_another_map_stop_and_a_silent_tower(self):
+        farm, fl, clock, tw, hb = self.setup()
+        fl.report(dict(hb, map=999))
+        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": [1]}), {"error": "not_same_map"})
+        fl.report(dict(hb))
+        old_tw = {k: v for k, v in tw.items() if k not in ("x", "y")}
+        fl.report(old_tw)
+        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": [1]}), {"error": "tower_old"})
+        fl.report(dict(tw))
+        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": [1]}), {"ok": True})
+        self.assertEqual(fl.report(dict(hb, ctl=4))["cmd"]["action"], "idle")         # an older worker script does not know the action
+        self.assertEqual(fl._gather_view(clock.t)["xfer"]["st"], "old")
+        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": [1]}), {"ok": True})
+        clock.t += 60_000                                                             # the tower stopped reporting
+        fl.report(dict(hb)); clock.t += 1
+        self.assertEqual(fl.report(dict(hb))["cmd"]["action"], "idle")                # nothing is dropped where nobody picks it up
+        self.assertEqual(fl._gather_view(clock.t)["xfer"]["why"], "tower")
+        fl.xfer_set({"action": "stop"})
+        self.assertEqual(fl._gather_view(clock.t)["xfer"]["st"], "stopped")
+
+
 if __name__ == "__main__":
     unittest.main()

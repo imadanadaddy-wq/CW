@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Worker",
-    version = "0.2.0",
+    version = "0.3.0",
     author = "VXNQR",
     description = "Farm session: creates the character, levels, reports to the dashboard, follows its commands (gather, close, switch).",
     load = true,
@@ -16,8 +16,9 @@ local HELLO_MS      = 60000
 local HTTP_TIMEOUT  = 15000
 local RETRY_MS      = 10000
 local ROLE          = "worker"                            -- FIXED in this file: a farm session. Follows the server's commands (level, gather, finish ...).
-local CTL           = 4                                   -- what this script can do, told to the server: 2 = knows the `update` op, 3 = also the `gather` action,
-                                                         -- 4 = also the `tradetest` action; the tower reports its own position (집결 can follow it)
+local CTL           = 5                                   -- what this script can do, told to the server: 2 = knows the `update` op, 3 = also the `gather` action,
+                                                         -- 4 = also the `tradetest` action; the tower reports its own position (집결 can follow it);
+                                                         -- 5 = also the `dropxfer` action, x / y in the position, and a tower that picks up when told to
 local GATHER_RETRY_MS  = 15000                            -- 집결: a channel change / rush is asked again no sooner than this (+ up to GATHER_JITTER_MS)
 local GATHER_JITTER_MS = 5000
 local GATHER_CH_TRIES  = 6                                -- channel changes asked before the worker reports a failure
@@ -36,6 +37,9 @@ local GATHER_RUSH_TRIES = 3                               -- rushes asked before
 -- (core.get_channel_id, map:get_id, core.get_active_sessions); the tower also says role = "tower" (집결 can follow it).
 -- Command `gather` (dashboard: 집결): go to the given channel (core.change_channel) and map (core.rusher.rush); nothing else is changed, no other auto is touched.
 -- Command `tradetest` (dashboard: 거래창 시험): ask the tower for a trade, try core.trade.put_item / put_meso once, report the API's answer and
+-- Command `dropxfer` (dashboard: 드롭 이전): walk to the tower's spot and drop the named items (core.inventory.change_slot_position to
+-- slot 0) until none is left; the tower picks them up (core.input.loot). Nothing is dropped while map:get_players() shows a character
+-- that is not one of the dashboard's own games.
 -- cancel the trade. Nothing is accepted and nothing is handed over. The tower only auto-accepts that one character (core.trade.allowlist).
 local FLEET = PC_ID ~= 0
 local PC_SEND = PC_ID >= 1 and PC_ID or nil               -- the number the server is told (nil: it works the PC out itself)
@@ -175,6 +179,8 @@ local st = {
     rehello_at = nil,                      -- after `update` ops: send the profile list again soon, so the server can check the outcome
     g_ch_last = -1e9, g_rush_last = -1e9,  -- when this script last asked for a channel change / a rush (kept across gather commands)
     g = nil,                               -- 집결 in progress: { id, ch, map, state, why, ch_tries, ch_next, rush_tries, rush_at, failed }
+    x = nil,                               -- drop transfer in progress: { id, state, why, n, drops, tx, total0, done }
+    loot_until = 0,                        -- tower: pick up what lies nearby until then (set by the server's reply while a drop transfer runs)
     tt = nil,                              -- trade-window test in progress: { id, step, t0, res, req_n, req_at, open, done }
     allow_key = nil,                       -- tower: the allowlist this script last set (as one string)
 }
@@ -331,6 +337,7 @@ local function post(path, body)
             for _, op in ipairs(data.ops) do queue_op(op) end
         end
         if ok and ROLE == "tower" and type(data) == "table" and type(data.allow) == "table" then apply_allow(data.allow) end
+        if ok and ROLE == "tower" and type(data) == "table" and data.loot == true then st.loot_until = now_ms() + 15000 end
     end)
     return true
 end
@@ -361,6 +368,10 @@ local function add_where(body, stage)
     end
     local map = type(core.object_manager.get_current_map) == "function" and core.object_manager.get_current_map() or nil
     if map and map:is_valid() then body.map = map:get_id() end
+    if type(p.get_position) == "function" then
+        local ok, pos = pcall(p.get_position, p)
+        if ok and type(pos) == "table" and type(pos.x) == "number" and type(pos.y) == "number" then body.x, body.y = math.floor(pos.x), math.floor(pos.y) end
+    end
     if body.map and type(core.get_active_sessions) == "function" then
         local list = core.get_active_sessions()
         for _, s in ipairs(type(list) == "table" and list or {}) do
@@ -428,6 +439,8 @@ local function send_heartbeat(stage)
     if g and st.cmd and st.cmd.action == "gather" then body.gather = { id = g.id, st = g.state, why = g.why } end
     local tt = st.tt
     if tt and st.cmd and st.cmd.action == "tradetest" then body.tradetest = { id = tt.id, st = tt.step, res = tt.res, open = tt.open } end
+    local x = st.x
+    if x and st.cmd and st.cmd.action == "dropxfer" then body.xfer = { id = x.id, st = x.state, why = x.why, n = x.n, drops = x.drops } end
     return post(API .. "/report", body)
 end
 
@@ -849,6 +862,131 @@ local function play_tradetest(cmd)
     end
 end
 
+---------------------------------------------------------------- 드롭 이전 (dropxfer): drop the named items on the tower's spot
+local XF_DROP_MS  = 900                                  -- one drop request per this long
+local XF_REACH_MS = 40000                                -- walking to the tower's spot may take this long
+local XF_NEAR_X, XF_NEAR_Y = 10, 60                      -- "on the tower's spot": this close in x, on the same level in y
+local XF_CLEAR_MS = 2000                                 -- the map must show only our own characters for this long before a drop
+
+local function xf_end(x, state, why)
+    x.state, x.why, x.done = state, why, true
+    log("dropxfer " .. state .. (why and (": " .. why) or "") .. " (" .. tostring(x.n) .. " items, " .. tostring(x.drops) .. " drops)")
+end
+
+-- name of a character on the map that is not one of ours; "?" when the list cannot be read (then nothing is dropped either)
+local function xf_stranger(map, allow)
+    if type(map.get_players) ~= "function" then return "?" end
+    local ok, list = pcall(map.get_players, map)
+    if not ok or type(list) ~= "table" then return "?" end
+    for _, p in ipairs(list) do
+        local name = type(p) == "table" and p.name or nil
+        if type(name) ~= "string" or not allow[string.lower(name)] then return tostring(name or "?") end
+    end
+    return nil
+end
+
+local function xf_scan(items)
+    local want, first, total = {}, nil, 0
+    for _, id in ipairs(items) do want[id] = true end
+    for _, i in ipairs(core.inventory.get_all_items() or {}) do
+        if want[i.id] and not i.is_protected and type(i.count) == "number" and i.count > 0 and type(i.position) == "number" and i.position > 0 then
+            total = total + i.count
+            first = first or i
+        end
+    end
+    return first, total
+end
+
+local function play_dropxfer(cmd)
+    if type(cmd.items) ~= "table" or type(cmd.x) ~= "number" or type(cmd.y) ~= "number" then return end
+    local x = st.x
+    if not x or x.id ~= cmd.id then
+        x = { id = cmd.id, state = "wait", n = 0, drops = 0, tx = cmd.x, ty = cmd.y, next_at = 0, same = 0 }   -- the spot is fixed at the start: the tower may step around while it picks up
+        st.x = x
+        log("dropxfer: start, spot x=" .. tostring(cmd.x) .. " y=" .. tostring(cmd.y))
+    end
+    if x.done then return end
+    local t = now_ms()
+    if type(core.inventory) ~= "table" or type(core.inventory.change_slot_position) ~= "function" or type(core.inventory.get_all_items) ~= "function" then
+        return xf_end(x, "failed", "no_api")
+    end
+    local player, map = core.object_manager.get_local_player(), core.object_manager.get_current_map()
+    if not player or not player:is_valid() or not map or not map:is_valid() then return end
+    if map:get_id() ~= cmd.map or core.get_channel_id() ~= cmd.ch then
+        x.state, x.why, x.clear_at = "wait", "not_same_map", nil
+        return
+    end
+    local allow = {}
+    for _, n in ipairs(type(cmd.allow) == "table" and cmd.allow or {}) do
+        if type(n) == "string" then allow[string.lower(n)] = true end
+    end
+    local who = xf_stranger(map, allow)
+    if who then                                          -- a dropped item is anyone's: never while somebody else is on the map
+        local why = "stranger:" .. who
+        if x.why ~= why then log("dropxfer: waiting, someone else is on the map (" .. who .. ")") end
+        x.state, x.why, x.clear_at = "wait", why, nil
+        return
+    end
+    x.clear_at = x.clear_at or t
+    if t - x.clear_at < XF_CLEAR_MS then
+        x.state, x.why = "wait", nil
+        return
+    end
+    local ok, pos = pcall(player.get_position, player)
+    if not ok or type(pos) ~= "table" then return end
+    if math.abs(pos.x - x.tx) > XF_NEAR_X then
+        x.move_t0 = x.move_t0 or t
+        if t - x.move_t0 > XF_REACH_MS then return xf_end(x, "failed", "cannot_reach") end
+        x.state, x.why = "moving", nil
+        if t - (x.move_at or -1e9) >= 3000 then
+            x.move_at = t
+            pcall(core.input.move_x, x.tx)
+        end
+        return
+    end
+    if math.abs(pos.y - x.ty) > XF_NEAR_Y then return xf_end(x, "failed", "not_same_level") end
+    x.move_t0 = nil
+    if t < x.next_at then return end
+    x.next_at = t + XF_DROP_MS
+    local it, total = xf_scan(cmd.items)
+    x.total0 = x.total0 or total
+    x.n = x.total0 - total                               -- what left the bag so far
+    if not it then return xf_end(x, "done") end
+    local key = tostring(it.tab_id) .. ":" .. tostring(it.position) .. ":" .. tostring(it.count)
+    if key == x.last_key then
+        x.same = x.same + 1
+        if x.same >= 6 then return xf_end(x, "failed", "drop_refused") end      -- the same stack is still there after 6 requests
+    else
+        x.same = 0
+    end
+    x.last_key = key
+    x.state, x.why = "dropping", nil
+    x.drops = x.drops + 1
+    local sent = pcall(core.inventory.change_slot_position, it.tab_id, it.position, 0, it.count)   -- slot 0 = drop
+    if not sent then return xf_end(x, "failed", "drop_refused") end
+end
+
+-- tower: while the server says a drop transfer runs, pick up what lies nearby (a step of at most 150 px towards a drop, never further)
+local function tower_loot(stage)
+    if ROLE ~= "tower" or stage ~= core.stage.FIELD or now_ms() >= st.loot_until then return end
+    if not due("loot", 500) then return end
+    local player, map = core.object_manager.get_local_player(), core.object_manager.get_current_map()
+    if not player or not player:is_valid() or not map or not map:is_valid() then return end
+    local ok, pos = pcall(player.get_position, player)
+    if not ok or type(pos) ~= "table" then return end
+    local best, bd = nil, 151
+    local okd, drops = pcall(map.get_drops, map)
+    for _, d in ipairs(okd and type(drops) == "table" and drops or {}) do
+        local p = type(d) == "table" and d.position or nil
+        if type(p) == "table" and math.abs(p.y - pos.y) <= 80 and math.abs(p.x - pos.x) < bd then best, bd = p, math.abs(p.x - pos.x) end
+    end
+    if best and bd > 20 then
+        if due("loot_move", 2000) then pcall(core.input.move_x, best.x) end
+        return
+    end
+    pcall(core.input.loot)
+end
+
 local function act(stage)
     local cmd = st.cmd
     if not cmd then return end
@@ -858,6 +996,7 @@ local function act(stage)
     if a ~= "switch" then st.sw_sent = nil end
     if a ~= "gather" and st.g then gather_end() end
     if a ~= "tradetest" and st.tt and not st.tt.done then tt_end(st.tt, "failed", "stopped") end
+    if a ~= "dropxfer" and st.x and not st.x.done then xf_end(st.x, "failed", "stopped") end
     if a == "finish" then
         do_finish(cmd)
     elseif a == "switch" then
@@ -869,6 +1008,8 @@ local function act(stage)
         if stage == core.stage.FIELD then play_gather(cmd) end      -- any other stage (loading, login, cash shop): wait
     elseif a == "tradetest" then
         if stage == core.stage.FIELD then play_tradetest(cmd) end
+    elseif a == "dropxfer" then
+        if stage == core.stage.FIELD then play_dropxfer(cmd) end
     end
 end
 
@@ -1034,6 +1175,7 @@ local function tick(stage)
         if send_heartbeat(stage) then st.last_hb = t end
     end
     if FLEET then run_ops() end
+    tower_loot(stage)
     act(stage)
 end
 
