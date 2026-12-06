@@ -92,5 +92,34 @@ class WhyClosed(unittest.TestCase):
         self.assertEqual(len([e for e in farm.s["events"] if e["msg"].startswith("종료 명령")]), 2)
 
 
+class TowerIsNoAccount(unittest.TestCase):
+    def test_the_tower_profile_is_unlinked_and_never_told_to_close(self):
+        farm, fl, _, _ = make()
+        self.assertEqual(fl.f["roster"]["user5@mail.com"]["profileId"], 105)             # (its profile name is that account's login: linked)
+        r = fl.hello({"pc": 1, "role": "tower", "current": 105, "stage": "FIELD", "classes": ["Hero"], "ctl": 4})
+        self.assertEqual(r["cmd"], {"action": "idle", "reason": "tower"})
+        self.assertIsNone(fl.f["roster"]["user5@mail.com"]["profileId"])                 # not an account any more
+        self.assertEqual(fl.f["towerPids"], [999, 105])
+        r = fl.report({"pc": 1, "role": "tower", "event": "heartbeat", "account": 105, "stage": "FIELD", "level": 30, "ctl": 4})
+        self.assertEqual(r["cmd"]["reason"], "tower")
+        fl.hello({"pc": 1, "role": "tower", "current": 105, "stage": "FIELD", "classes": ["Hero"], "ctl": 4})
+        self.assertEqual(fl.f["towerPids"], [999, 105])                                  # (once)
+
+    def test_a_masked_name_cannot_link_the_tower_to_an_account_either(self):
+        farm, fl, _, profs = make()
+        profs2 = [p for p in profs if p["id"] != 103] + [{"id": 777, "name": "us***@mail.com", "running": False}]
+        fl.f["roster"]["user3@mail.com"]["profileId"] = None
+        fl.hello({"pc": 1, "role": "tower", "current": 777, "profiles": profs2, "proxies": [], "stage": "FIELD", "classes": ["Hero"], "ctl": 4})
+        self.assertNotEqual(fl.f["roster"]["user3@mail.com"].get("profileId"), 777)
+
+    def test_a_worker_file_started_in_that_profile_makes_it_an_account_again(self):
+        farm, fl, _, _ = make()
+        fl.hello({"pc": 1, "role": "tower", "current": 105, "stage": "FIELD", "classes": ["Hero"], "ctl": 4})
+        fl.hello({"current": 105, "role": "worker", "stage": "LOGIN", "classes": ["Hero"], "ctl": 4})
+        self.assertEqual(fl.f["towerPids"], [999])
+        fl.hello({"pc": 1, "role": "tower", "current": 999, "profiles": [{"id": 100 + i, "name": f"user{i}@mail.com", "running": False} for i in range(10)], "proxies": [], "stage": "FIELD", "classes": ["Hero"], "ctl": 4})
+        self.assertEqual(fl.f["roster"]["user5@mail.com"]["profileId"], 105)
+
+
 if __name__ == "__main__":
     unittest.main()
