@@ -236,6 +236,13 @@
   .part-d .now { border-color: var(--accent); background: rgba(139, 92, 246, .12); }
   .part-d .lg { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
   .stale { opacity: .6; }
+  .att-g { border: 1px solid var(--line); border-radius: 12px; padding: 10px 14px; margin-bottom: 10px; font-size: 13px; }
+  .att-g .hd { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
+  .att-g .ac { display: grid; grid-template-columns: minmax(0, 1.4fr) 90px minmax(0, 2fr); gap: 10px; padding: 2px 0; }
+  .att-g .ac > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .att button, .att select { background: var(--panel-2); color: var(--accent-2); border: 1px solid var(--line); border-radius: 9px; padding: 5px 12px; font: 500 13px/1.4 inherit; cursor: pointer; width: auto; }
+  .att button:hover { border-color: var(--accent); } .att button.go { color: #fff; background: var(--accent); border-color: var(--accent); }
+  .att-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; font-size: 13px; padding: 4px 0; }
 </style>
 </head>
 <body>
@@ -252,8 +259,40 @@
     <button class="tab" role="tab" aria-selected="true" data-view="main">MAIN</button>
     <button class="tab" role="tab" aria-selected="false" data-view="part">PART</button>
     <button class="tab" role="tab" aria-selected="false" data-view="manage">관리</button>
+    <button class="tab" role="tab" aria-selected="false" data-view="attention">주의 <span id="nav-attention" class="c-bad"></span></button>
     <button class="tab" role="tab" aria-selected="false" data-view="proxy">프록시 검사</button>
   </div>
+
+  <!-- ================= 주의: 밴 연쇄 처리 (정지된 그룹 · 격리 프록시 · 삭제 대기 · 웹훅) ================= -->
+  <section class="view" id="view-attention" role="tabpanel" hidden>
+    <div class="stack att">
+      <div class="panel">
+        <div class="list-head"><b>주의 그룹</b><span class="fkv" id="att-head"></span><span class="fkv" id="att-conn" style="margin-left:auto"></span></div>
+        <div class="fkv" style="margin-bottom:10px">계정 밴이 보이면 그 프록시는 7일 동안 쓰지 않고, 그 프록시를 쓴 그룹은 전부 멈춰서 여기로 와요. 영구 밴 프로필은 삭제 대상, 기간 밴은 보고만, 밴이 아닌 계정은 확인이 끝날 때까지 쉬어요. 프록시를 바꾸거나 격리를 푼 뒤 <b>재개</b>를 누르면 다시 돌아요.</div>
+        <div id="att-groups"></div>
+        <div class="fkv msg" id="att-msg" role="status"></div>
+      </div>
+      <div class="panel">
+        <div class="list-head"><b>격리 중인 프록시</b><span class="fkv">밴이 난 프록시 · 7일 뒤 자동 해제</span></div>
+        <div id="att-quar"></div>
+      </div>
+      <div class="panel">
+        <div class="list-head"><b>영구 밴 프로필 삭제</b><label class="fkv" style="margin-left:auto;cursor:pointer"><input type="checkbox" id="att-auto" style="width:auto;margin-right:6px">자동 삭제 (꺼 두면 여기서 하나씩 확인하고 지워요)</label></div>
+        <div class="fkv" style="margin-bottom:8px">사이트가 "Perma ban"이라고 표시한 프로필만, 게임이 꺼져 있을 때, 타워가 Violet에서 지워요. 지우면 계정도 목록에서 빠져요.</div>
+        <div id="att-dels"></div>
+      </div>
+      <div class="panel">
+        <div class="list-head"><b>Discord 웹훅</b><span class="fkv" id="att-hook-state"></span></div>
+        <div class="fleet-add">
+          <input id="att-hook" class="findin" type="password" autocomplete="off" style="flex:1 1 380px" placeholder="https://discord.com/api/webhooks/…  (저장하면 다시 보이지 않아요)">
+          <button id="att-hook-save" class="go" type="button">저장</button>
+          <button id="att-hook-test" type="button">테스트 보내기</button>
+          <button id="att-hook-clear" type="button">삭제</button>
+        </div>
+        <div class="fkv msg" id="att-hook-msg" role="status"></div>
+      </div>
+    </div>
+  </section>
 
   <!-- ================= 관리: 계정 · 프록시 · 그룹 ================= -->
   <section class="view" id="view-manage" role="tabpanel" hidden>
@@ -961,12 +1000,12 @@
   const p2 = (n) => String(n).padStart(2, "0");
   const hhmm = (ms) => { const d = new Date(ms); return p2(d.getHours()) + ":" + p2(d.getMinutes()); };
   const hms = (ms) => hhmm(ms) + ":" + p2(new Date(ms).getSeconds());
-  const activeView = () => (!$("view-part").hidden ? "part" : !$("view-manage").hidden ? "manage" : "main");
+  const activeView = () => (!$("view-part").hidden ? "part" : !$("view-manage").hidden ? "manage" : !$("view-attention").hidden ? "attention" : "main");
   const partSel = { pc: null, key: null };
   const groupSel = { id: null, data: null, etag: "" };
   const fleetNow = () => Date.now() + fleet.skew;
   function setConn(text, stale) {
-    ["fleet-conn", "manage-conn"].forEach((id) => { $(id).textContent = text; });
+    ["fleet-conn", "manage-conn", "att-conn"].forEach((id) => { $(id).textContent = text; });
     document.querySelectorAll(".view").forEach((v) => v.classList.toggle("stale", !!stale));
   }
 
@@ -1029,9 +1068,11 @@
   function fleetRender() {
     const st = fleet.state;
     if (!st) return;
+    put("nav-attention", st.counts && st.counts.attention ? String(st.counts.attention) : "");
     if (st.view === "main") mainRender();
     else if (st.view === "part") partRender();
     else if (st.view === "manage") manageRender();
+    else if (st.view === "attention") attentionRender();
   }
 
   // ---- MAIN: overview ----
@@ -1042,7 +1083,7 @@
   const donut = (done, total, color) => { const p = total ? Math.round(done / total * 100) : 0;
     return '<div class="donut" style="background:conic-gradient(' + color + " 0 " + p + "%, var(--line) " + p + '% 100%)"><i>' + done + " / " + total + "</i></div>"; };
   const acctParts = (c) => [[c.NEW, SEG.NEW], [c.lv, SEG.lv], [c.WAIT, SEG.WAIT], [c.ON, SEG.ON], [c.ERR, SEG.ERR]];
-  const ALERT = [["ban", "계정 밴으로 빠진 그룹"], ["proxy", "프록시 밴으로 빠진 그룹"], ["short", "계정이 모자란 그룹"], ["noproxy", "프록시 없는 그룹"],
+  const ALERT = [["hold", "주의로 멈춘 그룹 (주의 탭)"], ["quarantine", "격리 중인 프록시"], ["delWait", "삭제 대기 영구 밴 프로필"], ["ban", "계정 밴으로 빠진 그룹"], ["proxy", "프록시 밴으로 빠진 그룹"], ["short", "계정이 모자란 그룹"], ["noproxy", "프록시 없는 그룹"],
     ["noSeat", "자리가 없어 못 도는 그룹"], ["badAccounts", "밴/오류 계정"], ["badProxies", "밴/오류 프록시"], ["unlinked", "Violet 프로필 못 찾은 배정 계정"],
     ["agentOff", "Firefox 에이전트 응답 없음"], ["launchFail", "Launch를 눌러도 안 켜지는 계정"], ["noCtl", "켜졌지만 컨트롤러 신호 없는 계정"],
     ["held", "이전 교대가 아직 켜져 있어 기다리는 세션"], ["proxyFix", "새 프록시 반영을 기다리는 프로필"]];
@@ -1108,6 +1149,8 @@
       return;
     }
     if (!event.target.closest("#alerts-go")) return;
+    const al = (fleet.state && fleet.state.alerts) || {};
+    if (al.hold || al.delWait) { document.querySelector('.tab[data-view="attention"]').click(); return; }
     document.querySelector('.tab[data-view="manage"]').click(); document.querySelector('[data-sub="groups"]').click();
   });
 
@@ -1125,8 +1168,12 @@
       '<div class="fkv">랜덤 풀 (눌러서 제외/포함)</div><div class="farm-classes" id="fs-classes">' + chips + "</div>" +
       '<div class="f"><label>목표 레벨</label><input id="fs-target" type="number" value="' + st.targetLevel + '"></div>' +
       '<div class="f"><label>WAIT → ON (시간)</label><input id="fs-wait" type="number" value="' + st.waitHours + '"></div>' +
-      '<div class="f"><label>WAIT 러닝 최소 (분)</label><input id="fs-rmin" type="number" value="' + st.restMinMinutes + '"></div>' +
-      '<div class="f"><label>WAIT 러닝 최대 (분)</label><input id="fs-rmax" type="number" value="' + st.restMaxMinutes + '"></div>' +
+      '<div class="f"><label>21런 목표 레벨 (READY)</label><input id="fs-run" type="number" value="' + st.runTarget + '"></div>' +
+      '<div class="f"><label>목표 달성 뒤 더 플레이 최소 (분)</label><input id="fs-tmin" type="number" value="' + st.tailMinMinutes + '"></div>' +
+      '<div class="f"><label>목표 달성 뒤 더 플레이 최대 (분)</label><input id="fs-tmax" type="number" value="' + st.tailMaxMinutes + '"></div>' +
+      '<div class="f"><label>WAIT 하루 플레이 최소 (분 · UTC 0시 기준)</label><input id="fs-wmin" type="number" value="' + st.waitDayMinMinutes + '"></div>' +
+      '<div class="f"><label>WAIT 하루 플레이 최대 (분)</label><input id="fs-wmax" type="number" value="' + st.waitDayMaxMinutes + '"></div>' +
+      '<div class="f"><label>READY 하루 최대 (시간)</label><input id="fs-rday" type="number" value="' + st.readyDayHours + '"></div>' +
       '<div class="f"><label>연속 실패 한도</label><input id="fs-fails" type="number" value="' + st.maxFails + '"></div>' +
       '<div class="f"><label>종료 방식</label><select id="fs-finish"><option value="terminate"' + sel("terminate", st.finishAction) + '>게임 종료</option><option value="logout"' + sel("logout", st.finishAction) + '>로그아웃</option><option value="stay"' + sel("stay", st.finishAction) + ">그대로</option></select></div>" +
       '<div class="actions"><button class="btn" id="fs-save">저장</button></div><div class="message" id="fs-msg"></div>');
@@ -1141,8 +1188,10 @@
     try {
       await farmPost("/api/farm/settings", {
         classMode: $("fs-mode").value, fixedClass: $("fs-fixed").value, excluded,
-        targetLevel: $("fs-target").value, waitHours: $("fs-wait").value, restMinMinutes: $("fs-rmin").value,
-        restMaxMinutes: $("fs-rmax").value, maxFails: $("fs-fails").value, finishAction: $("fs-finish").value,
+        targetLevel: $("fs-target").value, waitHours: $("fs-wait").value, runTarget: $("fs-run").value,
+        tailMinMinutes: $("fs-tmin").value, tailMaxMinutes: $("fs-tmax").value, waitDayMinMinutes: $("fs-wmin").value,
+        waitDayMaxMinutes: $("fs-wmax").value, readyDayHours: $("fs-rday").value,
+        maxFails: $("fs-fails").value, finishAction: $("fs-finish").value,
       });
       settingsDirty = false; drawn.delete("farm-settings"); await fleetRefresh(true);
       setTimeout(() => { if ($("fs-msg")) $("fs-msg").textContent = "저장했어요."; }, 60);
@@ -1177,12 +1226,14 @@
     if (!s) return put("part-detail", "");
     const now = fleetNow();
     put("part-detail", '<div class="part-d">' + [0, 1, 2].map((i) => {
-      const m = s.members[i], cur = s.cur && s.cur.idx === i;
+      const m = s.members[i], cur = s.turn != null ? s.turn === i : !!(s.cur && s.cur.idx === i), own = !!(s.cur && s.cur.idx === i);
+      const fmtMin = (n) => (n >= 60 ? Math.floor(n / 60) + "시간 " : "") + (n % 60) + "분";
+      const day = m && m.day ? '<div class="fkv">오늘(UTC) ' + fmtMin(m.day.min) + (m.day.cap != null ? " / " + fmtMin(m.day.cap) : "") + (m.day.tail ? " · 목표 달성 뒤 추가 플레이 중" : m.day.done ? " · 오늘은 끝" : "") + "</div>" : "";
       const wins = (s.span || []).filter((w) => w.idx === i && w.end > now - 6 * 36e5 && w.start < now + 18 * 36e5).map((w) => hhmm(w.start) + "–" + hhmm(w.end)).join(", ");
       if (!m) return '<div><span class="fkv">' + s.key + " · " + SHIFT[i][2] + '</span><div class="fkv">빈자리</div><div class="fkv">' + wins + "</div></div>";
       const info = [m.bad ? "밴 표시" : (STATE_KO[m.state] || m.state || "미연결"), m.activity === "leveling" ? "레벨링" : m.activity === "resting" ? "러닝" : "", m.level ? "Lv " + m.level : "", m.online ? "접속 중" : ""].filter(Boolean).join(" · ");
       const warn = (m.match === "ok" ? "" : '<div class="c-warn">' + (m.match === "ambiguous" ? "Violet 프로필이 여러 개 맞아요" : "Violet 프로필을 못 찾았어요") + "</div>") + runWarn(m);
-      return '<div class="' + (cur ? "now" : "") + '"><span class="fkv">' + s.key + " · " + SHIFT[i][2] + (cur ? " · 지금" : "") + (s.group ? " · 그룹 " + s.group : "") + '</span><div class="lg" title="' + esc(m.login) + '">' + esc(m.login) + '</div><div class="fkv">' + esc(info) + "</div>" + warn + '<div class="fkv">' + wins + "</div></div>";
+      return '<div class="' + (cur ? "now" : "") + '"><span class="fkv">' + s.key + " · " + SHIFT[i][2] + (cur ? " · 지금" + (own ? "" : " (오늘 끝난 계정 대신)") : "") + (s.group ? " · 그룹 " + s.group : "") + '</span><div class="lg" title="' + esc(m.login) + '">' + esc(m.login) + '</div><div class="fkv">' + esc(info) + "</div>" + day + warn + '<div class="fkv">' + wins + "</div></div>";
     }).join("") + "</div>");
   }
   function partRender() {
@@ -1200,7 +1251,7 @@
         const label = (p.e - p.s >= 3 ? (p.cont === "from" ? "← " : "") + name + (p.cont === "to" ? " →" : "") : "");
         const c0 = Math.min(23, Math.round(p.s)), c1 = Math.max(c0 + 1, Math.min(24, Math.round(p.e)));
         return '<div title="' + esc(name) + '" style="grid-row:1;grid-column:' + (c0 + 1) + " / " + (c1 + 1) + ";background:" + SHIFT[p.idx][0] + ";color:" + SHIFT[p.idx][1] + '">' + esc(label) + "</div>"; }).join("");
-      const live = s.cur && s.members[s.cur.idx] && s.members[s.cur.idx].online;
+      const ti = s.turn != null ? s.turn : (s.cur ? s.cur.idx : null), live = ti != null && s.members[ti] && s.members[ti].online;
       return [s.key, '<div class="tl-row' + (s.key === partSel.key ? " sel" : "") + '" data-key="' + s.key + '"><div class="tl-key"><span class="lg-dot" style="background:' + (live ? "var(--good)" : "transparent") + ";border:1.5px solid " + (live ? "var(--good)" : "var(--muted)") + '"></span>' + s.key + '</div><div class="tl-bar"><div class="tl-segs">' + segs + "</div>" + grid + "</div></div>"];
     }));
     nowLine();
@@ -1259,6 +1310,7 @@
       "저장된 계정 " + pv.store.accounts + " · 프록시 " + pv.store.proxies + " · 그룹 " + pv.groups + "개 · 그룹 안 프로필 없는 저장 계정 " + pv.waiting +
       " · " + (pv.on ? "진행 중: PC" + pv.pc + " 남은 그룹 " + pv.left + (pv.settings ? " · 설정 프로필 " + esc(pv.settings) : "") : pv.armed && pv.auto ? "자동 보충 대기 (PC" + pv.pc + ")" : "멈춤") +
       (pv.refill ? " · 보충된 그룹 " + pv.refill + "개 프로필 생성 대기" + (pv.armed ? "" : " (생성 시작을 한 번 눌러야 진행)") : "") + (pv.fix ? " · 새 프록시 반영 대기 " + pv.fix + (pv.armed ? "" : " (생성 시작을 한 번 눌러야 진행)") : "") + " · 완료 " + pv.done + " · 최근 1시간 " + pv.hour + "/" + pv.hourMax +
+      (pv.agentToken ? " · 컨트롤러 전용 토큰(FARM_AGENT_TOKEN) 사용 중: 타워의 TOKEN이 그 값이어야 생성 요청을 받아요" : "") +
       (pv.err ? " · 마지막 메시지: " + esc(pv.err) : ""));
     groupsRender();
     put("audit-log", (st.audit || []).length ? st.audit.slice().reverse().map((e) => "<div><time>" + hms(e.t) + "</time><span>" + esc(e.msg) + "</span></div>").join("") : '<div class="fkv">아직 기록이 없어요.</div>');
@@ -1397,7 +1449,7 @@
 
   // ---- 관리: 그룹 ----
   const SIZES = [10, 3, 1];
-  const GSTATE = { ok: "", ban: "밴으로 빠짐", proxy: "프록시 밴으로 빠짐", short: "계정 부족", noproxy: "프록시 없음" };
+  const GSTATE = { ok: "", hold: "주의 (멈춤 · 주의 탭)", ban: "밴으로 빠짐", proxy: "프록시 밴으로 빠짐", short: "계정 부족", noproxy: "프록시 없음" };
   const mkCount = (size) => Math.max(0, Math.min(200, Math.floor(Number($("mk-" + size).value) || 0)));
   function makeRender() {
     const st = fleet.state;
@@ -1450,14 +1502,64 @@
       g.accounts.filter((m) => m.noCtl || m.web || m.launchFail).map((m) => '<div class="row"><span>실행 상태</span>' + esc(m.login) + runWarn(m) + "</div>").join("") +
       g.accounts.filter((m) => m.banText).map((m) => '<div class="row"><span>밴 문구 · ' + (m.banKind === "perma" ? "영구" : m.banKind === "temp" ? "기간" : "종류 불명") + '</span>' + esc(m.login) + '<br><span class="c-warn" style="word-break:break-word">' + esc(m.banText) + "</span></div>").join("") +
       g.accounts.filter((m) => m.launchMsg).map((m) => '<div class="row"><span>실행 실패</span>' + esc(m.login) + ' <span class="fkv">' + hhmm(m.launchMsg.t) + " · " + esc(m.launchMsg.error) + '</span><br><span class="c-warn" style="word-break:break-word">' + esc(m.launchMsg.msg || "(Violet이 보낸 문구 없음)") + "</span></div>").join("") +
-      '<div class="row"><span>프록시</span>' + (g.proxy ? '<span class="mono' + (g.proxyBad ? " c-bad" : "") + '">' + esc(g.proxy) + "</span>" + (g.proxyBad ? ' <span class="c-bad">(밴)</span>' : "") + (g.proxyLinked ? "" : ' <span class="c-warn" title="Violet 프록시 목록에 같은 IP:PORT가 없어요">⚠</span>') +
+      '<div class="row"><span>프록시</span>' + (g.proxy ? '<span class="mono' + (g.proxyBad ? " c-bad" : "") + '">' + esc(g.proxy) + "</span>" + (g.proxyBad ? ' <span class="c-bad">(밴)</span>' : "") + (g.proxyUntil ? ' <span class="c-bad">(격리 · ' + fmtDuration(g.proxyUntil - fleetNow()) + " 남음)</span>" : "") + (g.proxyLinked ? "" : ' <span class="c-warn" title="Violet 프록시 목록에 같은 IP:PORT가 없어요">⚠</span>') +
         '<button type="button" class="mini" data-act="' + (g.proxyBad ? "punban" : "pban") + '">' + (g.proxyBad ? "밴 해제" : "밴") + "</button>" : '<span class="c-bad">없음</span>') + "</div>" +
       '<div class="acts"><button type="button" data-act="force_all" title="이 그룹의 정상 계정을 스케줄과 상관없이 지금 켜요">그룹 지금 켜기</button><button type="button" data-act="release">이 그룹 해제</button>' +
       (hasBad ? '<button type="button" data-act="delete_bad">밴 계정 삭제</button>' : "") +
       (short && !hasBad ? '<button type="button" data-act="fill"' + (g.freeAccounts ? "" : " disabled") + ">빈자리 채우기</button>" : "") + "</div>" +
       '<div class="acts">' + (opts ? '<select id="gd-proxy" aria-label="바꿀 프록시">' + opts + '</select><button type="button" data-act="replace_proxy">프록시 교체</button>' : '<span class="fkv">교체할 미사용 프록시가 없어요 (프록시 탭에서 등록)</span>') + "</div>" +
+      (g.hold ? '<div class="acts"><span class="c-bad">밴 연쇄로 멈춘 그룹이에요.</span><button type="button" data-act="to_attention">주의 탭에서 처리 →</button></div>' : "") +
       '<div class="fkv msg" id="gd-msg"></div>');
   }
+
+  // ---- 주의: held groups, quarantined proxies, deletions, webhook ----
+  const BANK = { perma: "영구 밴", temp: "기간 밴", unknown: "밴 (종류 불명)" };
+  function attentionRender() {
+    const at = fleet.state.attention, now = fleetNow();
+    if (!at) return;
+    put("att-head", at.groups.length ? at.groups.length + "개 멈춤" : "");
+    const opts = at.freeProxies.map((x) => "<option>" + esc(x) + "</option>").join("");
+    putKeyed("att-groups", at.groups.length ? at.groups.map((g) => [g.id, '<div class="att-g" data-gid="' + g.id + '" data-name="' + esc(g.name) + '"><div class="hd"><b>그룹 ' + esc(g.name) + '</b><span class="pill-o bad">멈춤</span><span class="fkv">' + (g.t ? hhmm(g.t) + " · " : "") + (g.why === "manual" ? "손으로 멈춤" : g.why === "import" ? "가져온 배치" : "밴 감지") + "</span>" +
+        '<span class="fkv" style="margin-left:auto">프록시 <span class="' + (g.proxyBad || g.proxyUntil ? "c-bad" : "") + '">' + esc(g.proxy || "없음") + "</span>" + (g.proxyUntil ? " · 격리 " + fmtDuration(g.proxyUntil - now) + " 남음" : g.proxyBad ? " · 밴 표시" : "") + "</span></div>" +
+        g.accounts.map((m) => '<div class="ac"><span title="' + esc(m.login) + '">' + esc(m.login) + '</span><span class="' + (m.bad ? "c-bad" : "c-warn") + '">' + (m.banKind ? BANK[m.banKind] : m.bad ? "밴/오류" : "밴 아님 · 주의") + '</span><span class="fkv" title="' + esc(m.banText || "") + '">' + esc(m.banText || (m.state ? m.state + (m.level ? " · Lv " + m.level : "") : "")) + (m.del ? " · 삭제 대상" : "") + "</span></div>").join("") +
+        '<div class="att-row" style="margin-top:8px">' + (opts ? '<select aria-label="바꿀 프록시">' + opts + '</select><button type="button" data-att="replace">프록시 교체</button>' : '<span class="fkv">미사용 프록시 없음</span>') +
+        (g.proxyUntil ? '<button type="button" data-att="release" data-proxy="' + esc(g.proxy) + '">격리 해제</button>' : "") + '<button type="button" class="go" data-att="unhold">재개</button></div></div>'])
+      : [["none", '<div class="fkv">멈춘 그룹이 없어요.</div>']]);
+    put("att-quar", at.quarantine.length ? at.quarantine.map((q) => '<div class="att-row"><span class="mono">' + esc(q.proxy) + '</span><span class="fkv">' + (q.group ? "그룹 " + esc(q.group) + " · " : "미배치 · ") + fmtDuration(q.until - now) + " 남음" + (q.listed ? "" : " · 목록에서 지워짐") + '</span><button type="button" data-att="release" data-proxy="' + esc(q.proxy) + '">격리 해제</button></div>').join("") : '<div class="fkv">격리 중인 프록시가 없어요.</div>');
+    const auto = $("att-auto");
+    if (auto.checked !== !!at.autoDelete) auto.checked = !!at.autoDelete;
+    put("att-dels", at.deletes.length ? at.deletes.map((d) => '<div class="att-row"><span title="' + esc(d.login) + '">' + esc(d.login) + '</span><span class="fkv">프로필 ' + esc(d.name || "?") + (d.go || at.autoDelete ? " · 삭제 요청됨" + (d.tries ? " (" + d.tries + "번 시도)" : "") : " · 확인 대기") + '</span>' + (d.err ? '<span class="c-warn">' + esc(d.err) + "</span>" : "") +
+      '<button type="button" data-att="del" data-login="' + esc(d.login) + '">지금 삭제</button><button type="button" data-att="delx" data-login="' + esc(d.login) + '">삭제 안 함</button></div>').join("") : '<div class="fkv">삭제 대기 중인 프로필이 없어요.</div>');
+    const w = at.webhook || {};
+    put("att-hook-state", (w.set ? '<span class="c-good">설정됨</span> (' + (w.source === "env" ? "서비스 변수 DISCORD_WEBHOOK_URL" : "암호화 저장소") + ")" : '<span class="c-dim">설정 안 됨</span>') + (w.okAt ? " · 마지막 전송 " + hhmm(w.okAt) : "") + (w.err ? ' · <span class="c-warn">' + esc(w.err) + "</span>" : "") + (w.canStore === false ? " · 저장소를 못 써서 서비스 변수로만 설정할 수 있어요" : ""));
+  }
+  const attSay = (text, id) => { $(id || "att-msg").textContent = text; };
+  async function attPost(path, body, done, id) {
+    try { const r = await fleetPost(path, body); attSay(r.error ? "하지 못했어요: " + r.error : done(r), id); return r; } catch (e) { attSay(e.message, id); return {}; }
+  }
+  $("view-attention").addEventListener("click", async (event) => {
+    const b = event.target.closest("[data-att]");
+    if (!b) return;
+    const box = b.closest(".att-g"), act = b.dataset.att, gid = box ? Number(box.dataset.gid) : null, name = box ? box.dataset.name : "";
+    if (act === "unhold") { if (confirm("그룹 " + name + "을(를) 다시 돌릴까요?\n프록시가 격리 중이거나 밴 계정이 남아 있으면 재개해도 돌지 않아요.")) await attPost("/api/fleet/chain", { action: "unhold", id: gid }, (r) => r.state === "ok" ? "그룹 " + name + " 재개했어요." : "주의는 풀었지만 아직 못 돌아요 (" + (GSTATE[r.state] || r.state) + "). 관리 › 그룹에서 확인해요."); }
+    else if (act === "replace") { const to = box.querySelector("select").value; if (confirm("그룹 " + name + "의 프록시를 " + to + " 로 바꿀까요?")) await attPost("/api/fleet/group", { action: "replace_proxy", id: gid, proxy: to }, (r) => "프록시를 " + r.proxy + " 로 바꿨어요. 재개를 누르면 돌아요."); }
+    else if (act === "release") { if (confirm(b.dataset.proxy + " 의 7일 격리를 지금 풀까요?")) await attPost("/api/fleet/chain", { action: "release_proxy", proxy: b.dataset.proxy }, () => "격리를 풀었어요."); }
+    else if (act === "del") { if (confirm(b.dataset.login + " 의 Violet 프로필을 지울까요?\n되돌릴 수 없어요. 타워가 게임이 꺼져 있을 때 지워요.")) await attPost("/api/fleet/chain", { action: "delete_now", login: b.dataset.login }, () => "삭제를 요청했어요."); }
+    else if (act === "delx") await attPost("/api/fleet/chain", { action: "delete_cancel", login: b.dataset.login }, () => "삭제 대상에서 뺐어요.");
+  });
+  $("att-auto").addEventListener("change", (event) => {
+    if (event.target.checked && !confirm("영구 밴(Perma ban) 프로필을 확인 없이 자동으로 지울까요?\n지운 프로필은 되돌릴 수 없어요.")) { event.target.checked = false; return; }
+    attPost("/api/fleet/chain", { action: "auto_delete", on: event.target.checked }, (r) => r.autoDelete ? "자동 삭제를 켰어요." : "자동 삭제를 껐어요.");
+  });
+  $("att-hook-save").addEventListener("click", async () => {
+    const url = $("att-hook").value.trim();
+    if (!url) return attSay("웹훅 주소를 넣어요.", "att-hook-msg");
+    const r = await attPost("/api/fleet/webhook", { action: "set", url }, () => "저장했어요. 주소는 다시 보이지 않아요.", "att-hook-msg");
+    if (r.ok) $("att-hook").value = "";
+  });
+  $("att-hook-test").addEventListener("click", () => attPost("/api/fleet/webhook", { action: "test" }, () => "테스트 메시지를 보냈어요. 채널을 확인해요.", "att-hook-msg"));
+  $("att-hook-clear").addEventListener("click", () => { if (confirm("저장된 웹훅 주소를 지울까요?")) attPost("/api/fleet/webhook", { action: "clear" }, () => "지웠어요.", "att-hook-msg"); });
+
   async function openGroup(id) {
     groupSel.id = id; groupSel.data = (fleet.states["group:" + id] || {}).group || null;
     groupsRender(); groupDetailRender();
@@ -1498,13 +1600,14 @@
         const logins = act === "force" ? [b.dataset.login] : g.accounts.filter((m) => !m.bad).map((m) => m.login);
         const r = await fleetPost("/api/fleet/force", { logins });
         say(r.error === "halt" ? "전체 정지 중이라 켤 수 없어요." : r.queued ? "Firefox에 켜 달라고 했어요 (" + r.queued + "개). 에이전트가 5초 안에 눌러요." : r.running && r.running.length ? "이미 켜져 있어요." : "보낼 게 없어요 (자리가 없거나 목록에 없는 계정).");
-      } else if (act === "close") { groupSel.id = null; groupSel.data = null; groupDetailRender(); groupsRender(); }
+      } else if (act === "to_attention") { document.querySelector('.tab[data-view="attention"]').click(); }
+      else if (act === "close") { groupSel.id = null; groupSel.data = null; groupDetailRender(); groupsRender(); }
       else if (act === "release") { if (confirm("그룹 " + g.name + "을(를) 해제할까요? 계정 " + g.accounts.length + "개와 프록시는 미배치로 돌아가요.")) await groupAct({ action: "release", id: g.id }, () => "그룹 " + g.name + "을(를) 해제했어요."); }
       else if (act === "delete_bad") { if (confirm("그룹 " + g.name + "의 밴/오류 계정을 목록에서 지울까요? 빈자리는 '빈자리 채우기'로 채울 수 있어요.")) { const r = await groupAct({ action: "delete_bad", id: g.id }, (x) => "밴 계정 " + x.removed + "개를 지웠어요."); if (r.ok) say("지웠어요. 빈자리 채우기를 누르면 미배치 계정으로 채워요."); } }
       else if (act === "fill") { const r = await groupAct({ action: "fill", id: g.id }, (x) => "계정 " + x.filled + "개를 채웠어요."); if (r.ok) say("채웠어요."); }
       else if (act === "replace_proxy") { const to = $("gd-proxy").value; if (confirm("그룹 " + g.name + "의 프록시를 " + to + " 로 바꿀까요?")) { const r = await groupAct({ action: "replace_proxy", id: g.id, proxy: to }, (x) => "프록시를 " + x.proxy + " 로 바꿨어요."); if (r.ok) say("바꿨어요."); } }
       else if (act === "next_run") { await fleetPost("/api/farm/account", { id: b.dataset.acct, action: "next_run" }); }
-      else if (act === "ban" || act === "unban") { if (act === "unban" || confirm(b.dataset.login + " 을(를) 밴으로 표시할까요? 이 그룹(계정 3 + 프록시)만 빠져요.")) await fleetPost("/api/fleet/mark", { target: "accounts", items: [b.dataset.login], bad: act === "ban" }); }
+      else if (act === "ban" || act === "unban") { if (act === "unban" || confirm(b.dataset.login + " 을(를) 밴으로 표시할까요?\n이 그룹이 멈춰 주의 탭으로 가고, 프록시는 7일 격리돼요.")) await fleetPost("/api/fleet/mark", { target: "accounts", items: [b.dataset.login], bad: act === "ban" }); }
       else if (act === "pban" || act === "punban") { if (act === "punban" || confirm(g.proxy + " 을(를) 밴/오류로 표시할까요? 이 그룹(계정 3 + 프록시)만 빠져요.")) await fleetPost("/api/fleet/mark", { target: "proxies", items: [g.proxy], bad: act === "pban" }); }
     } catch (e) { say(e.message); }
   });

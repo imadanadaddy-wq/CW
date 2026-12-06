@@ -169,7 +169,8 @@ class Decisions(unittest.TestCase):
         r = fl.report({"pc": 1, "event": "heartbeat", "account": "100", "stage": "FIELD", "level": 15, "charName": "Kim"})
         self.assertEqual(farm.s["accounts"]["100"]["state"], "WAIT")
         self.assertEqual(r["cmd"]["action"], "rest")
-        self.assertEqual(r["cmd"]["runUntil"], fl._scheduled("user0@mail.com")[2]["end"])
+        tail = r["cmd"]["runUntil"] - clock.t                                           # target reached: 1-2 more hours, then stop
+        self.assertTrue(60 * 60_000 <= tail <= 120 * 60_000, tail)
         clock.t = e + 1000
         r = fl.report({"pc": 1, "event": "heartbeat", "account": "100", "stage": "FIELD", "level": 15, "charName": "Kim"})
         self.assertIn(r["cmd"]["action"], ("idle", "finish"))
@@ -311,10 +312,12 @@ class Groups(unittest.TestCase):
         self.create(fl, b1=2)
         login = fl.f["groups"][0]["accounts"][1]
         fl.mark({"target": "accounts", "items": [login], "bad": True})
-        self.assertEqual(fl._group_state(fl.f["groups"][0]), "ban")
+        self.assertEqual(fl._group_state(fl.f["groups"][0]), "hold")                # ban chain: held for the admin, proxy quarantined
+        self.assertIn(fl.f["groups"][0]["proxy"], fl.f["proxyQ"])
         self.assertIsNone(fl._find_member(login)[0])
-        fl.mark({"target": "accounts", "items": [login], "bad": False})
+        fl.mark({"target": "accounts", "items": [login], "bad": False})             # "not banned after all": the chain is taken back
         self.assertEqual(fl._group_state(fl.f["groups"][0]), "ok")
+        self.assertEqual(fl.f["proxyQ"], {})
         self.assertIsNotNone(fl._find_member(login)[0])
 
     def test_delete_banned_then_fill(self):
@@ -325,6 +328,10 @@ class Groups(unittest.TestCase):
         fl.mark({"target": "accounts", "items": [g["accounts"][0]], "bad": True})
         self.assertEqual(fl.group_action({"action": "delete_bad", "id": g["id"]})["removed"], 1)
         self.assertNotIn("user0@mail.com", fl.f["roster"])
+        self.assertEqual(fl._group_state(g), "hold")                                # the ban chain holds the group until the admin releases it
+        fl.chain_action({"action": "unhold", "id": g["id"]})
+        self.assertEqual(fl._group_state(g), "proxy")                               # ... and its proxy sits out its 7 days
+        fl.chain_action({"action": "release_proxy", "proxy": g["proxy"]})
         self.assertEqual(fl._group_state(g), "short")
         self.assertEqual(fl.group_action({"action": "fill", "id": g["id"]})["filled"], 1)
         self.assertEqual(g["accounts"][-1], "user6@mail.com")

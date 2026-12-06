@@ -358,11 +358,12 @@ class Rotation(unittest.TestCase):
         cmd = fl.report({"pc": 1, "event": "heartbeat", "account": pid, "stage": "LOGIN"})["cmd"]
         self.assertEqual((cmd["action"], cmd["needCreate"]), ("level", True))
 
-    def test_wait_account_runs_its_character_in_its_block_until_the_block_ends(self):
+    def test_wait_account_runs_its_character_for_one_to_two_more_hours(self):
         farm, fl, clock, cur, login, pid = self._run()
         self._to_wait(fl, pid)
         cmd = self._hb(fl, pid, 16)
-        self.assertEqual((cmd["action"], cmd["runUntil"], cmd["charName"]), ("rest", cur["end"], "Abc"))
+        self.assertEqual((cmd["action"], cmd["charName"]), ("rest", "Abc"))
+        self.assertTrue(60 * 60_000 <= cmd["runUntil"] - clock.t <= 120 * 60_000)
 
     def test_client_that_died_during_a_rest_run_does_not_keep_the_account_in_wait_for_ever(self):
         farm, fl, clock, cur, login, pid = self._run()
@@ -544,6 +545,9 @@ class AutoRefill(unittest.TestCase):
         before = list(g["accounts"])
         fl.mark({"target": "accounts", "items": [before[0]], "bad": True})
         self.assertEqual(g["accounts"], before)
+        self.assertEqual(fl._group_state(g), "hold")
+        fl.chain_action({"action": "unhold", "id": g["id"]})
+        self.assertEqual(g["accounts"], before)
         self.assertEqual(fl._group_state(g), "ban")
 
     def test_banned_account_is_replaced_and_the_new_one_gets_its_profile(self):
@@ -559,7 +563,16 @@ class AutoRefill(unittest.TestCase):
         r = fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True,
                          "profiles": [{"name": fl.f["roster"][victim]["profName"], "banned": True, "ban": "Game account blocked"}]})
         self.assertEqual(r["marked"], 1)
+        self.assertIn(victim, g["accounts"])                         # a ban is the admin's to look at first: held, nothing swapped in
+        self.assertEqual(fl._group_state(g), "hold")
+        self.assertIsNone(next((k for k, s in fl.f["slots"].items() if s.get("group") == g["id"]), None))
+        old_proxy = g["proxy"]
+        fl.chain_action({"action": "unhold", "id": g["id"]})         # released: now auto refill repairs it (account and quarantined proxy)
         self.assertNotIn(victim, g["accounts"])                      # out of the group, still registered and marked
+        self.assertNotEqual(g["proxy"], old_proxy)
+        self.assertTrue(fl._quarantined(old_proxy))
+        for x in g["accounts"]:
+            fl.f["roster"][x].pop("proxyFix", None)                  # (the proxy change of the old profiles is covered by its own test)
         self.assertTrue(fl.f["roster"][victim]["bad"])
         self.assertEqual(len(g["accounts"]), 3)
         self.assertEqual(fl._group_state(g), "ok")
@@ -581,6 +594,7 @@ class AutoRefill(unittest.TestCase):
         fl.group_action({"action": "auto", "on": True})
         g = fl.f["groups"][0]
         fl.mark({"target": "accounts", "items": [g["accounts"][0]], "bad": True})
+        fl.chain_action({"action": "unhold", "id": g["id"]})
         self.assertEqual(len(g["accounts"]), 3)
         self.assertIsNone(self._next(fl, clock))                     # never started: PC / proxy type unknown, nothing is created
         fl.prov_set({"action": "start", "pc": 1, "count": 1, "type": "socks5"})
@@ -620,7 +634,8 @@ class AutoRefill(unittest.TestCase):
         fl.group_action({"action": "auto", "on": True})
         g = fl.f["groups"][0]
         fl.mark({"target": "accounts", "items": [g["accounts"][0]], "bad": True})
-        self.assertEqual((len(g["accounts"]), fl._group_state(g)), (2, "short"))
+        fl.chain_action({"action": "unhold", "id": g["id"]})
+        self.assertEqual((len(g["accounts"]), fl._group_state(g)), (2, "short"))     # no spare account: stays short
         farm, fl, clock, store = self._fl()
         fl.group_action({"action": "auto", "on": True})
         fl.halt_set({"action": "halt"})
@@ -629,7 +644,7 @@ class AutoRefill(unittest.TestCase):
         fl.mark({"target": "accounts", "items": [before[0]], "bad": True})
         self.assertEqual(g["accounts"], before)                      # spares are not spent while everything is stopped
         fl.halt_set({"action": "resume"})
-        fl.assign()
+        fl.chain_action({"action": "unhold", "id": g["id"]})
         self.assertNotIn(before[0], g["accounts"])
 
 

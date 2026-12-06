@@ -23,8 +23,14 @@ DEFAULT_SETTINGS = {
     "targetLevel": 15,
     "runTarget": 21,              # READY (ON) accounts: new character, this level, class chosen by the server and pinned for the run
     "waitHours": 72,
-    "restMinMinutes": 60,
+    "restMinMinutes": 60,         # single-client mode only (PC_ID = 0): one rest-run of this length
     "restMaxMinutes": 180,
+    # fleet mode, per account and per UTC day (the day turns at 00:00 UTC):
+    "tailMinMinutes": 60,         # after reaching targetLevel the account plays this much longer (random between the two), then stops
+    "tailMaxMinutes": 120,
+    "waitDayMinMinutes": 120,     # a WAIT account plays about this much per day (random between the two, fixed per account and day)
+    "waitDayMaxMinutes": 180,
+    "readyDayHours": 8,           # a READY account (21-run) plays at most this much per day; also the ceiling for a NEW account
     "classMode": "random",        # random | fixed
     "fixedClass": "",
     "excluded": [],
@@ -62,7 +68,7 @@ class FarmStore:
         self._io_lock = threading.Lock()      # file writes happen outside the state lock
         self._seq = 0
         self._written = 0
-        self.persist = {"loaded": False, "writeError": None, "writtenAt": None}
+        self.persist = {"loaded": False, "writeError": None, "writtenAt": None, "loadError": None}
         self.s = self._load()
         self.probe()
 
@@ -95,8 +101,18 @@ class FarmStore:
                 with open(self._path, encoding="utf-8") as handle:
                     data = json.load(handle)
                 self.persist["loaded"] = True
-            except (OSError, json.JSONDecodeError):
+            except FileNotFoundError:
                 data = {}
+            except (OSError, ValueError) as exc:
+                # An unreadable or damaged file must not be replaced by an empty one at the next save: keep it under another name.
+                data = {}
+                keep = f"{self._path}.bad-{int(time.time())}"
+                try:
+                    os.replace(self._path, keep)
+                    print(f"farm state could not be read ({type(exc).__name__}); kept as {os.path.basename(keep)}, starting empty", flush=True)
+                except OSError:
+                    print(f"farm state could not be read ({type(exc).__name__}) and could not be set aside", flush=True)
+                self.persist["loadError"] = type(exc).__name__
         if not isinstance(data, dict):
             data = {}
         data["settings"] = {**DEFAULT_SETTINGS, **(data.get("settings") or {})}
@@ -108,6 +124,17 @@ class FarmStore:
         data.setdefault("events", [])
         data.setdefault("currentId", None)
         data.setdefault("finishedAt", None)
+        if not isinstance(data["accounts"], dict):
+            data["accounts"] = {}
+        for aid, a in list(data["accounts"].items()):
+            if not isinstance(a, dict):
+                del data["accounts"][aid]
+                continue
+            # a file written by an older version lacks the newer keys: fill them in once, here, so no later code can trip over one
+            for key, value in _new_account(str(aid), str(a.get("name") or aid)).items():
+                a.setdefault(key, value)
+            if a["state"] == "ON" and a["activity"] == "leveling" and not a.get("run"):
+                a["activity"] = "idle"       # old cycle (ON = level a new character to 15 again): READY now starts a pinned 21-run instead
         return data
 
     def _save_soon(self) -> None:
@@ -280,6 +307,12 @@ class FarmStore:
         a["cycles"] += 1
         self._log("info", f"21-run #{run['n']} ({run['class']}) reached level {a['level']} -> holding for 'next run'", a["id"])
 
+    @staticmethod
+    def _fresh(a: dict) -> None:
+        """Back to NEW: nothing of an earlier cycle may stay behind (a pinned run would otherwise send a NEW account to 21)."""
+        a.update(state="NEW", activity="idle", fails=0, note="", needCreate=True, waitSince=None, waitUntil=None,
+                 restDone=False, restUntil=None, run=None, runDone=False, mainChar=None)
+
     def _finish_rest(self, a: dict) -> None:
         a.update(activity="idle", restDone=True, restUntil=None)
         self._log("info", "rest-run finished", a["id"])
@@ -429,12 +462,13 @@ class FarmStore:
             elif action == "next_run":
                 if a["state"] != "ON":
                     return {"error": "only a READY (ON) account can start a run"}
+                if a.get("run") and not a.get("runDone"):
+                    return {"error": "a run is in progress: its class stays fixed until it reaches the target"}
                 a.update(runDone=False, run=None, activity="idle", note="", needCreate=True, charName=None, level=None)
             elif action == "mark_banned":
                 a.update(state="BANNED", activity="idle")
             elif action == "reset":
-                a.update(state="NEW", activity="idle", fails=0, note="", needCreate=True,
-                         waitSince=None, waitUntil=None, restDone=False)
+                self._fresh(a)
             elif action == "enable":
                 a["enabled"] = True
             elif action == "disable":
@@ -464,7 +498,8 @@ class FarmStore:
                     return default
 
             for key, lo, hi in (("targetLevel", 2, 300), ("runTarget", 2, 300), ("waitHours", 0, 1000), ("restMinMinutes", 1, 1440),
-                                ("restMaxMinutes", 1, 1440), ("maxFails", 1, 20)):
+                                ("restMaxMinutes", 1, 1440), ("maxFails", 1, 20), ("tailMinMinutes", 0, 1440), ("tailMaxMinutes", 0, 1440),
+                                ("waitDayMinMinutes", 0, 1440), ("waitDayMaxMinutes", 0, 1440), ("readyDayHours", 1, 24)):
                 if key in body:
                     st[key] = num(body[key], lo, hi, st[key])
             if body.get("classMode") in ("random", "fixed"):
@@ -477,8 +512,9 @@ class FarmStore:
                 st["profileMap"] = {str(k): str(v) for k, v in body["profileMap"].items()}
             if body.get("finishAction") in ("terminate", "logout", "stay"):
                 st["finishAction"] = body["finishAction"]
-            if st["restMaxMinutes"] < st["restMinMinutes"]:
-                st["restMaxMinutes"] = st["restMinMinutes"]
+            for lo_key, hi_key in (("restMinMinutes", "restMaxMinutes"), ("tailMinMinutes", "tailMaxMinutes"), ("waitDayMinMinutes", "waitDayMaxMinutes")):
+                if st[hi_key] < st[lo_key]:
+                    st[hi_key] = st[lo_key]
             self._log("info", "settings updated")
             self._save_soon()
             return {"ok": True}

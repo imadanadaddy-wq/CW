@@ -1,7 +1,7 @@
 FROM python:3.13-slim
 WORKDIR /app
 RUN pip install --no-cache-dir 'cryptography>=42'
-COPY proxycheck.py farm.py fleet.py secrets_store.py server.py index.html shell.html logo.png favicon.png setup.cmd ./
+COPY proxycheck.py farm.py fleet.py secrets_store.py notify.py server.py index.html shell.html logo.png favicon.png setup.cmd ./
 ENV PYTHONUNBUFFERED=1
 USER nobody
 CMD ["python", "server.py"]

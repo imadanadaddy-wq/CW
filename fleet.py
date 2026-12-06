@@ -5,8 +5,9 @@ Model
   slot      "pc-n" (1-1 .. 1-10). Runs at most ONE game client at a time and owns a team of 3 accounts.
   shift     the slot's 24 h are tiled by its 3 accounts, one block each. Block lengths change every day
             (about 8 h on average, 5.5 h .. 10.5 h), but every account's weekly total is exactly 56 h and
-            its start time stays near the same hour of the day. Small random gaps (0..15 min) at both ends
-            of a block make the log-in / log-out times look less machine-made.
+            its start time stays near the same hour of the day. Gaps of 0..15 min at both ends of a block keep the
+            closing client and the next one apart (load spreading: Violet takes 5 requests at once, then 1 per second).
+            How long an account may actually play per UTC day is a separate rule (see "daily hours" below).
   roster    imported accounts. only the login id and the proxy host:port are kept here; passwords live only in secrets_store.py (encrypted,
             write-only) and are never part of this state, exports, undo snapshots or logs.
 
@@ -38,6 +39,7 @@ SPREAD_MIN_MS = 3_000            # load spreading (Violet rate limits: 5 request
 SPREAD_MAX_MS = 60_000           # launch / close is moved by a fixed per-account, per-day delay between these two
 PROV_GAP_MIN_MS = 15_000         # same for profile / proxy requests handed to a tower: never two in the same moment
 PROV_GAP_MAX_MS = 75_000
+PLAY_GAP_MS = 90_000             # two reports of a client further apart than this are not counted as play time in between
 CTL_GRACE_MS = 300_000           # a profile the site shows as active should have a reporting controller after this long
 WEB_TRY_ALERT = 3                # this many Launch presses without the site showing the profile active -> alert, slower retries
 WEB_RETRY_SLOW_MS = 600_000
@@ -56,6 +58,10 @@ MAX_GROUPS = 2000
 MAX_AUDIT = 200
 BUNDLE_SIZES = (10, 3, 1)      # a bundle of k = k sessions; every session is its own group of 3 accounts + 1 proxy
 UNDO_MS = 30 * 60_000
+QUARANTINE_MS = 7 * DAY        # a proxy on which an account was banned is not used for this long (the admin may lift it earlier)
+DEL_MAX_TRY = 3                # a profile deletion that failed this often waits for the admin
+PX_HIST = 5                    # how many earlier proxies a group remembers ("groups that used that proxy")
+BAN_KO = {"perma": "영구", "temp": "기간", "unknown": "종류 불명"}
 STATE_TTL_S = 1.5              # a dashboard view is rebuilt at most this often (and right after a dashboard action)
 PROXY_RE = re.compile(r"^[A-Za-z0-9.\-]{1,100}:\d{1,5}$")
 
@@ -121,6 +127,12 @@ def spread_ms(seed: str, login: str, day: int, lo: int = SPREAD_MIN_MS, hi: int 
     return lo + int((hi - lo) * u * u)
 
 
+@lru_cache(maxsize=8192)
+def day_fraction(seed: str, login: str, day: int) -> float:
+    """0..1, fixed for one account on one UTC day (same after a restart): where between the daily minimum and maximum its play time lies."""
+    return random.Random(f"{seed}:cap:{login}:{day}").random()
+
+
 def clean_proxy(value) -> str:
     text = str(value or "").strip()
     return text if PROXY_RE.match(text) else ""
@@ -150,11 +162,13 @@ def mask_match(profile_name: str, login: str) -> bool:
 # ---------------------------------------------------------------------------- store layer
 def ban_kind(text):
     """The site's ban notice says "Temp ban" (a timed ban) or "Perma ban" (permanent): "temp" | "perma" | "unknown".
-    Perma wins if both words show up; anything else is "unknown" so nobody reads it as a timed ban by accident."""
+    Perma wins if both words show up. The notices read from the site so far say neither word; they read "Reported suspension
+    ended <time> ... Game account blocked", which names an end and is therefore taken as timed. Anything else is "unknown".
+    Only "perma" can ever lead to a profile being deleted."""
     t = str(text or "").lower()
     if "perma" in t:
         return "perma"
-    if "temp" in t:
+    if "temp" in t or "suspension end" in t or "정지 종료" in t:      # a notice that names an end time is a timed ban
         return "temp"
     return "unknown"
 
@@ -183,12 +197,21 @@ class Fleet:
         f.setdefault("forceLaunch", [])  # manual "launch now" requests waiting for the browser agent
         f.setdefault("readNow", False)   # the dashboard asked the agent to read again right now
         f.setdefault("banSeen", None)    # "name|masked e-mail" -> first seen banned (0 = already banned when we started watching)
-        f.setdefault("prov", {"on": False, "pc": 1, "type": "socks5", "left": 0, "done": 0, "times": [], "err": ""})
+        f["prov"] = {"on": False, "pc": 1, "type": "socks5", "left": 0, "done": 0, "times": [], "err": "",
+                     **(f.get("prov") if isinstance(f.get("prov"), dict) else {})}       # (keys added later are filled in for an old file)
+        if not isinstance(f.get("halt"), dict) or "on" not in f["halt"]:
+            f["halt"] = {"on": False, "t": None, "reason": ""}
         f.setdefault("autoRefill", False)  # a group that lost an account / its proxy to a ban is refilled from the spares by itself
         f.setdefault("webNames", [])     # profile names the browser agent saw on the site (lower case): never reused for a new profile
         f.setdefault("webSeen", None)    # last time the browser agent talked to us (reports and 5-second asks)
         f.setdefault("resumedAt", None)  # when a halt was lifted: launches are spread out again from this moment
+        first_chain = "proxyQ" not in f
+        f.setdefault("proxyQ", {})       # "ip:port" -> {"t","until","by","group"}: an account was banned on it; unused until `until`
+        f.setdefault("chain", {"autoDelete": False})   # autoDelete: perma-banned profiles are deleted in Violet without asking
+        f.setdefault("delQ", {})         # login -> {"t","name","tries","go","err"}: perma-banned Violet profiles waiting to be deleted
         self.f = f
+        self.hook = None                 # notify.Notifier | None (Discord webhook); set by the server
+        self.agent_token = False         # the server has a separate FARM_AGENT_TOKEN: ops that carry passwords go only to its holder
         self._boot = farm._now()         # launches after a restart are spread out from this moment (never saved)
         count = {}
         for g in f["groups"]:            # groups saved before they had a number inside their bundle
@@ -201,6 +224,10 @@ class Fleet:
         self._by_pc = {}                 # pc -> its slots in order
         self._seat = None                # login -> (slot, idx)
         self._loc = {}                   # slot key -> (computed at, valid until, locate() result)
+        if first_chain:                  # state written before the ban chain existed: apply the rule to the bans already known
+            old = [x for g in f["groups"] for x in g["accounts"] if (f["roster"].get(x) or {}).get("badSrc") == "web"]
+            if old:
+                self._ban_chain(old, self._now(), quiet=True)
 
     # -------- helpers (lock held by callers)
     def _now(self) -> int:
@@ -261,6 +288,97 @@ class Fleet:
 
     def _runnable(self, a) -> bool:
         return bool(a) and a["enabled"] and a["state"] not in ("BANNED", "ERROR") and not a.get("runDone")
+
+    # -------- daily hours (owner rule 4). The shift plan only says WHOSE block it is; how long an account may play per UTC day is
+    # decided here: WAIT about 2-3 h, READY (21-run) at most 8 h, and 1-2 h more right after reaching the target level. Play time is
+    # what the account's controller reported (reports at most PLAY_GAP_MS apart). An account that is done for the day gives the rest
+    # of its block to the next account of its group that may still play.
+    @staticmethod
+    def _day(now: int) -> int:
+        return now // DAY                                    # epoch days: the day turns at 00:00 UTC
+
+    def _tail_on(self, a: dict, now: int) -> bool:
+        return bool(a.get("tailUntil")) and now < a["tailUntil"]
+
+    def _day_cap(self, a: dict, login: str, now: int):
+        """ms this account may play today, None = no daily limit right now (the hour or two after it reached the target)."""
+        st = self.farm.s["settings"]
+        if self._tail_on(a, now):
+            return None
+        if a["state"] == "WAIT":
+            lo, hi = st["waitDayMinMinutes"], max(st["waitDayMinMinutes"], st["waitDayMaxMinutes"])
+            return int((lo + (hi - lo) * day_fraction(self.f["seed"], login, self._day(now))) * 60_000)
+        return int(st["readyDayHours"] * HOUR)
+
+    def _played(self, a: dict, now: int) -> int:
+        return int(a.get("dayMs") or 0) if a.get("dayN") == self._day(now) else 0
+
+    def _tick_play(self, a: dict, now: int) -> None:
+        """A report came in from this account's client: count the time since its last report as play time of today (UTC)."""
+        day = self._day(now)
+        if a.get("dayN") != day:
+            a["dayN"], a["dayMs"] = day, 0
+        last = a.get("dayAt")
+        if last and 0 < now - last <= PLAY_GAP_MS and a["activity"] in ("leveling", "resting"):
+            a["dayMs"] = int(a.get("dayMs") or 0) + (now - last)
+        a["dayAt"] = now
+        self._day_rules(a, now)
+
+    def _day_rules(self, a: dict, now: int) -> None:
+        day = self._day(now)
+        if a["state"] == "WAIT" and a.get("waitSince") and a.get("tailOf") != a["waitSince"]:
+            a["tailOf"] = a["waitSince"]                      # once per WAIT: the target was reached just now -> 1-2 more hours
+            if now - a["waitSince"] < PLAY_GAP_MS and a.get("charName"):
+                st = self.farm.s["settings"]
+                a["tailUntil"] = now + self.farm._rng.randint(st["tailMinMinutes"], max(st["tailMinMinutes"], st["tailMaxMinutes"])) * 60_000
+        if a.get("tailUntil") and now >= a["tailUntil"]:
+            a["dayDone"] = self._day(a["tailUntil"])         # "... then stop": nothing more on the day that hour ended
+            a["tailUntil"] = None
+        if a.get("dayDone") != day and not self._tail_on(a, now):
+            cap = self._day_cap(a, a["name"], now)
+            if cap is not None and self._played(a, now) >= cap:
+                a["dayDone"] = day                           # sticky for the day: no flapping around the limit
+
+    def _can_play(self, login, now: int) -> bool:
+        ent = self.f["roster"].get(login) if login else None
+        if not ent or ent.get("bad"):
+            return False
+        a = self._acct(login)
+        if a is None:
+            return True                                      # no farm record yet = never started = NEW
+        if not self._runnable(a):
+            return False
+        if self._tail_on(a, now):
+            return True
+        if a.get("dayDone") == self._day(now):
+            return False
+        cap = self._day_cap(a, login, now)
+        return cap is None or self._played(a, now) < cap
+
+    def _turn(self, slot: dict, now: int, cur=None):
+        """The login that should be running in this seat right now, or None. Normally the account whose block it is. If that one
+        may not play (done for today, run finished and waiting for "next run"), the next account of the group that may. An account
+        in its post-target hour(s) whose client is still online keeps the seat until that time is over."""
+        cur = cur if cur is not None else self._locate(slot, now)["cur"]
+        if not cur:
+            return None
+        members = slot["members"]
+        for m in members:
+            a = self._acct(m) if m else None
+            if a and self._tail_on(a, now) and a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS and self._can_play(m, now):
+                return m
+        owner = members[cur["idx"]]
+        if self._can_play(owner, now):
+            return owner
+        a = self._acct(owner) if owner else None
+        ent = self.f["roster"].get(owner) if owner else None
+        if not a or not ent or ent.get("bad") or not a["enabled"] or a["state"] in ("BANNED", "ERROR"):
+            return None                                      # an empty, banned or switched-off place is not played by somebody else
+        for k in range(1, PER_SLOT):                         # the owner is done for today (or waits for "next run")
+            m = members[(cur["idx"] + k) % PER_SLOT]
+            if m and self._can_play(m, now):
+                return m
+        return None
 
     # -------- structure
     def ensure_pc(self, pc: int, sessions: int | None = None) -> None:
@@ -326,11 +444,14 @@ class Fleet:
         return bool(a) and a["state"] in ("BANNED", "ERROR")
 
     def _group_state(self, g: dict) -> str:
-        """ok | ban (an account is banned/errored) | proxy (its proxy is banned) | short (< 3 accounts) | noproxy.
+        """ok | hold (ban chain, waits for the admin) | ban (an account is banned/errored) | proxy (its proxy is banned or in its
+        7-day quarantine) | short (< 3 accounts) | noproxy.
         Anything but ok takes the whole group (3 accounts + proxy) out; the other groups of the bundle go on."""
+        if g.get("hold"):
+            return "hold"                 # ban chain: the admin looks at it first (attention tab)
         if any(self._acct_bad(login) for login in g["accounts"]):
             return "ban"
-        if g["proxy"] and g["proxy"] in self.f["proxyBad"]:
+        if g["proxy"] and self._px_blocked(g["proxy"]):
             return "proxy"
         if len(g["accounts"]) < PER_SLOT:
             return "short"
@@ -349,8 +470,10 @@ class Fleet:
             return
         roster, free_a, free_p = self.f["roster"], None, None
         for g in sorted(self.f["groups"], key=lambda g: (g["bundle"], g["n"])):
+            if g.get("hold"):
+                continue                  # ban chain: this group is the admin's to decide, nothing is swapped in by itself
             bad = [x for x in g["accounts"] if self._acct_bad(x)]
-            px_bad = not g["proxy"] or g["proxy"] in self.f["proxyBad"] or g["proxy"] not in self.f["proxyPool"]
+            px_bad = not g["proxy"] or self._px_blocked(g["proxy"]) or g["proxy"] not in self.f["proxyPool"]
             if not bad and not px_bad and len(g["accounts"]) >= PER_SLOT:
                 continue
             notes = []
@@ -415,14 +538,15 @@ class Fleet:
 
     def _free_proxies(self) -> list:
         taken = {g["proxy"] for g in self.f["groups"]}
-        bad = self.f["proxyBad"]
-        free = [p for p in self.f["proxyPool"] if p not in taken and p not in bad]
+        free = [p for p in self.f["proxyPool"] if p not in taken and not self._px_blocked(p)]
         if self.sec and self.sec.ready:      # prefer proxies whose login is stored
             free.sort(key=lambda p: 0 if self.sec.proxy_credentials(p) else 1)
         return free
 
     def _set_group_proxy(self, g: dict, label: str) -> None:
         changed = bool(g["proxy"]) and g["proxy"] != label
+        if changed:                      # remembered so a later ban on the old proxy still reaches this group (see _chain_groups)
+            g["pxOld"] = ([h for h in g.get("pxOld") or [] if h.get("p") != g["proxy"]] + [{"p": g["proxy"], "t": self._now()}])[-PX_HIST:]
         g["proxy"] = label
         for login in g["accounts"]:
             ent = self.f["roster"].get(login)
@@ -598,6 +722,7 @@ class Fleet:
                     self.f["groups"].remove(g)
         for login in gone:
             self.f["roster"].pop(login, None)
+            self.f["delQ"].pop(login, None)
         if self.sec:
             self.sec.forget(logins=gone)
         self.f["order"] = [x for x in self.f["order"] if x not in gone]
@@ -703,11 +828,13 @@ class Fleet:
 
     def mark(self, body: dict) -> dict:
         """{"target": "accounts"|"proxies", "items": [...], "bad": bool}: mark as banned/errored by hand (or take the mark off).
-        There is no automatic ban detection, so this is how a banned proxy or account gets known to the server."""
+        Proxy bans are never detected automatically, so this is how one gets known. An account marked here goes through the same
+        ban chain as one the site shows banned; taking the mark off again undoes what the chain did because of that account."""
         target, items, bad = body.get("target"), body.get("items"), bool(body.get("bad"))
         if target not in ("accounts", "proxies") or not isinstance(items, list):
             return {"error": "bad mark request"}
         changed = unknown = 0
+        fresh = []
         for raw in items[:MAX_ROSTER]:
             if target == "accounts":
                 login = str(raw or "").strip()
@@ -718,10 +845,23 @@ class Fleet:
                 a = self._acct(login)
                 if bad and not ent.get("bad"):
                     ent["bad"] = True; changed += 1
+                    fresh.append(login)
                 elif not bad and (ent.get("bad") or (a and a["state"] in ("BANNED", "ERROR"))):
-                    ent.pop("bad", None); changed += 1
+                    changed += 1
+                    for k in ("bad", "badSrc", "banText", "banKind", "banCard"):
+                        ent.pop(k, None)
+                    self.f["delQ"].pop(login, None)
+                    # "not banned after all", said by hand: what the chain did because of this one account is taken back
+                    for g in self.f["groups"]:
+                        if (g.get("hold") or {}).get("by") == login and not any(self._acct_bad(x) for x in g["accounts"] if x != login):
+                            g.pop("hold")
+                    for label in [k for k, q in self.f["proxyQ"].items() if q.get("by") == login]:
+                        del self.f["proxyQ"][label]
                     if a and a["state"] in ("BANNED", "ERROR"):
-                        a.update(state="NEW", activity="idle", fails=0, note="", needCreate=True, waitSince=None, waitUntil=None, restDone=False)
+                        if a.get("run") or a.get("runDone") or a.get("mainChar"):
+                            a.update(state="ON", activity="idle", fails=0, note="")      # it was READY: its run (and the run's class) stay
+                        else:
+                            self.farm._fresh(a)
             else:
                 label = clean_proxy(raw)
                 if label not in self.f["proxyPool"]:
@@ -733,15 +873,233 @@ class Fleet:
                     del self.f["proxyBad"][label]; changed += 1
         if changed:
             self._audit(f"{'계정' if target == 'accounts' else '프록시'} {changed}개 {'밴 표시' if bad else '밴 해제'}")
+        if fresh:
+            self._ban_chain(fresh, self._now(), src="manual")
         self.assign()
         self._save()
         return {"ok": True, "changed": changed, "unknown": unknown}
+
+    # -------- ban chain (owner rule 3): quarantine the proxy, look at the other accounts of its groups, hold those groups
+    def _quarantined(self, label: str, now=None) -> bool:
+        q = self.f["proxyQ"].get(label)
+        return bool(q) and (now if now is not None else self._now()) < q["until"]
+
+    def _px_blocked(self, label: str) -> bool:
+        return label in self.f["proxyBad"] or self._quarantined(label)
+
+    def _say(self, lines) -> None:
+        """Discord webhook (if one is configured). Profile names, masked logins, proxy IP:PORT and the site's ban text only."""
+        if self.hook is not None and lines:
+            self.hook.send("\n".join(lines))
+
+    def _shown(self, login: str) -> str:
+        """How an account is named outside the dashboard: its profile name and a masked login, never the full login."""
+        ent = self.f["roster"].get(login) or {}
+        head, _, dom = login.partition("@")
+        masked = head[:2] + "***" + ("@" + dom if dom else "")
+        name = ent.get("profName") or ent.get("webName")
+        return f"{name} ({masked})" if name else masked
+
+    def _chain_groups(self, label: str, now: int) -> list:
+        """Groups that use this proxy now or used it within the quarantine time."""
+        return [g for g in self.f["groups"] if g["proxy"] == label
+                or any(h.get("p") == label and now - h.get("t", 0) < QUARANTINE_MS for h in g.get("pxOld") or [])]
+
+    def _queue_delete(self, login: str, now: int) -> None:
+        ent = self.f["roster"].get(login) or {}
+        self.f["delQ"].setdefault(login, {"t": now, "name": ent.get("banCard") or self._card_name(login), "tries": 0})
+
+    def _ban_chain(self, logins, now: int, src: str = "web", quiet: bool = False) -> None:
+        """An account was found banned. Its proxy goes into a 7-day quarantine (nothing new is put on it; the admin may lift that
+        or give the group another proxy). Every group that uses / used that proxy is held: it leaves its seat, so all its clients
+        close and nothing of it is launched until the admin releases it in the attention tab. The other accounts of those groups:
+        perma ban -> its Violet profile is queued for deletion; temp ban -> reported only; not banned -> listed under attention.
+        Only a ban notice the site itself calls "Perma ban" ever leads to a deletion."""
+        roster, batch, lines, done = self.f["roster"], set(logins), [], set()
+        where = {x: g for g in self.f["groups"] for x in g["accounts"]}
+        for login in logins:
+            ent = roster.get(login)
+            if not ent:
+                continue
+            g = where.get(login)
+            label = (g["proxy"] if g else "") or clean_proxy(ent.get("proxy"))
+            kind = ent.get("banKind") or "unknown"
+            text = str(ent.get("banText") or "")[:200]
+            lines.append(f"밴 감지 [{BAN_KO[kind]}] {self._shown(login)} · " + (f"그룹 {self._gname(g)}" if g else "그룹 없음")
+                         + (f" · 프록시 {label}" if label else "") + (f" · {text}" if text else "") + (" · 손으로 표시" if src == "manual" else ""))
+            if kind == "perma":
+                self._queue_delete(login, now)
+                lines.append("  → 영구 밴: Violet 프로필 삭제 " + ("예정" if self.f["chain"].get("autoDelete") else "대기 (주의 탭에서 확인)"))
+            elif kind == "temp":
+                lines.append("  → 기간 밴: 삭제하지 않고 보고만")
+            groups = self._chain_groups(label, now) if label else []
+            if g is not None and not any(h is g for h in groups):
+                groups.append(g)
+            if label:
+                self.f["proxyQ"][label] = {"t": now, "until": now + QUARANTINE_MS, "by": login, "group": self._gname(g) if g else None}
+                lines.append(f"  → 프록시 {label}: 7일 격리 ({time.strftime('%m-%d %H:%M UTC', time.gmtime((now + QUARANTINE_MS) / 1000))}까지, 관리자가 교체/해제 가능)")
+            for h in groups:
+                if h["id"] in done:
+                    continue
+                done.add(h["id"])
+                if not h.get("hold"):
+                    h["hold"] = {"t": now, "by": login, "proxy": label, "why": "ban"}
+                notes = []
+                for x in h["accounts"]:
+                    if x in batch:
+                        continue
+                    e = roster.get(x) or {}
+                    k = e.get("banKind") or "unknown"
+                    if e.get("bad") and k == "perma":
+                        self._queue_delete(x, now)
+                        notes.append(f"{self._shown(x)} 영구 밴(삭제 대상)")
+                    elif e.get("bad"):
+                        notes.append(f"{self._shown(x)} {BAN_KO[k]} 밴(보고만)")
+                    else:
+                        notes.append(f"{self._shown(x)} 밴 아님(주의)")
+                lines.append(f"  → 그룹 {self._gname(h)} 정지 · 주의 탭" + (": " + ", ".join(notes) if notes else ""))
+        if not lines:
+            return
+        self.f["undo"] = None            # an undo snapshot from before the ban would bring the group back without its hold
+        self._audit(f"밴 연쇄 처리: 계정 {len(batch)}개 · 정지한 그룹 {len(done)}개")
+        self.farm._log("error", f"ban chain: {len(batch)} account(s), {len(done)} group(s) held")
+        if not quiet:
+            self._say(lines[:40])
+
+    def chain_action(self, body: dict) -> dict:
+        """Attention tab: {"action": "unhold"|"hold", "id"} · {"action": "release_proxy", "proxy"} · {"action": "auto_delete", "on"} ·
+        {"action": "delete_now"|"delete_cancel", "login"}."""
+        action = body.get("action")
+        if action in ("unhold", "hold"):
+            g = self._group_by_id(body.get("id"))
+            if not g:
+                return {"error": "unknown group"}
+            if action == "hold":
+                g.setdefault("hold", {"t": self._now(), "by": None, "proxy": g["proxy"], "why": "manual"})
+                self._audit(f"그룹 {self._gname(g)}: 주의로 정지")
+            else:
+                g.pop("hold", None)
+                self._audit(f"그룹 {self._gname(g)}: 주의 해제 (재개)")
+            self._after_groups()
+            return {"ok": True, "state": self._group_state(g)}
+        if action == "release_proxy":
+            label = clean_proxy(body.get("proxy"))
+            if label not in self.f["proxyQ"]:
+                return {"error": "proxy is not in quarantine"}
+            del self.f["proxyQ"][label]
+            self._audit(f"프록시 {label}: 7일 격리 해제")
+            self._after_groups()
+            return {"ok": True}
+        if action == "auto_delete":
+            self.f["chain"]["autoDelete"] = bool(body.get("on"))
+            self._audit("영구 밴 프로필 자동 삭제 " + ("켬" if self.f["chain"]["autoDelete"] else "끔"))
+            self._save()
+            return {"ok": True, "autoDelete": self.f["chain"]["autoDelete"]}
+        if action in ("delete_now", "delete_cancel"):
+            login = str(body.get("login") or "")
+            d = self.f["delQ"].get(login)
+            if not d:
+                return {"error": "not waiting for deletion"}
+            if action == "delete_cancel":
+                del self.f["delQ"][login]
+                self._audit(f"프로필 삭제 취소: {login}")
+            else:
+                d.update(go=True, tries=0)
+                d.pop("err", None)
+                self.f["issued"].pop("d:" + login, None)
+                self._audit(f"프로필 삭제 요청: {login}")
+            self._save()
+            return {"ok": True}
+        return {"error": "unknown action"}
+
+    def hook_action(self, body: dict) -> dict:
+        """Discord webhook: {"action": "set", "url"} | "clear" | "test". The URL is write-only: no answer ever contains it."""
+        if self.hook is None:
+            return {"error": "webhook unavailable"}
+        action = body.get("action")
+        if action == "set":
+            res = self.hook.set_url(body.get("url"))
+            if res.get("ok"):
+                self._audit("Discord 웹훅 저장")
+        elif action == "clear":
+            res = self.hook.clear()
+            self._audit("Discord 웹훅 삭제")
+        elif action == "test":
+            res = {"ok": True} if self.hook.send("DASH 웹훅 테스트: 밴 보고가 이 채널로 와요.") else {"error": "no webhook configured"}
+        else:
+            return {"error": "unknown action"}
+        self._save()
+        return {**res, "webhook": self.hook.status()}
+
+    def _attention(self, now: int) -> dict:
+        roster, out = self.f["roster"], []
+        free = self._free_proxies()
+        for g in sorted(self.f["groups"], key=lambda g: (g["bundle"], g["n"])):
+            h = g.get("hold")
+            if not h:
+                continue
+            accts = []
+            for login in g["accounts"]:
+                ent, a = roster.get(login) or {}, self._acct(login) or {}
+                item = {"login": login, "bad": self._acct_bad(login), "state": a.get("state"), "level": a.get("level")}
+                if ent.get("bad"):
+                    item["banKind"], item["banText"] = ent.get("banKind") or "unknown", ent.get("banText") or ""
+                if login in self.f["delQ"]:
+                    item["del"] = True
+                accts.append(item)
+            q = self.f["proxyQ"].get(g["proxy"]) if g["proxy"] else None
+            out.append({"id": g["id"], "name": self._gname(g), "t": h.get("t"), "why": h.get("why"), "by": h.get("by"), "accounts": accts,
+                        "proxy": g["proxy"], "proxyBad": g["proxy"] in self.f["proxyBad"],
+                        "proxyUntil": q["until"] if q and q["until"] > now else None})
+        taken = {g["proxy"]: self._gname(g) for g in self.f["groups"] if g["proxy"]}
+        quar = [{"proxy": label, "t": q["t"], "until": q["until"], "group": taken.get(label), "by": q.get("by"), "listed": label in self.f["proxyPool"]}
+                for label, q in sorted(self.f["proxyQ"].items(), key=lambda kv: kv[1]["until"]) if q["until"] > now]
+        dels = [{"login": login, "name": d.get("name"), "t": d.get("t"), "tries": d.get("tries", 0), "go": bool(d.get("go")), "err": d.get("err")}
+                for login, d in self.f["delQ"].items()]
+        return {"groups": out, "quarantine": quar, "deletes": dels, "autoDelete": bool(self.f["chain"].get("autoDelete")),
+                "freeProxies": free[:30], "webhook": self.hook.status() if self.hook is not None else {"set": False, "canStore": False}}
+
+    def _delete_ops(self, pc: int) -> list:
+        """At most one "delete" op per call, for a profile whose card shows a PERMA ban (and still does). Never a running profile,
+        never when the tower's list does not hold exactly one profile of that name, never one linked to another profile id."""
+        now, q = self._now(), self.f["delQ"]
+        if not q or not self._prov_gap_ok(now):
+            return []
+        auto = bool(self.f["chain"].get("autoDelete"))
+        for login in list(q):
+            d, ent = q[login], self.f["roster"].get(login)
+            if not ent or not ent.get("bad") or ent.get("banKind") != "perma":
+                del q[login]                                           # no longer (perma) banned / gone: never delete
+                continue
+            if not (auto or d.get("go")) or d["tries"] >= DEL_MAX_TRY:
+                continue
+            hit = [p for p in self.f["profiles"] if p["name"].lower() == str(d["name"]).lower()]
+            if len(hit) != 1:
+                d["err"] = "타워가 읽은 목록에 이 이름의 프로필이 하나가 아니에요" if self.f["profiles"] else "타워가 프로필 목록을 아직 안 보냈어요"
+                continue
+            prof = hit[0]
+            if ent.get("profileId") is not None and ent["profileId"] != prof["id"]:
+                d["err"] = "연결된 프로필과 밴이 보인 카드가 달라요 (삭제 안 함)"
+                continue
+            a = self.farm.s["accounts"].get(str(prof["id"]))
+            if prof.get("running") or self._web_running(login, now) or (a and a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS):
+                continue
+            rec = self.f["issued"].get("d:" + login)
+            if rec and now - rec["t"] < LAUNCH_RETRY_MS:
+                continue
+            self.f["issued"]["d:" + login] = {"t": now}
+            d["tries"] += 1
+            d.pop("err", None)
+            self.f["prov"]["last"] = now
+            return [{"op": "delete", "login": login, "profile": prof["id"], "name": prof["name"]}]
+        return []
 
     def _halt(self, reason: str, now: int) -> None:
         self.f["halt"] = {"on": True, "t": now, "reason": reason}
         self.f["prov"]["on"] = False
         self._audit(f"전체 정지: {reason}")
         self.farm._log("error", f"HALT: {reason}")
+        self._say([f"전체 정지: {reason} (모든 클라이언트 종료, 새 실행 중단)"])
 
     def _ban_watch(self, profs: list, now: int, complete: bool) -> None:
         banned = {f"{p.get('name')}|{p.get('email', '')}" for p in profs if isinstance(p, dict) and p.get("banned")}
@@ -903,21 +1261,32 @@ class Fleet:
                 else:
                     ent.pop("webSince", None)
         marked = cleared = 0
+        fresh = []
+        for label in [k for k, q in self.f["proxyQ"].items() if q["until"] <= now]:
+            del self.f["proxyQ"][label]                     # quarantine over
         for login, hit in hits.items():
             ent = roster[login]
             banned = [c for c in hit["sure"] if c.get("banned")]
             if banned:
+                was = ent.get("banKind")
                 ent["banText"] = str(banned[0].get("ban") or "")[:300]
-                ent["banKind"] = ban_kind(ent["banText"])
+                ent["banKind"] = ban_kind(" ".join(str(c.get("ban") or "") for c in banned))
+                ent["banCard"] = str(banned[0]["name"])[:120]      # the card that shows the notice: the only profile a deletion may touch
                 if not ent.get("bad"):
                     ent["bad"], ent["badSrc"] = True, "web"
                     marked += 1
+                    fresh.append(login)
+                elif ent["banKind"] == "perma" and was != "perma":
+                    fresh.append(login)                     # known as banned (by hand / as a timed ban), now the site says perma
             elif ent.get("badSrc") == "web" and complete:
-                for k in ("bad", "badSrc", "banText", "banKind"):
+                for k in ("bad", "badSrc", "banText", "banKind", "banCard"):
                     ent.pop(k, None)
                 cleared += 1
+        if fresh:
+            self._ban_chain(fresh, now)
         if marked or cleared:
             self._audit(f"Violet 웹 화면: 밴 {marked}개 표시, {cleared}개 해제")
+        if marked or cleared or fresh:
             self.assign()
         self._save()
         return {"ok": True, "marked": marked, "cleared": cleared, "ambiguous": ambiguous, "launch": (self._take_forced() + self.web_launch())[:WEB_LAUNCH_MAX + 10]}
@@ -984,6 +1353,14 @@ class Fleet:
         """Another account of this seat is still shown active on the site: a session runs one client at a time."""
         return any(m and m != login and self._card_name(m) in run for m in slot["members"])
 
+    def _ctl_hold(self, slot: dict, login: str, now: int) -> bool:
+        """Another account of this seat still has a reporting client (it is closing): wait, a session runs one client at a time."""
+        for m in slot["members"]:
+            a = self._acct(m) if m and m != login else None
+            if a and a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS:
+                return True
+        return False
+
     def web_launch(self) -> list:
         """Profiles the browser agent should start by pressing Launch on that computer's page: the scheduled account of each seat,
         not banned, not already running (the site shows "Active on N", or its controller reports), not while another account of
@@ -1002,7 +1379,7 @@ class Fleet:
                 loc = self._locate(slot, now)
                 if not loc["cur"]:
                     continue
-                login = slot["members"][loc["cur"]["idx"]]
+                login = self._turn(slot, now, loc["cur"])         # the block's account, or the one that plays in its place today
                 ent = self.f["roster"].get(login) if login else None
                 a = self._acct(login) if login else None
                 if not ent or ent.get("bad") or (a is not None and not self._runnable(a)):     # no farm record yet = never started = NEW
@@ -1011,7 +1388,7 @@ class Fleet:
                     ent.pop("webTry", None)                       # its controller reports: it runs
                     continue
                 name = self._card_name(login)
-                if name in run or self._web_hold(slot, login, run):
+                if name in run or self._web_hold(slot, login, run) or self._ctl_hold(slot, login, now):
                     continue
                 if not self._launch_ready(login, slot, loc["cur"]["start"], now):
                     continue
@@ -1070,7 +1447,8 @@ class Fleet:
                     "accounts": [x for x in self.f["order"] if x in roster],
                     "accountBad": [x for x in self.f["order"] if x in roster and roster[x].get("bad")],
                     "proxies": list(self.f["proxyPool"]), "proxyBad": [p for p in self.f["proxyPool"] if p in self.f["proxyBad"]],
-                    "groups": [{"bundle": g["bundle"], "n": g["n"], "accounts": list(g["accounts"]), "proxy": g["proxy"]} for g in self.f["groups"]]}
+                    "groups": [{"bundle": g["bundle"], "n": g["n"], "accounts": list(g["accounts"]), "proxy": g["proxy"], **({"hold": True} if g.get("hold") else {})}
+                               for g in self.f["groups"]]}
 
     def import_layout(self, body: dict) -> dict:
         lay = body.get("layout")
@@ -1099,7 +1477,8 @@ class Fleet:
             names.add((bundle, n)); seen_a.update(members)
             if proxy:
                 seen_p.add(proxy)
-            groups.append({"id": i + 1, "bundle": bundle, "n": n, "accounts": members, "proxy": proxy})
+            groups.append({"id": i + 1, "bundle": bundle, "n": n, "accounts": members, "proxy": proxy,
+                           **({"hold": {"t": self._now(), "by": None, "proxy": proxy, "why": "import"}} if g.get("hold") else {})})
         self._snapshot("배치 가져오기")
         old = self.f["roster"]
         bad = {str(x) for x in lay.get("accountBad") or []}
@@ -1288,7 +1667,7 @@ class Fleet:
         return {"on": p["on"], "armed": bool(p.get("armed")), "auto": bool(self.f.get("autoRefill")), "refill": len(p.get("refill") or []),
                 "fix": sum(1 for e in self.f["roster"].values() if e.get("proxyFix")),
                 "pc": p["pc"], "type": p["type"], "settings": p.get("settings", ""), "left": p["left"], "done": p["done"],
-                "hour": len(recent), "hourMax": PROV_PER_HOUR, "settingsList": list(self.farm.s.get("profiles") or [])[:200], "waiting": waiting, "groups": len(self.f["groups"]), "err": p["err"],
+                "agentToken": bool(self.agent_token), "hour": len(recent), "hourMax": PROV_PER_HOUR, "settingsList": list(self.farm.s.get("profiles") or [])[:200], "waiting": waiting, "groups": len(self.f["groups"]), "err": p["err"],
                 "store": self.sec.counts() if self.sec else {"ready": False, "error": "not configured", "accounts": 0, "proxies": 0}}
 
     def _prov_gap_ok(self, now: int) -> bool:
@@ -1390,7 +1769,7 @@ class Fleet:
             if not label:
                 continue
             prof = profs.get(ent.get("profileId"))
-            if label != ent.get("proxy") or label in self.f["proxyBad"] or label not in self.f["proxyPool"]:
+            if label != ent.get("proxy") or self._px_blocked(label) or label not in self.f["proxyPool"]:
                 ent.pop("proxyFix", None)                              # replaced again / gone: nothing to push any more
                 continue
             if prof is None:
@@ -1472,7 +1851,9 @@ class Fleet:
         self.f["pcs"][str(pc)]["lastSeen"] = self._now()
         return pc
 
-    def hello(self, body: dict) -> dict:
+    def hello(self, body: dict, trusted: bool = True) -> dict:
+        """trusted = False: the caller holds only the dashboard token while a separate controller token is configured. It still
+        gets its command, but never an op that carries a password (create / proxy)."""
         with self.farm._lock:
             pc = self._ingest(body)
             profs = []
@@ -1501,23 +1882,25 @@ class Fleet:
                 a = self.farm.s["accounts"].get(str(current))
                 if a is not None:
                     a["pc"] = pc
+                    self._tick_play(a, self._now())
             res = self.farm.hello(farm_body, decide=lambda aid: self._decide(aid, pc))
             if current is not None and str(current) in self.farm.s["accounts"]:
                 self.farm.s["accounts"][str(current)]["pc"] = pc
             self._save()
-            return {"cmd": res["cmd"], "ops": self._ops(pc)}
+            return {"cmd": res["cmd"], "ops": self._ops(pc, trusted)}
 
-    def report(self, body: dict) -> dict:
+    def report(self, body: dict, trusted: bool = True) -> dict:
         with self.farm._lock:
             pc = self._ingest(body)
             aid = str(body["account"]) if body.get("account") is not None else None
             if aid in self.farm.s["accounts"]:
                 self.farm.s["accounts"][aid]["pc"] = pc
+                self._tick_play(self.farm.s["accounts"][aid], self._now())
             if body.get("event") == "op_result":
                 self._op_result(pc, body)
             res = self.farm.report(body, decide=lambda x: self._decide(x, pc))
             self._save()
-            return {"cmd": res["cmd"], "ops": self._ops(pc)}
+            return {"cmd": res["cmd"], "ops": self._ops(pc, trusted)}
 
     def _op_result(self, pc: int, body: dict) -> None:
         ok = bool(body.get("ok"))
@@ -1534,6 +1917,29 @@ class Fleet:
             self.farm._log("warn", f"PC{pc} proxy update {login} failed: {err}" + (f" | {text}" if text else ""))
             if err in ("rate_limited", "busy"):
                 self.f["issued"].pop("x:" + login, None)
+            return
+        if body.get("op") == "delete":
+            login = str(body.get("login") or "")[:120]
+            d = self.f["delQ"].get(login)
+            err, text = str(body.get("error") or "?")[:40], str(body.get("message") or "")[:200]
+            if d is None:
+                return
+            if ok or err == "not_found":                               # not_found: Violet has no such profile any more
+                ent = self.f["roster"].get(login) or {}
+                shown, pid = self._shown(login), ent.get("profileId")
+                self.f["profiles"] = [p for p in self.f["profiles"] if p["id"] != pid and p["name"].lower() != str(d["name"]).lower()]
+                self._drop_accounts([login])
+                self._audit(f"영구 밴 프로필 삭제: {login}")
+                self.farm._log("warn", f"PC{pc} deleted the perma-banned profile of {login}")
+                self._say([f"영구 밴 프로필 삭제 완료: {shown}"])
+                self._after_groups()
+                self.touch()
+                return
+            d["err"] = f"{err}" + (f" | {text}" if text else "")
+            self.farm._log("warn", f"PC{pc} delete {login} failed: {err}" + (f" | {text}" if text else ""))
+            if err in ("rate_limited", "busy", "running"):
+                self.f["issued"].pop("d:" + login, None)
+                d["tries"] = max(0, d["tries"] - 1)                     # Violet was busy / the game still open: not a real try
             return
         if body.get("op") == "create":
             login = str(body.get("login") or "")[:120]
@@ -1581,12 +1987,14 @@ class Fleet:
 
     # -------- decisions
     def _scheduled(self, login: str):
-        """(slot, idx, window or None). window is set only while this account's block is open."""
+        """(slot, idx, window or None). window (the seat's current block) is set only while it is this account's turn: its own
+        block, or somebody else's whose account is done for the day (see _turn)."""
         slot, idx = self._find_member(login)
         if slot is None:
             return None, None, None
-        cur = self._locate(slot, self._now())["cur"]
-        return slot, idx, (cur if cur and cur["idx"] == idx else None)
+        now = self._now()
+        cur = self._locate(slot, now)["cur"]
+        return slot, idx, (cur if cur and self._turn(slot, now, cur) == login else None)
 
     def _decide(self, aid: str, pc: int) -> dict:
         farm = self.farm
@@ -1602,14 +2010,16 @@ class Fleet:
         if not self._runnable(a):
             a["activity"] = "idle"
             return self._leave(aid, pc)
+        self._day_rules(a, self._now())             # (the report that reached the target level turned it to WAIT a moment ago)
         slot, idx, win = self._scheduled(a["name"])
         if slot is None:
             a["activity"] = "idle"
             return self._leave(aid, pc, reason="not_seated")
+        now = self._now()
         if win is None:
             if a["activity"] == "resting":
                 a["activity"] = "idle"
-            return self._leave(aid, pc)
+            return self._leave(aid, pc, reason="off_shift" if self._can_play(a["name"], now) else "daily_cap")
         if a["activity"] == "leveling" and farm._eligible(a):
             return farm._level_cmd(a)
         if farm._eligible(a):
@@ -1618,9 +2028,13 @@ class Fleet:
                 return cmd
             return self._leave(aid, pc)     # _start_task marked it ERROR
         if a["state"] == "WAIT" and a["charName"]:
-            if a["activity"] != "resting" or a["restUntil"] != win["end"]:
-                a.update(activity="resting", restUntil=win["end"],
-                         restMinutes=round((win["end"] - self._now()) / 60_000))
+            if self._tail_on(a, now):
+                end = a["tailUntil"]                       # the 1-2 h after the target level (may run past the block: see _turn)
+            else:
+                cap = self._day_cap(a, a["name"], now)
+                end = win["end"] if cap is None else min(win["end"], now + max(0, cap - self._played(a, now)))
+            if a["activity"] != "resting" or abs((a["restUntil"] or 0) - end) > 60_000:
+                a.update(activity="resting", restUntil=end, restMinutes=round((end - now) / 60_000))
             return farm._rest_cmd(a)
         return {"action": "idle", "reason": "waiting"}
 
@@ -1666,7 +2080,7 @@ class Fleet:
                 return p["id"] if not prof or prof.get("proxyId") != p["id"] else None
         return None
 
-    def _ops(self, pc: int) -> list:
+    def _ops(self, pc: int, trusted: bool = True) -> list:
         if self.f["halt"]["on"]:
             return []
         now, ops = self._now(), []
@@ -1675,7 +2089,7 @@ class Fleet:
             loc = self._locate(slot, now)
             if not loc["cur"]:
                 continue
-            login = slot["members"][loc["cur"]["idx"]]
+            login = self._turn(slot, now, loc["cur"])
             ent = self.f["roster"].get(login) if login else None
             a = self._acct(login) if login else None
             if not ent or not self._runnable(a) or ent.get("profileId") is None:
@@ -1697,7 +2111,7 @@ class Fleet:
             if len(ops) >= MAX_OPS:
                 break
         if len(ops) < MAX_OPS:
-            ops.extend(self._proxy_ops(pc) or self._create_ops(pc))
+            ops.extend(self._delete_ops(pc) or ((self._proxy_ops(pc) or self._create_ops(pc)) if trusted else []))
         return ops
 
     # -------- dashboard
@@ -1744,6 +2158,10 @@ class Fleet:
             m["run"] = {"n": run.get("n"), "class": run.get("class"), "target": run.get("target"), "done": bool(a.get("runDone"))}
         if a.get("runDone"):
             m["runDone"] = True              # 21 reached: held until "next run" (storage / delete are not automated)
+        if a.get("state") and a.get("name"):                  # today's play time (UTC day), in minutes so the view changes once a minute
+            cap = self._day_cap(a, login, now)
+            m["day"] = {"min": self._played(a, now) // 60_000, "cap": None if cap is None else cap // 60_000,
+                        "done": a.get("dayDone") == self._day(now), "tail": self._tail_on(a, now)}
         if web and not ctl:
             m["web"] = True                  # known only from the site's "Active on N": no controller of ours reports from that game
             if self._no_ctl(login, now):
@@ -1771,7 +2189,7 @@ class Fleet:
                 out["launchFail"] += int(ent.get("webTry") or 0) >= WEB_TRY_ALERT
                 out["proxyFix"] += bool(ent.get("proxyFix"))
             cur = self._locate(slot, now)["cur"]
-            login = slot["members"][cur["idx"]] if cur else None
+            login = self._turn(slot, now, cur) if cur else None
             if login and self._card_name(login) not in run and self._web_hold(slot, login, run):
                 out["held"] += 1
         return out
@@ -1819,7 +2237,7 @@ class Fleet:
     def _group_tally(self) -> dict:
         seat = {s["group"] for s in self.f["slots"].values() if s.get("group") is not None}
         t = {"total": len(self.f["groups"]), "bundles": len({g["bundle"] for g in self.f["groups"]}), "seated": 0, "noSeat": 0,
-             "ban": 0, "proxy": 0, "short": 0, "noproxy": 0}
+             "hold": 0, "ban": 0, "proxy": 0, "short": 0, "noproxy": 0}
         for g in self.f["groups"]:
             st = self._group_state(g)
             if st != "ok":
@@ -1828,7 +2246,7 @@ class Fleet:
                 t["seated"] += 1
             else:
                 t["noSeat"] += 1
-        t["dead"] = t["ban"] + t["proxy"] + t["short"] + t["noproxy"]
+        t["dead"] = t["hold"] + t["ban"] + t["proxy"] + t["short"] + t["noproxy"]
         return t
 
     def public_state(self, view: str = "all", pc_sel=None, gid=None) -> dict:
@@ -1841,7 +2259,11 @@ class Fleet:
             seated = sum(1 for s in self.f["slots"].values() for m in s["members"] if m)
             out = {"now": now, "view": view, "pcs": pcs, "halt": dict(self.f["halt"]), "agent": self._agent_state(now),
                    "counts": {"total": len(roster), "matched": sum(1 for e in roster.values() if e.get("match") == "ok"),
-                              "seated": seated, "queued": len(roster) - seated, "proxies": len(self.f["proxyPool"]), "groups": len(self.f["groups"])}}
+                              "seated": seated, "queued": len(roster) - seated, "proxies": len(self.f["proxyPool"]), "groups": len(self.f["groups"]),
+                              "attention": sum(1 for g in self.f["groups"] if g.get("hold"))}}
+
+            if view == "attention":
+                out["attention"] = self._attention(now)
 
             if view in ("all", "part"):
                 if view == "part" and not any(p["pc"] == pc_sel for p in pcs):
@@ -1853,7 +2275,9 @@ class Fleet:
                     loc = self._locate(slot, now)
                     span = [{"idx": i, "start": s, "end": e} for i, s, e in
                             sorted(windows(self._slot_seed(key), slot["offset"], now - 30 * HOUR, now + 30 * HOUR), key=lambda w: w[1])]
+                    turn = self._turn(slot, now, loc["cur"]) if loc["cur"] else None
                     slots.append({"key": key, "pc": slot["pc"], "n": slot["n"], "members": [self._member(m, now) for m in slot["members"]],
+                                  "turn": slot["members"].index(turn) if turn else None,
                                   "group": self._gname_by_id(slot.get("group")), "cur": loc["cur"], "next": loc["next"], "span": span})
                 out["slots"] = slots
 
@@ -1868,6 +2292,7 @@ class Fleet:
                                    "free": len(self._free_accounts()), "violet": bool(self.f["profiles"])}
                 out["proxies"] = {"total": len(self.f["proxyPool"]), "grouped": sum(1 for p in self.f["proxyPool"] if p in taken),
                                   "unused": sum(1 for p in self.f["proxyPool"] if p not in taken), "bad": len(self.f["proxyBad"]),
+                                  "quarantine": sum(1 for p in self.f["proxyPool"] if self._quarantined(p, now)),
                                   "linked": sum(1 for p in self.f["proxyPool"] if p in violet), "unlinked": sum(1 for p in self.f["proxyPool"] if p not in violet),
                                   "free": len(free_p), "violet": bool(violet)}
                 seat = {s["group"]: f"{s['pc']}-{s['n']}" for s in self.f["slots"].values() if s.get("group") is not None}
@@ -1897,6 +2322,8 @@ class Fleet:
                         members.append(m)
                     out["group"] = {"id": g["id"], "name": self._gname(g), "bundle": g["bundle"], "state": self._group_state(g), "seat": seat,
                                     "accounts": members, "proxy": g["proxy"], "proxyBad": g["proxy"] in self.f["proxyBad"],
+                                    "hold": bool(g.get("hold")),
+                                    "proxyUntil": (self.f["proxyQ"].get(g["proxy"]) or {}).get("until") if g["proxy"] and self._quarantined(g["proxy"], now) else None,
                                     "proxyLinked": g["proxy"] in self._violet_proxy_labels(),
                                     "freeAccounts": len(self._free_accounts()), "freeProxies": self._free_proxies()[:30]}
                 else:
@@ -1911,7 +2338,7 @@ class Fleet:
                     for s in self._pc_slots(p["pc"]):
                         mem += s["members"]
                         loc = self._locate(s, now)
-                        login = s["members"][loc["cur"]["idx"]] if loc["cur"] else None
+                        login = self._turn(s, now, loc["cur"]) if loc["cur"] else None
                         a = self._acct(login) if login else None
                         # between two blocks nobody is scheduled for a few minutes: the seat is still taken, not empty
                         kind = "on" if (a and a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS) or self._web_running(login, now) else "part" if login or (not loc["cur"] and any(s["members"])) else "empty"
@@ -1943,6 +2370,8 @@ class Fleet:
                 # before Violet has ever reported its profiles nothing can be linked yet: that is not an alert
                 unlinked = sum(1 for s in self.f["slots"].values() for m in s["members"] if m and roster.get(m, {}).get("match") != "ok") if self.f["profiles"] else 0
                 out["alerts"] = {k: v for k, v in {
+                    "hold": tally["hold"], "quarantine": sum(1 for q in self.f["proxyQ"].values() if q["until"] > now),
+                    "delWait": len(self.f["delQ"]),
                     "ban": tally["ban"], "proxy": tally["proxy"], "short": tally["short"], "noproxy": tally["noproxy"], "noSeat": tally["noSeat"],
                     "badAccounts": sum(1 for x in roster if self._acct_bad(x)), "badProxies": len(self.f["proxyBad"]),
                     "unlinked": unlinked, **self._run_alerts(now),
