@@ -13,6 +13,7 @@ def make():
     clock = Clock()
     farm = FarmStore(None, clock=clock)
     fl = Fleet(farm)
+    clock.t += 6 * 60_000                                   # (past the grace after a server start: see BOOT_GRACE_MS)
     fl.set_pc({"pc": 1, "sessions": 2})
     fl.set_pc({"pc": 2, "sessions": 1})
     fl.import_roster({"accounts": [{"id": f"user{i}@mail.com"} for i in range(10)]})
@@ -222,6 +223,35 @@ class UnloadIsLogged(unittest.TestCase):
         fl.report({"event": "unload", "reason": "disabled", "profile": "Thief", "account": 100, "ctl": 4, "role": "worker"})
         msg = farm.s["events"][-1]["msg"]
         self.assertIn("루아 중단", msg); self.assertIn("Thief", msg)
+
+
+
+class TradeTestOnAHeldGame(unittest.TestCase):
+    def test_a_game_that_is_no_dashboard_account_can_be_tested_and_the_hold_survives_a_restart(self):
+        import json
+        farm, fl, clock, profs = make()
+        fl.hello({"pc": 1, "role": "tower", "current": 999, "profiles": profs, "proxies": [], "classes": ["Hero"], "stage": "FIELD", "ctl": 4, "ch": 37, "map": 10003004, "charName": "Tower"})
+        fl.farm.s["accounts"]["700"] = dict(fl.farm.s["accounts"]["100"], id="700", name="클레")     # a Violet profile that is not in the roster
+        hb = {"event": "heartbeat", "account": 700, "stage": "FIELD", "level": 30, "charName": "IWantCrepe", "ch": 37, "map": 10003004, "ctl": 4, "role": "worker"}
+        fl.hold_set({"minutes": 30})
+        fl.report(dict(hb))
+        row = next(w for w in fl._gather_view(clock.t)["workers"] if w["login"] == "클레")
+        self.assertEqual(row["aid"], "700")
+        self.assertEqual(fl.tradetest_set({"action": "start", "login": "클레", "tab": 4, "pos": 1, "count": 1, "meso": 1}), {"error": "no such account"})
+        self.assertEqual(fl.tradetest_set({"action": "start", "aid": "700", "tab": 4, "pos": 1, "count": 1, "meso": 1}), {"ok": True})
+        cmd = fl.report(dict(hb))["cmd"]
+        self.assertEqual((cmd["action"], cmd["target"]), ("tradetest", "Tower"))
+        farm2 = FarmStore(None, clock=clock); farm2.s = json.loads(json.dumps(farm.s))
+        fl2 = Fleet(farm2)                                                            # a redeploy
+        self.assertGreater(fl2._hold_left(clock.t), 20 * 60_000)
+
+    def test_right_after_a_server_start_a_game_without_a_seat_is_not_closed(self):
+        farm, fl, clock, _ = make()
+        fl._boot = clock.t                                                            # the server started just now
+        w = {"current": 109, "stage": "LOGIN", "classes": ["Hero"], "ctl": 4, "role": "worker"}
+        self.assertEqual(fl.hello(w)["cmd"], {"action": "idle", "reason": "boot"})
+        clock.t += 6 * 60_000
+        self.assertEqual(fl.hello(w)["cmd"]["action"], "finish")
 
 
 if __name__ == "__main__":

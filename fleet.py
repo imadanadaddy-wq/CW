@@ -72,6 +72,7 @@ GATHER_CH_MAX = 200            # 집결: a channel number above this is a typing
 GATHER_MAP_MAX = 999_999_999   # map ids are 9 digits at most
 GATHER_SPREAD_MS = 60_000      # load spreading: each worker gets the gather command a fixed per-account 0..60 s after the button
 GATHER_CTL = 3                 # controllers from this version on know the `gather` action and report channel / map
+BOOT_GRACE_MS = 5 * 60_000     # after a server start, games without a seat are left alone this long (time to switch 수동 시험 back on)
 HOLD_MAX_MIN = 60             # 수동 시험: the longest the server may be told not to close games (it ends by itself)
 TRADETEST_CTL = 4              # controllers from this version on know the `tradetest` action; a tower of this version reports its position + role
 TRADETEST_MAX_MS = 90_000      # a trade-window test ends by itself after this long (the worker always cancels the trade at the end)
@@ -235,7 +236,7 @@ class Fleet:
         self._leave_logged = {}          # (account id, reason) -> when the event log last said why its game was told to close (memory only)
         self._pid_login = None           # (time, {profile id: login}): where a worker without a PC number is placed (memory only)
         self._tower = None               # {"t","pc","ch","map","mapName","char"}: where the tower game (ROLE = "tower") stands (memory only)
-        self._hold_until = 0             # 수동 시험: until when no game is told to close (memory only, ends by itself)
+        self._hold_until = int(f.get("holdUntil") or 0)     # 수동 시험: until when no game is told to close (saved: a redeploy keeps it; ends by itself)
         self._tt = None                  # trade-window test (put_item / put_meso on Classic): one worker, one run (memory only)
         self.hook = None                 # notify.Notifier | None (Discord webhook); set by the server
         self.agent_token = False         # the server has a separate FARM_AGENT_TOKEN: ops that carry passwords go only to its holder
@@ -1570,9 +1571,14 @@ class Fleet:
         if m is None:
             return {"error": "bad minutes"}
         now = self._now()
-        self._hold_until = now + m * 60_000 if m else 0
+        self._hold_until = self.f["holdUntil"] = now + m * 60_000 if m else 0
+        self._save()
         self._audit(f"수동 시험 켬: {m}분 동안 종료 명령을 보내지 않아요" if m else "수동 시험 끔")
         return {"ok": True, "hold": self._hold_left(now)}
+
+    def _pc_login(self, aid: str):
+        """Roster login of a Violet profile id, or None."""
+        return next((lg for lg, e in self.f["roster"].items() if str(e.get("profileId")) == aid), None)
 
     def _hold_left(self, now: int) -> int:
         return max(0, self._hold_until - now)
@@ -1588,9 +1594,15 @@ class Fleet:
             return {"error": "unknown action"}
         login = str(body.get("login") or "")[:120]
         ent = self.f["roster"].get(login)
-        if not ent or ent.get("profileId") is None:
+        raw = body.get("aid")                             # the game's own id (its Violet profile): also a game that is no dashboard account
+        if raw is not None and str(raw) in self.farm.s["accounts"]:
+            aid = str(raw)
+            by_pid = {str(e["profileId"]): lg for lg, e in self.f["roster"].items() if e.get("profileId") is not None}
+            login = by_pid.get(aid) or self.farm.s["accounts"][aid]["name"]
+        elif ent and ent.get("profileId") is not None:
+            aid = str(ent["profileId"])
+        else:
             return {"error": "no such account"}
-        aid = str(ent["profileId"])
         tab, pos = self._whole(body.get("tab"), 1, 5), self._whole(body.get("pos"), 1, 200)
         cnt, meso = self._whole(body.get("count"), 1, 65535), self._whole(body.get("meso"), 0, 9_999_999_999_999)
         for key, v in (("tab", tab), ("pos", pos), ("count", cnt), ("meso", meso)):
@@ -1621,7 +1633,8 @@ class Fleet:
         if now - tt["t"] > TRADETEST_MAX_MS:
             tt.update(on=False, st="timeout", end=now)
             return None
-        if not isinstance(cmd, dict) or cmd.get("action") not in ("level", "rest") or (body.get("stage") or "") != "FIELD":
+        held = isinstance(cmd, dict) and cmd.get("action") == "idle" and cmd.get("reason") == "hold"     # 수동 시험: a game started by hand
+        if not isinstance(cmd, dict) or (cmd.get("action") not in ("level", "rest") and not held) or (body.get("stage") or "") != "FIELD":
             return None
         try:
             ctl = int(body.get("ctl") or 0)
@@ -1725,7 +1738,7 @@ class Fleet:
             if not w and not live:
                 continue
             slot, _ = self._find_member(by_pid.get(aid) or a["name"])
-            rows.append({"login": by_pid.get(aid) or a["name"], "pc": a.get("pc"), "seat": f"{slot['pc']}-{slot['n']}" if slot else None,
+            rows.append({"aid": aid, "login": by_pid.get(aid) or a["name"], "pc": a.get("pc"), "seat": f"{slot['pc']}-{slot['n']}" if slot else None,
                          "char": (w or {}).get("char") or a.get("charName"), "ch": (w or {}).get("ch"), "map": (w or {}).get("map"),
                          "mapName": (w or {}).get("mapName"), "st": live["st"] if live else None, "why": live["why"] if live else ""})
         tw = self._tower
@@ -2491,6 +2504,10 @@ class Fleet:
         Tower launch mode: never the last client of a PC while a scheduled account still has to be launched (it launches it)."""
         if self._hold_left(self._now()):
             return {"action": "idle", "reason": "hold"}
+        if reason == "not_seated" and self._now() - self._boot < BOOT_GRACE_MS:
+            a0 = self.farm.s["accounts"].get(aid)
+            if a0 and a0["name"] not in self._grouped() and (self._pc_login(aid) or "") not in self._grouped():
+                return {"action": "idle", "reason": "boot"}  # the server just (re)started: a game that is in no group (started by hand) is not closed in that moment
         if LAUNCH_VIA_WEB:
             a = self.farm.s["accounts"].get(aid)
             slot, idx = self._find_member(a["name"]) if a else (None, None)

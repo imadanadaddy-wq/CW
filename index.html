@@ -1329,8 +1329,8 @@
     if (opts !== ttOpts && (document.activeElement || {}).id !== "tt-login") {
       const cur = $("tt-login").value;
       ttOpts = opts;
-      $("tt-login").innerHTML = same.length ? same.map((w) => '<option value="' + esc(w.login) + '">' + esc(w.login) + " · " + esc(w.char) + "</option>").join("") : '<option value="">(같은 맵의 워커 없음)</option>';
-      if (same.some((w) => w.login === cur)) $("tt-login").value = cur;
+      $("tt-login").innerHTML = same.length ? same.map((w) => '<option value="' + esc(w.aid) + '">' + esc(w.login) + " · " + esc(w.char) + "</option>").join("") : '<option value="">(같은 맵의 워커 없음)</option>';
+      if (same.some((w) => w.aid === cur)) $("tt-login").value = cur;
     }
     const busy = !!(t && t.on);
     $("tt-start").disabled = busy || !same.length || !tw;
@@ -1340,11 +1340,12 @@
       "<table class=\"fleet-table\"><tbody>" + Object.keys(TT_KEY).filter((k) => t.res[k]).map((k) => "<tr><td>" + TT_KEY[k] + "</td><td>" + ttCall(t.res[k]) + "</td></tr>").join("") + "</tbody></table>" : '<div class="fkv">아직 시험한 적이 없어요.</div>');
   }
   $("tt-start").addEventListener("click", async () => {
-    const msg = $("tt-msg"), login = $("tt-login").value;
-    if (!login) return;
+    const msg = $("tt-msg"), aid = $("tt-login").value, opt = $("tt-login").selectedOptions[0];
+    if (!aid) return;
+    const login = opt ? opt.textContent : aid;
     if (!confirm(login + " 이(가) 타워에게 거래를 걸고 아이템 올리기를 시험할까요?\n거래는 마지막에 취소돼요. 위치·개수는 그 워커의 가방에서 실제로 있는 칸으로 맞춰 주세요.")) return;
     try {
-      const r = await fleetPost("/api/fleet/tradetest", { action: "start", login, tab: +$("tt-tab").value, pos: +$("tt-pos").value, count: +$("tt-count").value, meso: +$("tt-meso").value });
+      const r = await fleetPost("/api/fleet/tradetest", { action: "start", aid, tab: +$("tt-tab").value, pos: +$("tt-pos").value, count: +$("tt-count").value, meso: +$("tt-meso").value });
       const E = { halt: "전체 정지 중이라 시작할 수 없어요.", busy: "이미 시험 중이에요.", tower_unknown: "타워 위치를 못 받았어요.", worker_unknown: "워커 위치를 못 받았어요.", not_same_map: "워커와 타워가 같은 맵에 있지 않아요.", "no such account": "그 계정을 못 찾았어요.", "bad tab": "탭 값을 확인해 주세요.", "bad pos": "위치 값을 확인해 주세요.", "bad count": "개수 값을 확인해 주세요.", "bad meso": "메소 값을 확인해 주세요." };
       msg.textContent = r.error ? (E[r.error] || r.error) : "시험을 시작했어요.";
     } catch (e) { msg.textContent = e.message; }
