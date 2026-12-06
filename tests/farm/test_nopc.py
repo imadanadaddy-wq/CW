@@ -226,8 +226,8 @@ class UnloadIsLogged(unittest.TestCase):
 
 
 
-class TradeTestOnAHeldGame(unittest.TestCase):
-    def test_a_game_that_is_no_dashboard_account_can_be_tested_and_the_hold_survives_a_restart(self):
+class HeldGame(unittest.TestCase):
+    def test_a_game_that_is_no_dashboard_account_is_listed_and_the_hold_survives_a_restart(self):
         import json
         farm, fl, clock, profs = make()
         fl.hello({"pc": 1, "role": "tower", "current": 999, "profiles": profs, "proxies": [], "classes": ["Hero"], "stage": "FIELD", "ctl": 4, "ch": 37, "map": 10003004, "charName": "Tower"})
@@ -237,10 +237,8 @@ class TradeTestOnAHeldGame(unittest.TestCase):
         fl.report(dict(hb))
         row = next(w for w in fl._gather_view(clock.t)["workers"] if w["login"] == "클레")
         self.assertEqual(row["aid"], "700")
-        self.assertEqual(fl.tradetest_set({"action": "start", "login": "클레", "tab": 4, "pos": 1, "count": 1, "meso": 1}), {"error": "no such account"})
-        self.assertEqual(fl.tradetest_set({"action": "start", "aid": "700", "tab": 4, "pos": 1, "count": 1, "meso": 1}), {"ok": True})
-        cmd = fl.report(dict(hb))["cmd"]
-        self.assertEqual((cmd["action"], cmd["target"]), ("tradetest", "Tower"))
+        self.assertEqual(fl.report(dict(hb))["cmd"], {"action": "idle", "reason": "hold"})
+        self.assertFalse(hasattr(fl, "tradetest_set"))                               # the trade-window test is gone (not possible on Classic)
         farm2 = FarmStore(None, clock=clock); farm2.s = json.loads(json.dumps(farm.s))
         fl2 = Fleet(farm2)                                                            # a redeploy
         self.assertGreater(fl2._hold_left(clock.t), 20 * 60_000)
@@ -310,19 +308,15 @@ class DropTransfer(unittest.TestCase):
         self.assertEqual(fl._gather_view(clock.t)["xfer"]["st"], "stopped")
 
 
-    def test_meso_needs_the_newer_script_and_is_reported(self):
+    def test_items_only_meso_cannot_be_dropped(self):
         farm, fl, clock, tw, hb = self.setup()
-        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": [], "meso": True, "keep": "x"}), {"error": "bad keep"})
-        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": [], "meso": True, "keep": 5000}), {"ok": True})
-        self.assertEqual(fl.report(dict(hb))["cmd"]["action"], "idle")                # ctl 5 knows dropxfer but not meso
-        self.assertEqual(fl._gather_view(clock.t)["xfer"]["st"], "old")
-        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": [], "meso": True, "keep": 5000}), {"ok": True})
-        cmd = fl.report(dict(hb, ctl=6))["cmd"]
-        self.assertEqual((cmd["action"], cmd["items"], cmd["meso"], cmd["unit"], cmd["keep"]), ("dropxfer", [], True, 10000, 5000))
-        fl.report(dict(hb, ctl=6, xfer={"id": cmd["id"], "st": "failed", "why": "no_meso_prompt", "meso": 20000, "drops": 2, "dump": "ui_window ui=12 res=UI/Item\n[button#7@5,255]"}))
-        v = fl._gather_view(clock.t)["xfer"]
-        self.assertEqual((v["on"], v["st"], v["why"], v["m"], v["drops"]), (False, "failed", "no_meso_prompt", 20000, 2))
-        self.assertIn("button#7", v["dump"])
+        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": [], "meso": True, "keep": 5000}), {"error": "bad items"})   # no SDK function drops meso
+        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": [4000000], "meso": True}), {"ok": True})
+        cmd = fl.report(dict(hb))["cmd"]
+        self.assertEqual(cmd["action"], "dropxfer")
+        self.assertFalse({"meso", "unit", "keep"} & set(cmd))
+        self.assertFalse({"meso", "keep", "m", "dump", "step"} & set(fl._gather_view(clock.t)["xfer"]))
+        self.assertNotIn("tradetest", fl._gather_view(clock.t))
 
 
 if __name__ == "__main__":

@@ -4,8 +4,8 @@ Needs `pip install lupa`. Run: python tests/farm/run_clock_lua.py"""
 import os
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-ns = {"__name__": "helper", "__file__": os.path.join(HERE, "run_tradetest_lua.py")}
-exec(open(os.path.join(HERE, "run_tradetest_lua.py"), encoding="utf-8").read().split("# ---- 1. the normal run")[0], ns)
+ns = {"__name__": "helper", "__file__": os.path.join(HERE, "fake_violet.py")}
+exec(open(os.path.join(HERE, "fake_violet.py"), encoding="utf-8").read(), ns)
 Game, check = ns["Game"], ns["check"]
 ns["SRC"] = open(os.path.join(ROOT, "lua", "farm_worker.lua"), encoding="utf-8").read().replace("PASTE_PROXYCHECK_TOKEN", "tok")
 IDLE = {"action": "idle", "reason": "hold"}

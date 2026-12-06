@@ -1,0 +1,43 @@
+"""What v0.6.0 took out stays out, in the real controller script against a fake Violet: a `tradetest` command (an old server) does
+nothing, the tower sets no trade allowlist, the hello carries no class list, and a character is created without a class.
+Needs `pip install lupa`. Run: python tests/farm/run_removed_lua.py"""
+import os
+HERE = os.path.dirname(os.path.abspath(__file__))
+ns = {"__name__": "helper", "__file__": os.path.join(HERE, "fake_violet.py")}
+exec(open(os.path.join(HERE, "fake_violet.py"), encoding="utf-8").read(), ns)
+Game, check = ns["Game"], ns["check"]
+
+g = Game(cmd={"action": "tradetest", "target": "TowerChar", "tab": 4, "pos": 3, "count": 2, "meso": 1, "id": 111})
+g.run(30)
+check(not g.calls() and not g.W.trade_open, "a tradetest command: core.trade is never called (no request, no put_item, no cancel)")
+check(len(g.beats()) >= 3 and not any("tradetest" in b for b in g.beats()) and not g.W.terminated, "... the reports go on, without a tradetest part, and the game stays open")
+check(not any("ERR" in str(m) for m in g.logs()), "... and nothing is logged as an error")
+
+g = Game(role="tower", cmd={"action": "idle"})
+g.allow = ["Kim"]
+g.run(30)
+check(not g.calls(), "tower: an allow list in the reply (an old server) sets no trade allowlist")
+
+hello = [b for b in g.bodies() if "profiles" in b]
+check(hello and all("classes" not in b for b in hello), "the hello carries no class list (the jobs are the server's own four)")
+
+# character creation: no class is passed to Violet's Auto Char (Classic: a new character is a Beginner)
+g = Game(cmd={"action": "level", "needCreate": True, "class": "어쌔신", "profile": "어쌔신", "charName": None, "target": 15})
+g.lua.execute("""
+W.stage = 1
+W.created = {}
+core.autochar.create = function(...) W.created[#W.created + 1] = select("#", ...); W.req = "created"; return true end
+core.autochar.get_status = function() return { request = W.req or "none", last_submitted_name = "NewChar" } end
+""")
+g.run(12)
+made = list(g.W.created.values())
+check(made == [0], f"core.autochar.create() is called once, with no arguments ({made})")
+rep = [b for b in g.bodies() if b.get("event") == "char_created"]
+check(rep and rep[0].get("charName") == "NewChar" and rep[0].get("class") == "어쌔신", "char_created reports the name and the server's job (which picks the settings profile)")
+
+g = Game(cmd={"action": "level", "needCreate": True, "class": "전사", "profile": "전사", "charName": None, "target": 15})
+g.lua.execute("W.stage = 1; core.autochar.create = function() return false, 'module not ready' end")
+g.run(12)
+err = [b for b in g.bodies() if b.get("event") == "error"]
+check(err and err[0].get("code") == "create_failed" and "module not ready" in err[0].get("msg", ""), "a refused create is reported as create_failed (never as bad_class)")
+raise SystemExit(0 if ns["ok_all"] else 1)

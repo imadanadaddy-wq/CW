@@ -27,6 +27,12 @@ class Image(unittest.TestCase):
         need = {m + ".py" for m in local_imports("server", set())}
         self.assertEqual(need - copied, set(), "modules the server imports but the Dockerfile does not copy")
         self.assertTrue({"index.html", "server.py"} <= copied)
+        import sys
+        sys.path.insert(0, ROOT)
+        from server import STATIC_IMAGES
+        images = {name for name, _ in STATIC_IMAGES.values()}
+        self.assertEqual(images - copied, set(), "images the server serves but the Dockerfile does not copy")
+        self.assertEqual({n for n in images if not os.path.isfile(os.path.join(ROOT, n))}, set(), "images the server names that are not in the repo")
 
 
 if __name__ == "__main__":

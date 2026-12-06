@@ -4,8 +4,8 @@ Needs `pip install lupa`. Run: python tests/farm/run_role_files_lua.py"""
 import json, os
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-ns = {"__name__": "helper", "__file__": os.path.join(HERE, "run_tradetest_lua.py")}
-exec(open(os.path.join(HERE, "run_tradetest_lua.py"), encoding="utf-8").read().split("# ---- 1. the normal run")[0], ns)   # the fake Violet + Game class
+ns = {"__name__": "helper", "__file__": os.path.join(HERE, "fake_violet.py")}
+exec(open(os.path.join(HERE, "fake_violet.py"), encoding="utf-8").read(), ns)   # the fake Violet + Game class
 ns["FAKE"] = ns["FAKE"].replace("W.bodies[#W.bodies + 1] = body", "W.bodies[#W.bodies + 1] = body; W.urls = W.urls or {}; W.urls[#W.urls + 1] = url")
 Game, check = ns["Game"], ns["check"]
 ok = [True]
@@ -22,12 +22,9 @@ g.run(70)
 bodies = g.bodies()
 urls = list(g.W.urls.values())
 check(len(bodies) > 5 and all("pc" not in b for b in bodies), "farm_worker.lua: no request carries a pc number")
-check(all(b.get("role") == "worker" and b.get("ctl") == 8 for b in bodies if b.get("event") == "heartbeat" or "profiles" in b), "farm_worker.lua: role worker, ctl 8 in hello and heartbeat")
+check(all(b.get("role") == "worker" and b.get("ctl") == 9 for b in bodies if b.get("event") == "heartbeat" or "profiles" in b), "farm_worker.lua: role worker, ctl 9 in hello and heartbeat")
 check(all("/api/fleet/" in u for u in urls) and not any("/api/farm/" in u for u in urls), "farm_worker.lua: uses the fleet API (not the old single-client mode)")
 check(any("profiles" in b for b in bodies), "farm_worker.lua: sends its hello with the profile list")
-g = Game(cmd=ns["TT"])
-g.run(15)
-check(len(g.calls("put_item")) == 1 and len(g.calls("cancel")) == 1 and not g.calls("accept"), "farm_worker.lua: a tradetest command works there too (one put_item, cancel, no accept)")
 
 ns["SRC"] = load("farm_tower.lua")
 g = Game(role="worker", cmd={"action": "finish", "mode": "terminate", "reason": "not_seated"})   # (the helper replaces ROLE only when it finds the worker line: the tower file has none)

@@ -1,7 +1,8 @@
 -- Fake Violet runtime for offline tests. One shared world, one fresh script environment per "client" (game launch).
 local M = {}
 
-local CLASSES = { "Hero", "Paladin", "Fire/Poison Mage", "Bishop", "Bowmaster", "Night Lord", "Buccaneer", "Evan", "Luminous", "Shade" }
+local CLASSES = { "Hero", "Paladin", "Fire/Poison Mage", "Bishop", "Bowmaster", "Night Lord", "Buccaneer", "Evan", "Luminous", "Shade" }   -- Auto Char's dropdown (GMS labels)
+local SETTINGS = { "전사", "씨프", "어쌔신", "궁수", "Classic base" }                                                                          -- the settings profiles of this install
 local ACCOUNTS = { { id = 1, name = "acc1" }, { id = 2, name = "acc2" }, { id = 3, name = "acc3" } }
 
 M.world = {
@@ -68,12 +69,15 @@ local function new_client(acct_id, src, py_post)
     function core.autochar.get_status()
         return { request = C.ac.request, last_submitted_name = C.ac.name, name = { code = 0 } }
     end
-    function core.autochar.create(opts)
-        local ok = false
-        for _, c in ipairs(CLASSES) do if string.lower(c) == string.lower(opts.class or "") then ok = true end end
-        if not ok then return false, "unknown class" end
+    function core.autochar.create(opts)                  -- opts and every field of it are optional (the docs); a class that is given must be in the dropdown
+        local class = type(opts) == "table" and opts.class or nil
+        if class ~= nil then
+            local ok = false
+            for _, c in ipairs(CLASSES) do if string.lower(c) == string.lower(tostring(class)) then ok = true end end
+            if not ok then return false, "unknown class" end
+        end
         if C.ac.request == "pending" then return false, "in flight" end
-        C.ac = { request = "pending", t = C.ticks, class = opts.class }
+        C.ac = { request = "pending", t = C.ticks, class = class or "(panel)" }
         return true
     end
     function core.autochar.cancel() C.ac = { request = "none" }; return true end
@@ -81,12 +85,12 @@ local function new_client(acct_id, src, py_post)
     core.profiles = {}
     function core.profiles.list()
         local out = {}
-        for i, c in ipairs(CLASSES) do out[#out + 1] = { id = i, name = c, active = (C.profile == c) } end
+        for i, c in ipairs(SETTINGS) do out[#out + 1] = { id = i, name = c, active = (C.profile == c) } end
         return out
     end
     function core.profiles.get_active() return C.profile and { id = 1, name = C.profile } or nil end
     function core.profiles.switch(n)
-        for _, c in ipairs(CLASSES) do
+        for _, c in ipairs(SETTINGS) do
             if c == n then C.profile = n; W.profile_log[#W.profile_log + 1] = { acct = acct_id, profile = n }; return true end
         end
         return false

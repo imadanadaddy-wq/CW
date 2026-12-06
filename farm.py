@@ -16,8 +16,11 @@ import threading
 import time
 from typing import Callable
 
-MAGE_KEYWORDS = ["mage", "wizard", "bishop", "evan", "luminous", "illium", "kanna", "kinesis",
-                 "lara", "beast tamer", "fire/poison", "ice/lightning", "archmage", "arch mage"]
+# Classic World: the jobs this farm runs (the owner's list; no magician). A new character is a Beginner - there is no class to pick at
+# creation - so a job here only decides WHICH SETTINGS PROFILE plays the character (settings.profileMap: job -> Violet settings
+# profile name; without an entry the profile is expected to carry the job's own name). The list Violet's Auto Char panel reports
+# (core.autochar.get_classes: GMS class labels) is not used.
+CLASSES = ["전사", "씨프", "어쌔신", "궁수"]
 
 DEFAULT_SETTINGS = {
     "targetLevel": 15,
@@ -35,12 +38,12 @@ DEFAULT_SETTINGS = {
     "classMode": "random",        # random | fixed
     "fixedClass": "",
     "excluded": [],
-    "profileMap": {},             # class label -> settings profile name (default: same as the label)
+    "profileMap": {},             # job -> settings profile name (default: same as the job's name)
     "finishAction": "terminate",  # terminate | logout | stay
     "maxFails": 3,
 }
 
-HARD_ERRORS = {"no_slot", "profile_missing", "bad_class"}
+HARD_ERRORS = {"no_slot", "profile_missing"}
 MAX_EVENTS = 300
 SAVE_DELAY_S = 2.0            # changes are written at most this long after they happen (and at shutdown)
 
@@ -117,8 +120,12 @@ class FarmStore:
         if not isinstance(data, dict):
             data = {}
         data["settings"] = {**DEFAULT_SETTINGS, **(data.get("settings") or {})}
-        data.setdefault("classes", [])
-        data.setdefault("classesInit", False)
+        data["classes"] = list(CLASSES)
+        data.pop("classesInit", None)
+        st = data["settings"]                     # (a state saved while the list still came from Violet's panel holds GMS labels)
+        st["excluded"] = [c for c in st["excluded"] if c in CLASSES] if isinstance(st.get("excluded"), list) else []
+        st["fixedClass"] = st["fixedClass"] if st.get("fixedClass") in CLASSES else ""
+        st["profileMap"] = {k: str(v) for k, v in st["profileMap"].items() if k in CLASSES and v} if isinstance(st.get("profileMap"), dict) else {}
         data.setdefault("proxies", [])
         data.setdefault("profiles", [])
         data.setdefault("accounts", {})
@@ -376,15 +383,6 @@ class FarmStore:
                                      for p in body["proxies"] if isinstance(p, dict)]
             if isinstance(body.get("profiles"), list):
                 self.s["profiles"] = [str(p) for p in body["profiles"]]
-            classes = body.get("classes")
-            if isinstance(classes, list) and classes:
-                clean = [str(c) for c in classes]
-                self.s["classes"] = clean
-                if not self.s["classesInit"]:
-                    self.s["settings"]["excluded"] = [c for c in clean if any(k in c.lower() for k in MAGE_KEYWORDS)]
-                    self.s["classesInit"] = True
-                    self._log("info", f"class list received ({len(clean)}); default mage exclusion: "
-                                      f"{', '.join(self.s['settings']['excluded']) or 'none'}")
             current = body.get("current")
             aid = str(current) if current is not None else None
             if not aid or aid not in self.s["accounts"]:
@@ -436,7 +434,11 @@ class FarmStore:
                 a["note"] = f"profile: {str(body.get('profile'))[:100]}"
                 self._log("info", f"settings profile applied: {str(body.get('profile'))[:100]}", aid)
             elif event == "error":
-                self._set_error(a, str(body.get("msg") or body.get("code") or "error")[:300], body.get("code") in HARD_ERRORS)
+                if body.get("code") == "bad_class":       # only a controller older than v0.6.0 passes the job to Violet's Auto Char as a class
+                    a["note"] = "old controller script (needs v0.6.0)"
+                    self._log("warn", "controller script is older than v0.6.0: it cannot create a Classic character. Replace farm_worker.lua", aid)
+                else:
+                    self._set_error(a, str(body.get("msg") or body.get("code") or "error")[:300], body.get("code") in HARD_ERRORS)
             elif event == "switch_failed":
                 target = self.s["accounts"].get(str(body.get("to")))
                 if target:
@@ -516,11 +518,11 @@ class FarmStore:
             if body.get("classMode") in ("random", "fixed"):
                 st["classMode"] = body["classMode"]
             if "fixedClass" in body:
-                st["fixedClass"] = str(body["fixedClass"] or "")
+                st["fixedClass"] = body["fixedClass"] if body["fixedClass"] in CLASSES else ""
             if isinstance(body.get("excluded"), list):
-                st["excluded"] = [str(c) for c in body["excluded"]]
+                st["excluded"] = [c for c in CLASSES if c in body["excluded"]]
             if isinstance(body.get("profileMap"), dict):
-                st["profileMap"] = {str(k): str(v) for k, v in body["profileMap"].items()}
+                st["profileMap"] = {k: str(v).strip()[:100] for k, v in body["profileMap"].items() if k in CLASSES and isinstance(v, str) and v.strip()}
             if body.get("finishAction") in ("terminate", "logout", "stay"):
                 st["finishAction"] = body["finishAction"]
             for lo_key, hi_key in (("restMinMinutes", "restMaxMinutes"), ("tailMinMinutes", "tailMaxMinutes"), ("waitDayMinMinutes", "waitDayMaxMinutes")):
