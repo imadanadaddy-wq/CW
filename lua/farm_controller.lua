@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Controller",
-    version = "0.6.1",
+    version = "0.7.0",
     author = "VXNQR",
     description = "Account cycle controller: create char, job profile, level to target, WAIT, switch account. Reports to the local dashboard.",
     load = true,
@@ -18,12 +18,13 @@ local RETRY_MS      = 10000
 local ROLE          = "worker"                            -- "worker" = a farm session (follows the server's commands, closes when told).
                                                          -- "tower"  = the game that only reads/edits profiles for the dashboard: it NEVER follows
                                                          -- finish / switch / level / rest commands, so the server cannot close it. Set "tower" on the tower's script only.
-local CTL           = 9                                   -- what this script can do, told to the server: 2 = knows the `update` op, 3 = also the `gather` action,
+local CTL           = 10                                  -- what this script can do, told to the server: 2 = knows the `update` op, 3 = also the `gather` action,
                                                          -- 4 = the tower reports its own position (집결 can follow it);
                                                          -- 5 = also the `dropxfer` action, x / y in the position, and a tower that picks up when told to;
                                                          -- 7 = reports its meso and its bag (보유 현황);
                                                          -- 8 = the bag report also counts the items the server lists by name, and says what
                                                          --     the documented fields tell about an equip (option lines, scrolls that worked);
+                                                         -- 10 = also the `shopxfer` action (메소 이전: buy from the tower's FM shop)
                                                          -- 9 = Classic World: a character is created without a class (the job is the settings
                                                          --     profile's business); the trade-window test and the meso drop are gone (not possible)
 local GATHER_RETRY_MS  = 15000                            -- 집결: a channel change / rush is asked again no sooner than this (+ up to GATHER_JITTER_MS)
@@ -49,6 +50,7 @@ local GATHER_RUSH_TRIES = 3                               -- rushes asked before
 -- Command `dropxfer` (dashboard: 드롭 이전): walk to the tower's spot and drop the named items (core.inventory.change_slot_position to
 -- slot 0) until none is left; the tower picks them up (core.input.loot). Nothing is dropped while map:get_players() shows a character
 -- that is not one of the dashboard's own games. Items only: the SDK has no function that drops meso. No packet is built or sent by this script.
+-- Command `shopxfer` (dashboard: 메소 이전): enter the tower's FM shop and buy (core.player_shop) until only `keep` meso is left.
 -- Character creation (Classic World): core.autochar.create() without a class; the job the server chose only picks the settings profile.
 -- 21 run: when the server names quest ids, each heartbeat says their state (core.quester.get_quest_state), nothing else about quests.
 local FLEET = PC_ID ~= 0
@@ -509,7 +511,7 @@ local function send_heartbeat(stage)
     local g = st.g
     if g and st.cmd and st.cmd.action == "gather" then body.gather = { id = g.id, st = g.state, why = g.why } end
     local x = st.x
-    if x and st.cmd and st.cmd.action == "dropxfer" then body.xfer = { id = x.id, st = x.state, why = x.why, n = x.n, drops = x.drops } end
+    if x and st.cmd and (st.cmd.action == "dropxfer" or st.cmd.action == "shopxfer") then body.xfer = { id = x.id, st = x.state, why = x.why, n = x.n, drops = x.drops } end
     -- 21 run: the quests the server named (cmd.quests) and their state now (core.quester.get_quest_state: 2 = completed); the run
     -- ends only at the target level with all of them completed. The quests themselves are the settings profile's job.
     local c = st.cmd
@@ -1005,6 +1007,80 @@ local function play_dropxfer(cmd)
     if not sent then return xf_end(x, "failed", "drop_refused") end
 end
 
+---------------------------------------------------------------- 메소 이전 (shopxfer): buy from the tower's FM shop until only `keep` is left
+-- The tower opens its personal shop by hand (the SDK has no function that opens one) and lists items at the prices it wants. The
+-- worker, on the same channel and map, enters that shop (core.player_shop.enter) and buys one bundle at a time of the dearest row
+-- it can pay without going below `keep` (core.player_shop.buy), until nothing fits. Meso go to the shop owner by the game itself.
+local SX_GAP_MS = 1500
+local function sx_end(x, state, why)
+    x.state, x.why, x.done = state, why, true
+    pcall(function() if core.player_shop.is_open() then core.player_shop.close() end end)
+    log("shopxfer " .. state .. (why and (": " .. why) or "") .. " (" .. tostring(x.n) .. " meso, " .. tostring(x.drops) .. " buys)")
+end
+
+local function play_shopxfer(cmd)
+    if type(cmd.target) ~= "string" or cmd.target == "" then return end
+    local x = st.x
+    if not x or x.id ~= cmd.id then
+        x = { id = cmd.id, state = "wait", n = 0, drops = 0, next_at = 0, misses = 0, enters = 0, same = 0 }
+        st.x = x
+        log("shopxfer: start, shop of " .. cmd.target)
+    end
+    if x.done then return end
+    local ps = core.player_shop
+    if type(ps) ~= "table" or type(ps.get_shops) ~= "function" or type(ps.enter) ~= "function" or type(ps.buy) ~= "function" or type(ps.get_items) ~= "function" then
+        return sx_end(x, "failed", "no_api")
+    end
+    local player, map = core.object_manager.get_local_player(), core.object_manager.get_current_map()
+    if not player or not player:is_valid() or not map or not map:is_valid() then return end
+    if map:get_id() ~= cmd.map or core.get_channel_id() ~= cmd.ch then
+        x.state, x.why = "wait", "not_same_map"
+        return
+    end
+    local ok, meso = pcall(player.get_meso, player)
+    if not ok or type(meso) ~= "number" then return end
+    x.meso0 = x.meso0 or meso
+    x.n = math.max(0, x.meso0 - meso)                    -- what went to the tower so far
+    local t = now_ms()
+    if t < x.next_at then return end
+    x.next_at = t + SX_GAP_MS
+    local want = string.lower(cmd.target)
+    if not ps.is_open() then
+        if x.entered_at and t - x.entered_at < 6000 then x.state, x.why = "entering", nil; return end
+        local id
+        for _, s in ipairs(ps.get_shops() or {}) do
+            if type(s) == "table" and type(s.owner) == "string" and string.lower(s.owner) == want then id = s.id; break end
+        end
+        if not id then
+            x.misses = x.misses + 1
+            if x.misses >= 10 then return sx_end(x, "failed", "no_shop") end
+            x.state, x.why = "wait", "no_shop"
+            return
+        end
+        if x.enters >= 4 then return sx_end(x, "failed", "cannot_enter") end
+        x.enters, x.entered_at, x.state, x.why = x.enters + 1, t, "entering", nil
+        pcall(ps.enter, id)
+        return
+    end
+    local info = type(ps.get_info) == "function" and ps.get_info() or nil
+    if info and type(info.owner) == "string" and string.lower(info.owner) ~= want then return sx_end(x, "failed", "wrong_shop") end
+    local budget, best = meso - (type(cmd.keep) == "number" and cmd.keep or 0), nil
+    for _, it in ipairs(ps.get_items() or {}) do
+        if type(it) == "table" and type(it.price) == "number" and it.price > 0 and type(it.bundles) == "number" and it.bundles > 0
+                and type(it.slot) == "number" and it.price <= budget and (not best or it.price > best.price) then
+            best = it
+        end
+    end
+    if not best then return sx_end(x, "done") end      -- nothing more fits without going below `keep`
+    if x.last_meso == meso then x.same = x.same + 1 else x.same = 0 end
+    if x.same >= 4 then return sx_end(x, "failed", "buy_refused" .. (x.last_err and (":" .. tostring(x.last_err)) or "")) end
+    local okb, sent, err = pcall(ps.buy, best.slot, 1)
+    x.last_meso = meso
+    if okb then x.last_err = err else x.last_err = "error" end
+    if okb and sent == false and (err == "inventory_full" or err == "restricted" or err == "own_shop") then return sx_end(x, "failed", err) end
+    x.drops, x.state, x.why = x.drops + 1, "buying", nil
+end
+
 -- tower: while the server says a drop transfer runs, pick up what lies nearby (a step of at most 150 px towards a drop, never further)
 local function tower_loot(stage)
     if ROLE ~= "tower" or stage ~= core.stage.FIELD or now_ms() >= st.loot_until then return end
@@ -1034,7 +1110,7 @@ local function act(stage)
     if a ~= "finish" then st.finishing = false end
     if a ~= "switch" then st.sw_sent = nil end
     if a ~= "gather" and st.g then gather_end() end
-    if a ~= "dropxfer" and st.x and not st.x.done then xf_end(st.x, "failed", "stopped") end
+    if a ~= "dropxfer" and a ~= "shopxfer" and st.x and not st.x.done then xf_end(st.x, "failed", "stopped") end
     if a == "finish" then
         do_finish(cmd)
     elseif a == "switch" then
@@ -1046,6 +1122,8 @@ local function act(stage)
         if stage == core.stage.FIELD then play_gather(cmd) end      -- any other stage (loading, login, cash shop): wait
     elseif a == "dropxfer" then
         if stage == core.stage.FIELD then play_dropxfer(cmd) end
+    elseif a == "shopxfer" then
+        if stage == core.stage.FIELD then play_shopxfer(cmd) end
     end
 end
 

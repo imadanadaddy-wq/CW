@@ -462,6 +462,7 @@
   .sb-k { font-weight: 650; } .sb-t { height: 12px; border-radius: 6px; background: rgba(255,255,255,.04); overflow: hidden; } .sb-t i { display: block; height: 100%; border-radius: 6px; }
   .st-table { white-space: nowrap; } .st-table td.num, .st-table th.num, #view-stats td.num, #view-stats th.num { text-align: right; }
   .st-table th.grp { text-align: center; color: var(--text); border-bottom: 1px solid var(--line); }
+  .mx-row { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--hair); } .mx-k { display: inline-flex; align-items: center; gap: 6px; font-weight: 650; font-size: 13px; } .mx-k .px { width: 18px; height: 18px; }
 </style>
 </head>
 <body>
@@ -868,14 +869,22 @@
       <div id="where-list"></div>
     </div>
     <div class="panel" id="xf-box">
-      <div class="list-head"><b>드롭 이전</b><span class="fkv">워커 → 타워</span><span class="hint" tabindex="0" title="워커가 타워 자리로 걸어가서 아래 아이템을 가방에서 다 떨어질 때까지 바닥에 버리고, 타워가 주워요. 우리 게임이 아닌 캐릭터가 그 맵에 한 명이라도 있으면 버리지 않고 기다려요. 메소는 버릴 수 없어요 (SDK에 그 기능이 없어요).">?</span><span class="fkv" id="xf-head"></span></div>
+      <div class="list-head"><b>재화 이전</b><span class="fkv">워커 → 타워 · 아이템은 드롭, 메소는 FM 상점</span><span class="hint" tabindex="0" title="워커가 타워 자리로 걸어가서 아래 아이템을 가방에서 다 떨어질 때까지 바닥에 버리고, 타워가 주워요. 우리 게임이 아닌 캐릭터가 그 맵에 한 명이라도 있으면 버리지 않고 기다려요. 메소는 버릴 수 없어요 (SDK에 그 기능이 없어요).">?</span><span class="fkv" id="xf-head"></span></div>
       <div class="farm-row gather-form">
         <label class="fkv">워커 <select id="xf-aid"><option value="">(같은 맵의 워커 없음)</option></select></label>
         <label class="fkv" title="버릴 아이템의 ID. 여러 개면 쉼표로 나눠요 (최대 10개)">아이템 ID <input type="text" id="xf-items" class="findin" placeholder="예: 4000000, 4000016" style="width:240px" inputmode="numeric" autocomplete="off"></label>
-        <button type="button" class="go" id="xf-start" disabled>이전 시작</button>
-        <button type="button" id="xf-batch" title="타워와 같은 맵에 있는 워커 전부가 한 명씩 차례로, 보유 목록의 아이템을 버려요">일괄 이전</button>
+        <button type="button" class="go" id="xf-start" disabled>드롭 이전</button>
+        <button type="button" id="xf-batch" title="타워와 같은 맵에 있는 워커 전부가 한 명씩 차례로, 보유 목록의 아이템을 버려요">일괄 드롭 이전</button>
         <button type="button" id="xf-stop">중단</button>
         <span class="fkv" id="xf-msg"></span>
+      </div>
+      <div class="farm-row gather-form mx-row">
+        <span class="mx-k"><img class="px" src="/meso.png" alt="">메소</span>
+        <span class="hint" tabindex="0" title="타워가 FM 방에서 개인 상점을 손으로 열고(상점 열기는 SDK에 없어요) 아이템을 원하는 가격에 올려 둬요. 워커는 같은 채널 · 맵(그 FM 방)에서 그 상점에 들어가, 남길 메소 아래로 내려가지 않는 한 가장 비싼 것부터 한 묶음씩 사요. 메소는 게임이 상점 주인(타워)에게 넘겨요. 워커 가방에 빈칸이 있어야 해요.">?</span>
+        <label class="fkv" title="워커에게 남겨 둘 메소">남길 메소 <input type="number" id="mx-keep" min="0" step="1" value="0" style="width:120px" inputmode="numeric"></label>
+        <button type="button" class="go" id="mx-start" disabled title="위에서 고른 워커가 타워 상점에서 사요">메소 이전</button>
+        <button type="button" id="mx-batch" disabled title="타워와 같은 맵의 워커가 한 명씩 차례로 타워 상점에서 사요">일괄 메소 이전</button>
+        <label class="fkv"><input type="checkbox" id="mx-complete" checked> COMPLETE 계정만</label>
       </div>
       <div id="xf-batch-st"></div>
       <div id="xf-result"></div>
@@ -1643,8 +1652,8 @@
     setTimeout(() => { msg.textContent = ""; }, 6000);
   });
   // ---- 드롭 이전: a worker drops the named items on the tower's spot (items only: no SDK function drops meso) ----
-  const XF_ST = { sent: "명령 보냄", wait: "기다리는 중", moving: "타워 자리로 이동 중", dropping: "버리는 중", done: "끝", failed: "실패", stopped: "중단됨", timeout: "시간 초과", old: "워커 스크립트가 예전 것" };
-  const XF_WHY = { stranger: "다른 사람이 맵에 있어요", tower: "타워 위치를 못 받고 있어요", not_same_map: "타워와 다른 맵 · 채널이에요", not_same_level: "타워와 높이(발판)가 달라요", cannot_reach: "타워 자리까지 못 갔어요", drop_refused: "게임이 버리기를 받아 주지 않았어요", no_api: "이 Violet에 버리기 기능이 없어요", stopped: "명령이 끊겼어요", timeout: "시간 초과" };
+  const XF_ST = { sent: "명령 보냄", wait: "기다리는 중", moving: "타워 자리로 이동 중", entering: "상점 들어가는 중", buying: "사는 중", dropping: "버리는 중", done: "끝", failed: "실패", stopped: "중단됨", timeout: "시간 초과", old: "워커 스크립트가 예전 것" };
+  const XF_WHY = { stranger: "다른 사람이 맵에 있어요", tower: "타워 위치를 못 받고 있어요", not_same_map: "타워와 다른 맵 · 채널이에요", not_same_level: "타워와 높이(발판)가 달라요", cannot_reach: "타워 자리까지 못 갔어요", drop_refused: "게임이 버리기를 받아 주지 않았어요", no_api: "이 Violet에 필요한 기능이 없어요", no_shop: "타워 상점을 못 찾았어요 (FM에서 상점을 열어 두세요)", cannot_enter: "타워 상점에 들어가지 못했어요", wrong_shop: "다른 상점이 열렸어요", buy_refused: "사도 메소가 줄지 않았어요", inventory_full: "워커 가방이 꽉 찼어요", restricted: "이 캐릭터는 살 수 없어요", own_shop: "같은 계정의 상점이에요", not_complete: "COMPLETE가 아니에요", stopped: "명령이 끊겼어요", timeout: "시간 초과" };
   let xfOpts = "";
   function xfRender(g) {
     const x = g.xfer, tw = g.tower;
@@ -1657,16 +1666,16 @@
       if (same.some((w) => w.aid === cur)) $("xf-aid").value = cur;
     }
     const bt = x && x.batch, busy = !!(x && x.on) || !!(bt && bt.on);
-    $("xf-start").disabled = $("xf-batch").disabled = busy || !same.length || !tw;
+    $("xf-start").disabled = $("xf-batch").disabled = $("mx-start").disabled = $("mx-batch").disabled = busy || !same.length || !tw;
     $("xf-stop").disabled = !busy;
-    put("xf-batch-st", bt ? '<div class="xb"><div class="farm-row"><b>일괄 이전</b>' + (bt.on ? '<span class="st good"><i></i>진행 중</span>' : '<span class="st idle"><i></i>끝</span>') +
-      '<span class="fkv">' + bt.done + " / " + bt.total + "명 · 아이템 " + bt.items + "종 · 옮긴 수 <b>" + bt.moved + "</b>개 · " + hms(bt.t) + " 시작" + (bt.end ? " · " + hms(bt.end) + " 끝" : "") + "</span></div>" +
+    put("xf-batch-st", bt ? '<div class="xb"><div class="farm-row"><b>' + (bt.kind === "meso" ? "일괄 메소 이전" : "일괄 드롭 이전") + "</b>" + (bt.on ? '<span class="st good"><i></i>진행 중</span>' : '<span class="st idle"><i></i>끝</span>') +
+      '<span class="fkv">' + bt.done + " / " + bt.total + "명 · " + (bt.kind === "meso" ? "옮긴 메소 <b>" + manText(bt.moved) + "</b>" : "아이템 " + bt.items + "종 · 옮긴 수 <b>" + bt.moved + "</b>개") + " · " + hms(bt.t) + " 시작" + (bt.end ? " · " + hms(bt.end) + " 끝" : "") + "</span></div>" +
       '<div class="seg-bar" style="margin:8px 0"><div style="flex:' + bt.done + ';background:var(--accent)"></div><div style="flex:' + Math.max(0, bt.total - bt.done) + ';background:var(--line)"></div></div>' +
-      (bt.res.length ? '<div class="fkv xb-res">' + bt.res.slice().reverse().map((r) => esc(r.login) + " <b class=\"" + (r.st === "done" ? "c-good" : "c-bad") + "\">" + (XF_ST[r.st] || (r.st === "skipped" ? "건너뜀" : esc(r.st))) + "</b>" + (r.n ? " " + r.n + "개" : "") + (r.why ? " (" + esc(XF_WHY[String(r.why).split(":")[0]] || r.why) + ")" : "")).join(" · ") + "</div>" : "") + "</div>" : "");
+      (bt.res.length ? '<div class="fkv xb-res">' + bt.res.slice().reverse().map((r) => esc(r.login) + " <b class=\"" + (r.st === "done" ? "c-good" : "c-bad") + "\">" + (XF_ST[r.st] || (r.st === "skipped" ? "건너뜀" : esc(r.st))) + "</b>" + (r.n ? " " + (bt.kind === "meso" ? manText(r.n) : r.n + "개") : "") + (r.why ? " (" + esc(XF_WHY[String(r.why).split(":")[0]] || r.why) + ")" : "")).join(" · ") + "</div>" : "") + "</div>" : "");
     put("xf-head", busy ? '<span class="c-good">진행 중</span>' : "");
     if (!x) { put("xf-result", '<div class="fkv">아직 이전한 적이 없어요.</div>'); return; }
     const why = x.why ? (XF_WHY[x.why.split(":")[0]] || x.why) + (x.why.indexOf(":") > 0 ? " (" + esc(x.why.split(":").slice(1).join(":")) + ")" : "") : "";
-    put("xf-result", '<div class="fkv"><b>' + esc(x.login) + "</b> · " + esc(x.char) + " → " + esc(x.target) + " · 아이템 " + (x.nItems > x.items.length ? x.nItems + "종" : esc(x.items.join(", "))) + ' · <b class="' + (x.st === "done" ? "c-good" : x.st === "failed" || x.st === "timeout" || x.st === "old" ? "c-bad" : "c-acc") + '">' + (XF_ST[x.st] || esc(x.st)) + "</b>" + (why ? " · " + why : "") + " · 버린 수 <b>" + x.n + "</b>개 (" + x.drops + "번) · " + hms(x.t) + " 시작" + (x.end ? " · " + hms(x.end) + " 끝" : "") + "</div>");
+    put("xf-result", '<div class="fkv"><b>' + esc(x.login) + "</b> · " + esc(x.char) + " → " + esc(x.target) + (x.kind === "meso" ? "의 상점 · 메소 (" + manText(x.keep) + " 남김)" : " · 아이템 " + (x.nItems > x.items.length ? x.nItems + "종" : esc(x.items.join(", ")))) + ' · <b class="' + (x.st === "done" ? "c-good" : x.st === "failed" || x.st === "timeout" || x.st === "old" ? "c-bad" : "c-acc") + '">' + (XF_ST[x.st] || esc(x.st)) + "</b>" + (why ? " · " + why : "") + (x.kind === "meso" ? " · 옮긴 메소 <b>" + manText(x.n) + "</b> (구매 " + x.drops + "번) · " : " · 버린 수 <b>" + x.n + "</b>개 (" + x.drops + "번) · ") + hms(x.t) + " 시작" + (x.end ? " · " + hms(x.end) + " 끝" : "") + "</div>");
   }
   $("xf-start").addEventListener("click", async () => {
     const msg = $("xf-msg"), aid = $("xf-aid").value, opt = $("xf-aid").selectedOptions[0];
@@ -1691,6 +1700,19 @@
     } catch (e) { msg.textContent = e.message; }
     setTimeout(() => { msg.textContent = ""; }, 6000);
   });
+  const MX_E = { halt: "전체 정지 중이라 시작할 수 없어요.", busy: "이미 이전 중이에요.", tower_unknown: "타워 위치를 못 받았어요.", tower_old: "타워 스크립트가 예전 것이에요.", worker_unknown: "워커 위치를 못 받았어요.",
+    not_same_map: "워커와 타워가 같은 맵에 있지 않아요.", no_workers: "타워 맵에 해당하는 워커가 없어요.", "bad keep": "남길 메소를 확인해 주세요." };
+  async function mxGo(body, ask) {
+    const msg = $("xf-msg");
+    if (!confirm(ask + "\n타워가 FM에서 개인 상점을 열어 두고 아이템을 올려 둬야 해요. 워커는 남길 메소 " + Number($("mx-keep").value || 0).toLocaleString() + " 아래로 내려가지 않게 비싼 것부터 사요.")) return;
+    try {
+      const r = await fleetPost("/api/fleet/xfer", Object.assign({ kind: "meso", keep: Number($("mx-keep").value || 0) }, body));
+      msg.textContent = r.error ? (MX_E[r.error] || r.error) : body.action === "batch" ? "일괄 메소 이전을 시작했어요 (" + r.workers + "명)." : "메소 이전을 시작했어요.";
+    } catch (e) { msg.textContent = e.message; }
+    setTimeout(() => { msg.textContent = ""; }, 6000);
+  }
+  $("mx-start").addEventListener("click", () => { const aid = $("xf-aid").value, opt = $("xf-aid").selectedOptions[0]; if (aid) mxGo({ action: "start", aid }, (opt ? opt.textContent : aid) + " 이(가) 타워 상점에서 메소를 넘겨요."); });
+  $("mx-batch").addEventListener("click", () => mxGo({ action: "batch", only: $("mx-complete").checked ? "complete" : undefined }, "타워 맵의 워커" + ($("mx-complete").checked ? " 중 COMPLETE 계정" : "") + "이(가) 한 명씩 타워 상점에서 메소를 넘겨요."));
   $("xf-stop").addEventListener("click", async () => {
     try { await fleetPost("/api/fleet/xfer", { action: "stop" }); } catch (e) { $("xf-msg").textContent = e.message; }
   });

@@ -363,6 +363,29 @@ class DropTransfer(unittest.TestCase):
         self.assertEqual((b["on"], [r["st"] for r in b["res"]]), (False, ["timeout", "skipped"]))
         fl.xfer_set({"action": "stop"})
 
+    def test_meso_goes_through_the_towers_shop_and_needs_the_new_script(self):
+        farm, fl, clock, tw, hb = self.setup()
+        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "kind": "meso", "keep": "x"}), {"error": "bad keep"})
+        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "kind": "meso", "keep": 50000}), {"ok": True})
+        self.assertEqual(fl.report(dict(hb))["cmd"]["action"], "idle")                 # ctl 5: knows no shopxfer
+        self.assertEqual(fl._gather_view(clock.t)["xfer"]["st"], "old")
+        fl.xfer_set({"action": "start", "aid": "700", "kind": "meso", "keep": 50000})
+        cmd = fl.report(dict(hb, ctl=10))["cmd"]
+        self.assertEqual((cmd["action"], cmd["target"], cmd["keep"], cmd["map"]), ("shopxfer", "Tower", 50000, 10003004))
+        self.assertNotIn("loot", fl.report(dict(tw)))                                  # nothing lies on the ground: the tower does not loot
+        fl.report(dict(hb, ctl=10, xfer={"id": cmd["id"], "st": "done", "n": 2_300_000, "drops": 3}))
+        v = fl._gather_view(clock.t)["xfer"]
+        self.assertEqual((v["kind"], v["st"], v["n"], v["keep"]), ("meso", "done", 2_300_000, 50000))
+
+    def test_batch_meso_only_takes_complete_accounts_when_asked(self):
+        farm, fl, clock, tw, hb = self.setup()
+        fl.farm.s["accounts"]["701"] = dict(fl.farm.s["accounts"]["100"], id="701", name="완료", state="COMPLETE")
+        fl.report(dict(hb, account=701, charName="Done", ctl=10))
+        self.assertEqual(fl.xfer_set({"action": "batch", "kind": "meso", "only": "complete"}), {"ok": True, "workers": 1})
+        cmd = fl.report(dict(hb, account=701, charName="Done", ctl=10))["cmd"]
+        self.assertEqual(cmd["action"], "shopxfer")
+        self.assertEqual(fl.report(dict(hb, ctl=10))["cmd"]["action"], "idle")         # 700 is not COMPLETE: not in the batch
+
     def test_items_only_meso_cannot_be_dropped(self):
         farm, fl, clock, tw, hb = self.setup()
         self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": [], "meso": True, "keep": 5000}), {"error": "bad items"})   # no SDK function drops meso
@@ -370,7 +393,7 @@ class DropTransfer(unittest.TestCase):
         cmd = fl.report(dict(hb))["cmd"]
         self.assertEqual(cmd["action"], "dropxfer")
         self.assertFalse({"meso", "unit", "keep"} & set(cmd))
-        self.assertFalse({"meso", "keep", "m", "dump", "step"} & set(fl._gather_view(clock.t)["xfer"]))
+        self.assertFalse({"meso", "m", "dump", "step"} & set(fl._gather_view(clock.t)["xfer"]))
         self.assertNotIn("tradetest", fl._gather_view(clock.t))
 
 
