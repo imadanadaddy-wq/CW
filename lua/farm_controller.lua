@@ -17,7 +17,11 @@ local RETRY_MS      = 10000
 local ROLE          = "worker"                            -- "worker" = a farm session (follows the server's commands, closes when told).
                                                          -- "tower"  = the game that only reads/edits profiles for the dashboard: it NEVER follows
                                                          -- finish / switch / level / rest commands, so the server cannot close it. Set "tower" on the tower's script only.
-local CTL           = 2                                   -- what this script can do, told to the server: 2 = knows the `update` op
+local CTL           = 3                                   -- what this script can do, told to the server: 2 = knows the `update` op, 3 = also the `gather` action
+local GATHER_RETRY_MS  = 15000                            -- 집결: a channel change / rush is asked again no sooner than this (+ up to GATHER_JITTER_MS)
+local GATHER_JITTER_MS = 5000
+local GATHER_CH_TRIES  = 6                                -- channel changes asked before the worker reports a failure
+local GATHER_RUSH_TRIES = 3                               -- rushes asked before the worker reports a failure
 -- ================================================================
 -- Data sent to your own CW dashboard (user-approved workflow): account id/name, run state, level, char name,
 -- class/profile/proxy NAMES. Fleet mode (PC_ID >= 1) also sends the game profile list (id, name, running, proxy id) and the
@@ -28,6 +32,9 @@ local CTL           = 2                                   -- what this script ca
 -- core.game_profiles.update, only the fields that differ, only when the profile of that id still has the name the server saw and no
 -- game runs from it. For that the hello also lists each profile's game and settings profile id, each proxy's managed flag and the
 -- settings profiles with their ids (all from core.game_profiles.list / proxies and core.profiles.list).
+-- A worker (not the tower) in the field also sends its channel number, map id and, when Violet's session list names it, the map name
+-- (core.get_channel_id, map:get_id, core.get_active_sessions). Command `gather` (dashboard: 집결): go to the given channel
+-- (core.change_channel) and map (core.rusher.rush); nothing else is changed, no other auto is touched.
 local FLEET = PC_ID >= 1
 local API   = FLEET and "/api/fleet" or "/api/farm"
 
@@ -163,6 +170,8 @@ local st = {
     last_cmd_key = "",
     ops = {}, op_cur = nil, outbox = {},   -- fleet mode: launch requests from the server, results waiting to be reported
     rehello_at = nil,                      -- after `update` ops: send the profile list again soon, so the server can check the outcome
+    g_ch_last = -1e9, g_rush_last = -1e9,  -- when this script last asked for a channel change / a rush (kept across gather commands)
+    g = nil,                               -- 집결 in progress: { id, ch, map, state, why, ch_tries, ch_next, rush_tries, rush_at, failed }
 }
 
 local function now_ms() return core.get_update_time() end
@@ -274,6 +283,7 @@ local function post(path, body)
         if ok and type(data) == "table" and type(data.cmd) == "table" then
             st.cmd = data.cmd
             local key = tostring(data.cmd.action) .. ":" .. tostring(data.cmd.charName) .. ":" .. tostring(data.cmd.to and data.cmd.to.id)
+            if data.cmd.action == "gather" then key = "gather:ch" .. tostring(data.cmd.channel) .. ":map" .. tostring(data.cmd.map) end
             if key ~= st.last_cmd_key then
                 st.last_cmd_key = key
                 log("command: " .. key)
@@ -302,6 +312,26 @@ local function identify()
     end
 end
 
+-- Where this worker stands: channel, map id, map name (only when Violet's own session list names the map we are on).
+local function add_where(body, stage)
+    if not FLEET or ROLE == "tower" or stage ~= core.stage.FIELD then return end
+    local p = core.object_manager.get_local_player()
+    if not p or not p:is_valid() then return end
+    body.charName = p:get_name()
+    if type(core.get_channel_id) == "function" then
+        local ch = core.get_channel_id()
+        if type(ch) == "number" then body.ch = ch end
+    end
+    local map = type(core.object_manager.get_current_map) == "function" and core.object_manager.get_current_map() or nil
+    if map and map:is_valid() then body.map = map:get_id() end
+    if body.map and type(core.get_active_sessions) == "function" then
+        local list = core.get_active_sessions()
+        for _, s in ipairs(type(list) == "table" and list or {}) do
+            if s.is_current and s.map_id == body.map and type(s.map_name) == "string" then body.mapName = s.map_name end
+        end
+    end
+end
+
 local function send_hello(stage)
     if FLEET then
         local profs, proxies, settings = nil, nil, {}
@@ -327,6 +357,7 @@ local function send_hello(stage)
         }
         local player = (stage == core.stage.FIELD) and core.object_manager.get_local_player() or nil
         if player and player:is_valid() then body.level = player:get_level() end
+        add_where(body, stage)
         return post(API .. "/hello", body)
     end
     local accounts, proxies, profiles = {}, {}, {}
@@ -355,6 +386,9 @@ local function send_heartbeat(stage)
             body.charName = p:get_name()
         end
     end
+    add_where(body, stage)
+    local g = st.g
+    if g and st.cmd and st.cmd.action == "gather" then body.gather = { id = g.id, st = g.state, why = g.why } end
     return post(API .. "/report", body)
 end
 
@@ -640,6 +674,92 @@ local function play_field(cmd)
     end
 end
 
+---------------------------------------------------------------- 집결 (gather): go to one channel + map and stay
+local function gather_fail(g, why)
+    g.state, g.why, g.failed = "failed", why, true       -- stays failed until the dashboard starts a new gather
+    log_once("gather_fail", "gather failed: " .. tostring(why), 60000)
+end
+
+local function gather_end()
+    local g = st.g
+    st.g = nil
+    if g and g.rush_at then                              -- released on the way: stop only the rush this script started
+        local rs = core.rusher.get_status()
+        if rs and rs.rushing and rs.destination == g.map then core.rusher.stop() end
+    end
+end
+
+local function play_gather(cmd)
+    local ch, map_id = cmd.channel, cmd.map
+    if type(ch) ~= "number" or type(map_id) ~= "number" then return end
+    local g = st.g
+    if not g or g.id ~= cmd.id or g.ch ~= ch or g.map ~= map_id then
+        g = { id = cmd.id, ch = ch, map = map_id, state = "wait", ch_tries = 0, ch_next = 0, rush_tries = 0 }
+        st.g = g
+    end
+    if g.failed then return end
+    local player = core.object_manager.get_local_player()
+    if not player or not player:is_valid() then return end
+    local map = core.object_manager.get_current_map()
+    if not map or not map:is_valid() then return end
+    local cur = core.get_channel_id()
+    if cur == nil then return end
+    if cur == ch and map:get_id() == map_id then
+        g.state, g.why = "arrived", nil
+        return
+    end
+    if core.is_evading() then                            -- evasion is busy with the character: no move is asked until it is over
+        g.state, g.why = "wait", "evading"
+        return
+    end
+    local t = now_ms()
+    local rs = core.rusher.get_status() or {}
+    if cur ~= ch then
+        if rs.action == "changing_channel" then
+            g.state, g.why = "channel", nil
+            return
+        end
+        if t < g.ch_next or t - st.g_ch_last < GATHER_RETRY_MS then return end                 -- excessive channel changes are blocked by Violet: one request per GATHER_RETRY_MS at most
+        if g.ch_tries >= GATHER_CH_TRIES then
+            return gather_fail(g, g.ch_rejected and "channel_rejected" or "channel_not_changed")
+        end
+        g.ch_tries, st.g_ch_last = g.ch_tries + 1, t
+        g.ch_next = t + GATHER_RETRY_MS + math.random(0, GATHER_JITTER_MS)
+        local ok = core.change_channel(ch)               -- false = rejected (in combat, or too many changes): tried again later
+        g.ch_rejected = (ok ~= true)
+        g.state, g.why = "channel", g.ch_rejected and "rejected" or nil
+        log("gather: change to channel " .. tostring(ch) .. (g.ch_rejected and " rejected" or " asked") .. " (try " .. tostring(g.ch_tries) .. ")")
+        return
+    end
+    -- on the channel, on another map: one rush, then only watch it
+    if rs.rushing and rs.destination == map_id then
+        if rs.action == "no_route" or rs.action == "npc_required" then   -- GMS keeps the rusher active on these until stop()
+            core.rusher.stop()
+            return gather_fail(g, rs.action)
+        end
+        if rs.action ~= "interrupted" then
+            g.state, g.why = "moving", nil
+            return
+        end
+    end
+    if g.rush_at then
+        if t - g.rush_at < 3000 then return end          -- the status follows a rush() call a moment later
+        if not rs.rushing and rs.last_destination == map_id and rs.stop_reason == "no_route" then   -- Classic ends the rush itself
+            return gather_fail(g, "no_route")
+        end
+        if t - g.rush_at < g.rush_gap then return end
+        if g.rush_tries >= GATHER_RUSH_TRIES then
+            return gather_fail(g, "rush_" .. tostring((not rs.rushing and rs.stop_reason) or rs.action or "stopped"))
+        end
+    end
+    if t - st.g_rush_last < GATHER_RETRY_MS then return end
+    g.rush_tries, st.g_rush_last = g.rush_tries + 1, t
+    g.rush_at, g.rush_gap = t, GATHER_RETRY_MS + math.random(0, GATHER_JITTER_MS)
+    core.rusher.rush(map_id)
+    g.state, g.why = "moving", nil
+    log("gather: rush to map " .. tostring(map_id) .. " (try " .. tostring(g.rush_tries) .. ")")
+end
+
 local function act(stage)
     local cmd = st.cmd
     if not cmd then return end
@@ -647,6 +767,7 @@ local function act(stage)
     local a = cmd.action
     if a ~= "finish" then st.finishing = false end
     if a ~= "switch" then st.sw_sent = nil end
+    if a ~= "gather" and st.g then gather_end() end
     if a == "finish" then
         do_finish(cmd)
     elseif a == "switch" then
@@ -654,6 +775,8 @@ local function act(stage)
     elseif a == "level" or a == "rest" then
         if stage == core.stage.LOGIN then play_login(cmd)
         elseif stage == core.stage.FIELD then play_field(cmd) end
+    elseif a == "gather" then
+        if stage == core.stage.FIELD then play_gather(cmd) end      -- any other stage (loading, login, cash shop): wait
     end
 end
 
@@ -821,5 +944,5 @@ function on_tick(stage)
 end
 
 function on_unload(reason)
-    st.cmd = nil
+    st.cmd, st.g = nil, nil
 end

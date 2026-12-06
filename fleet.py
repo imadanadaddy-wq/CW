@@ -66,6 +66,11 @@ DEL_MAX_TRY = 3                # a profile deletion that failed this often waits
 PX_HIST = 5                    # how many earlier proxies a group remembers ("groups that used that proxy")
 BAN_KO = {"perma": "영구", "temp": "기간", "unknown": "종류 불명"}
 STATE_TTL_S = 1.5              # a dashboard view is rebuilt at most this often (and right after a dashboard action)
+GATHER_CH_MAX = 200            # 집결: a channel number above this is a typing mistake (whether the channel exists is the game's answer)
+GATHER_MAP_MAX = 999_999_999   # map ids are 9 digits at most
+GATHER_SPREAD_MS = 60_000      # load spreading: each worker gets the gather command a fixed per-account 0..60 s after the button
+GATHER_CTL = 3                 # controllers from this version on know the `gather` action and report channel / map
+WHERE_KEEP_MS = 600_000
 PROXY_RE = re.compile(r"^[A-Za-z0-9.\-]{1,100}:\d{1,5}$")
 
 
@@ -212,7 +217,13 @@ class Fleet:
         f.setdefault("proxyQ", {})       # "ip:port" -> {"t","until","by","group"}: an account was banned on it; unused until `until`
         f.setdefault("chain", {"autoDelete": False})   # autoDelete: perma-banned profiles are deleted in Violet without asking
         f.setdefault("delQ", {})         # login -> {"t","name","tries","go","err"}: perma-banned Violet profiles waiting to be deleted
+        g0 = f.get("gather")             # 집결: every worker game goes to one channel + map until it is released (one target at a time)
+        if not isinstance(g0, dict) or not isinstance(g0.get("on"), bool):
+            g0 = {}
+        f["gather"] = {"on": False, "channel": 38, "map": None, "label": "", "t": None, **g0}
         self.f = f
+        self._where = {}                 # account id -> {"t","pc","ch","map","mapName","char","stage"}: last reported position (memory only)
+        self._gst = {}                   # account id -> {"t","st","why"}: where each worker is on its way to the gather target (memory only)
         self.hook = None                 # notify.Notifier | None (Discord webhook); set by the server
         self.agent_token = False         # the server has a separate FARM_AGENT_TOKEN: ops that carry passwords go only to its holder
         self._boot = farm._now()         # launches after a restart are spread out from this moment (never saved)
@@ -1408,6 +1419,125 @@ class Fleet:
         return out
 
     # -------- undo (one step), audit log, layout export / import
+    # -------- 집결 (gather): every worker game goes to one channel + map
+    @staticmethod
+    def _whole(value, lo: int, hi: int):
+        """A whole number lo..hi from a JSON number or a string of digits; anything else (true, 1.5, "38a") is None."""
+        if isinstance(value, bool):
+            return None
+        if isinstance(value, float) and value == int(value):
+            value = int(value)
+        if isinstance(value, str) and re.fullmatch(r"\d{1,12}", value.strip()):
+            value = int(value.strip())
+        return value if isinstance(value, int) and lo <= value <= hi else None
+
+    def gather_set(self, body: dict) -> dict:
+        g, now = self.f["gather"], self._now()
+        if body.get("action") == "start":
+            ch, mp = self._whole(body.get("channel"), 1, GATHER_CH_MAX), self._whole(body.get("map"), 1, GATHER_MAP_MAX)
+            if ch is None:
+                return {"error": "bad channel"}
+            if mp is None:
+                return {"error": "bad map"}
+            if self.f["halt"]["on"]:
+                return {"error": "halt"}
+            label = re.sub(r"[\x00-\x1f]", " ", str(body.get("label") or "")).strip()[:60]
+            g.update(on=True, channel=ch, map=mp, label=label, t=now)      # a new start replaces the old target: one target at a time
+            self._gst = {}
+            self._audit(f"집결 시작: 채널 {ch} · 맵 {mp}" + (f" ({label})" if label else ""))
+        elif body.get("action") == "release":
+            if g["on"]:
+                self._audit("집결 해제")
+            g["on"] = False
+            self._gst = {}
+        else:
+            return {"error": "unknown action"}
+        self._save()
+        return {"ok": True, "gather": dict(g)}
+
+    def _note_where(self, aid: str, body: dict, pc: int, now: int) -> None:
+        """Channel and map a worker reported (heartbeat / hello). Kept in memory only; a game that is not on a map has no position."""
+        if aid not in self.farm.s["accounts"] or not body.get("stage"):
+            return
+        ch, mp = self._whole(body.get("ch"), 0, 10_000), self._whole(body.get("map"), 0, GATHER_MAP_MAX)
+        if body["stage"] != "FIELD" or (ch is None and mp is None):
+            self._where.pop(aid, None)
+            return
+        name = body.get("mapName")
+        self._where[aid] = {"t": now, "pc": pc, "ch": ch, "map": mp, "stage": "FIELD",
+                            "mapName": re.sub(r"[\x00-\x1f]", " ", name)[:60] if isinstance(name, str) and name else None,
+                            "char": str(body["charName"])[:64] if isinstance(body.get("charName"), str) else None}
+
+    def _gather_cmd(self, aid: str, cmd: dict, body: dict) -> dict:
+        """While 집결 is on, a worker that would level or rest in the field goes to the target instead. Everything that closes or
+        holds a client (halt, finish, off shift, idle) keeps its command, and so does a game that still has to reach its character."""
+        g, now = self.f["gather"], self._now()
+        a = self.farm.s["accounts"].get(aid)
+        if not g["on"] or g.get("map") is None or a is None or not isinstance(cmd, dict) or cmd.get("action") not in ("level", "rest"):
+            self._gst.pop(aid, None)
+            return cmd
+
+        def put(st, why=""):
+            self._gst[aid] = {"t": now, "st": st, "why": why}
+
+        try:
+            ctl = int(body.get("ctl") or 0)
+        except (TypeError, ValueError):
+            ctl = 0
+        if ctl < GATHER_CTL:
+            put("old")                                   # an older controller script does not know the action: it keeps its normal command
+            return cmd
+        w, prev, stage = self._where.get(aid), self._gst.get(aid), body.get("stage") or a.get("stage")
+        if stage != "FIELD" or cmd.get("needCreate") or not w:
+            if (prev and prev["st"] in ("sent", "channel", "moving", "arrived", "failed") and not cmd.get("needCreate")
+                    and stage in ("LOADING", "INTER_STAGE", "UNKNOWN")):
+                put(prev["st"], prev["why"])             # between two maps / channels: the command stays, the worker waits for the field
+                return {"action": "gather", "channel": g["channel"], "map": g["map"], "id": g["t"]}
+            put("wait", "not_field")                     # login / character select: the normal command brings it back in first
+            return cmd
+        want = cmd.get("charName")
+        if want and (w.get("char") or "").lower() != str(want).lower():
+            put("wait", "character")                     # first the right character (the normal command does that)
+            return cmd
+        if now < g["t"] + spread_ms(self.f["seed"], a["name"], g["t"], 0, GATHER_SPREAD_MS):
+            put("wait", "turn")                          # load spreading: not every game changes channel in the same second
+            return cmd
+        if w.get("ch") == g["channel"] and w.get("map") == g["map"]:
+            put("arrived")
+        else:
+            r = body.get("gather")
+            if isinstance(r, dict) and r.get("id") == g["t"] and r.get("st") in ("channel", "moving", "wait", "failed"):
+                put(r["st"], re.sub(r"[^a-z_]", "", str(r.get("why") or ""))[:40])
+            else:
+                put(prev["st"], prev["why"]) if prev and prev["st"] in ("channel", "moving", "failed") else put("sent")
+        return {"action": "gather", "channel": g["channel"], "map": g["map"], "id": g["t"]}
+
+    def _gather_view(self, now: int) -> dict:
+        g = self.f["gather"]
+        for store in (self._where, self._gst):
+            for k in [k for k, v in store.items() if now - v["t"] > WHERE_KEEP_MS]:
+                del store[k]
+        by_pid = {str(e["profileId"]): login for login, e in self.f["roster"].items() if e.get("profileId") is not None}
+        rows, arrived, total = [], 0, 0
+        for aid in sorted(set(self._where) | set(self._gst), key=lambda x: (len(x), x)):
+            a = self.farm.s["accounts"].get(aid)
+            w, s = self._where.get(aid), self._gst.get(aid)
+            if not a or not a.get("lastSeen") or now - a["lastSeen"] >= ALIVE_MS:
+                continue
+            live = s if s and g["on"] and now - s["t"] < ALIVE_MS else None
+            if live:
+                total += 1
+                arrived += live["st"] == "arrived"
+            w = w if w and now - w["t"] < ALIVE_MS else None
+            if not w and not live:
+                continue
+            slot, _ = self._find_member(by_pid.get(aid) or a["name"])
+            rows.append({"login": by_pid.get(aid) or a["name"], "pc": a.get("pc"), "seat": f"{slot['pc']}-{slot['n']}" if slot else None,
+                         "char": (w or {}).get("char") or a.get("charName"), "ch": (w or {}).get("ch"), "map": (w or {}).get("map"),
+                         "mapName": (w or {}).get("mapName"), "st": live["st"] if live else None, "why": live["why"] if live else ""})
+        return {"on": g["on"], "channel": g["channel"], "map": g["map"], "label": g["label"], "t": g["t"], "chMax": GATHER_CH_MAX,
+                "arrived": arrived, "total": total, "n": len(rows), "workers": rows[:300]}
+
     def _audit(self, msg: str) -> None:
         log = self.f["audit"]
         log.append({"t": self._now(), "msg": msg})
@@ -1923,7 +2053,9 @@ class Fleet:
                 if a is not None:
                     a["pc"] = pc
                     self._tick_play(a, self._now())
-            res = self.farm.hello(farm_body, decide=lambda aid: self._decide(aid, pc))
+            if current is not None:
+                self._note_where(str(current), body, pc, self._now())
+            res = self.farm.hello(farm_body, decide=lambda aid: self._gather_cmd(aid, self._decide(aid, pc), body))
             if current is not None and str(current) in self.farm.s["accounts"]:
                 self.farm.s["accounts"][str(current)]["pc"] = pc
             self._save()
@@ -1938,7 +2070,9 @@ class Fleet:
                 self._tick_play(self.farm.s["accounts"][aid], self._now())
             if body.get("event") == "op_result":
                 self._op_result(pc, body)
-            res = self.farm.report(body, decide=lambda x: self._decide(x, pc))
+            if aid is not None:
+                self._note_where(aid, body, pc, self._now())
+            res = self.farm.report(body, decide=lambda x: self._gather_cmd(x, self._decide(x, pc), body))
             self._save()
             return {"cmd": res["cmd"], "ops": self._ops(pc, trusted, self.pm.seen(body, self._now()))}
 
@@ -2423,4 +2557,5 @@ class Fleet:
                     "unlinked": unlinked, **self._run_alerts(now),
                     "agentOff": int(self._agent_state(now) == "off" and bool(self.f["pcs"]))}.items() if v}
                 out["groupTally"] = tally
+                out["gather"] = self._gather_view(now)
             return out
