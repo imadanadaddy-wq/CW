@@ -900,6 +900,15 @@ class Views(unittest.TestCase):
         self.assertIsNone(fl._find_member("user1@mail.com")[0])
         self.assertEqual(fl._find_member("user3@mail.com")[1], 1)
 
+class BanKindTest(unittest.TestCase):
+    def test_kinds(self):
+        from fleet import ban_kind
+        self.assertEqual(ban_kind("Reported suspension Temp ban Reported: 3 days ago"), "temp")
+        self.assertEqual(ban_kind("Reported suspension Perma ban"), "perma")
+        self.assertEqual(ban_kind("Perma ban (was a temp ban)"), "perma")
+        self.assertEqual(ban_kind("blocked"), "unknown")
+        self.assertEqual(ban_kind(None), "unknown")
+
 
 if __name__ == "__main__":
     unittest.main()

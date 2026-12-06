@@ -148,6 +148,17 @@ def mask_match(profile_name: str, login: str) -> bool:
 
 
 # ---------------------------------------------------------------------------- store layer
+def ban_kind(text):
+    """The site's ban notice says "Temp ban" (a timed ban) or "Perma ban" (permanent): "temp" | "perma" | "unknown".
+    Perma wins if both words show up; anything else is "unknown" so nobody reads it as a timed ban by accident."""
+    t = str(text or "").lower()
+    if "perma" in t:
+        return "perma"
+    if "temp" in t:
+        return "temp"
+    return "unknown"
+
+
 class Fleet:
     def __init__(self, farm, store=None) -> None:
         self.farm = farm
@@ -249,7 +260,7 @@ class Fleet:
         return None, None
 
     def _runnable(self, a) -> bool:
-        return bool(a) and a["enabled"] and a["state"] not in ("BANNED", "ERROR")
+        return bool(a) and a["enabled"] and a["state"] not in ("BANNED", "ERROR") and not a.get("runDone")
 
     # -------- structure
     def ensure_pc(self, pc: int, sessions: int | None = None) -> None:
@@ -897,11 +908,12 @@ class Fleet:
             banned = [c for c in hit["sure"] if c.get("banned")]
             if banned:
                 ent["banText"] = str(banned[0].get("ban") or "")[:300]
+                ent["banKind"] = ban_kind(ent["banText"])
                 if not ent.get("bad"):
                     ent["bad"], ent["badSrc"] = True, "web"
                     marked += 1
             elif ent.get("badSrc") == "web" and complete:
-                for k in ("bad", "badSrc", "banText"):
+                for k in ("bad", "badSrc", "banText", "banKind"):
                     ent.pop(k, None)
                 cleared += 1
         if marked or cleared:
@@ -1725,6 +1737,13 @@ class Fleet:
              "online": ctl or web}
         if ent.get("bad"):
             m["bad"] = True
+        if a.get("id") is not None:
+            m["acctId"] = a["id"]
+        run = a.get("run") or a.get("lastRun")
+        if run:
+            m["run"] = {"n": run.get("n"), "class": run.get("class"), "target": run.get("target"), "done": bool(a.get("runDone"))}
+        if a.get("runDone"):
+            m["runDone"] = True              # 21 reached: held until "next run" (storage / delete are not automated)
         if web and not ctl:
             m["web"] = True                  # known only from the site's "Active on N": no controller of ours reports from that game
             if self._no_ctl(login, now):
@@ -1874,6 +1893,7 @@ class Fleet:
                         m["note"] = (self._acct(login) or {}).get("note", "")
                         m["launchMsg"] = self.f["roster"].get(login, {}).get("launchMsg")
                         m["banText"] = self.f["roster"].get(login, {}).get("banText")
+                        m["banKind"] = self.f["roster"].get(login, {}).get("banKind")
                         members.append(m)
                     out["group"] = {"id": g["id"], "name": self._gname(g), "bundle": g["bundle"], "state": self._group_state(g), "seat": seat,
                                     "accounts": members, "proxy": g["proxy"], "proxyBad": g["proxy"] in self.f["proxyBad"],

@@ -1439,7 +1439,7 @@
     if (box.hidden) box.hidden = false;
     const hasBad = g.accounts.some((m) => m.bad), short = g.accounts.length < 3;
     const accts = g.accounts.map((m) => '<span class="' + (m.bad ? "c-bad" : "") + '" title="' + esc(m.login) + '">' + esc(m.login) + (m.bad ? " (" + (STATE_KO[m.state] || "밴") + ")" : "") + (m.match === "ok" ? "" : ' <span class="c-warn" title="Violet 프로필을 못 찾았어요">⚠</span>') +
-      '</span><button type="button" class="mini" data-act="' + (m.bad ? "unban" : "ban") + '" data-login="' + esc(m.login) + '">' + (m.bad ? "밴 해제" : "밴") + '</button>' + (m.bad ? "" : '<button type="button" class="mini" data-act="force" data-login="' + esc(m.login) + '" title="스케줄과 상관없이 Firefox가 지금 Launch를 눌러요">지금 켜기</button>')).join("<br>");
+      '</span><button type="button" class="mini" data-act="' + (m.bad ? "unban" : "ban") + '" data-login="' + esc(m.login) + '">' + (m.bad ? "밴 해제" : "밴") + '</button>' + (m.run ? ' <span class="c-warn" title="서버가 고른 직업(런 동안 고정)">21런 #' + m.run.n + ' ' + esc(m.run.class) + (m.runDone ? ' · 완료' : '') + '</span>' : '') + (m.runDone ? '<button type="button" class="mini" data-act="next_run" data-acct="' + esc(m.acctId) + '" title="창고/삭제를 직접 한 뒤 눌러요. 서버가 새 직업을 고르고 새 캐릭터로 21런을 시작해요">다음 런</button>' : '') + (m.bad ? "" : '<button type="button" class="mini" data-act="force" data-login="' + esc(m.login) + '" title="스케줄과 상관없이 Firefox가 지금 Launch를 눌러요">지금 켜기</button>')).join("<br>");
     const opts = g.freeProxies.map((x) => "<option>" + esc(x) + "</option>").join("");
     put("group-detail",
       '<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b style="font-size:15px">그룹 ' + esc(g.name) + "</b>" +
@@ -1448,7 +1448,7 @@
       '<div class="row"><span>자리</span>' + (g.seat ? "PC" + g.seat.split("-")[0] + " · 세션 " + g.seat : g.state === "ok" ? "없음 (세션이 모자라요 · PART에서 세션 추가)" : "없음 (빠짐)") + "</div>" +
       '<div class="row"><span>계정</span><span style="display:inline-block;vertical-align:top">' + (accts || "-") + (short ? '<br><span class="c-warn">' + (3 - g.accounts.length) + "자리 비었어요</span>" : "") + "</span></div>" +
       g.accounts.filter((m) => m.noCtl || m.web || m.launchFail).map((m) => '<div class="row"><span>실행 상태</span>' + esc(m.login) + runWarn(m) + "</div>").join("") +
-      g.accounts.filter((m) => m.banText).map((m) => '<div class="row"><span>밴 문구</span>' + esc(m.login) + '<br><span class="c-warn" style="word-break:break-word">' + esc(m.banText) + "</span></div>").join("") +
+      g.accounts.filter((m) => m.banText).map((m) => '<div class="row"><span>밴 문구 · ' + (m.banKind === "perma" ? "영구" : m.banKind === "temp" ? "기간" : "종류 불명") + '</span>' + esc(m.login) + '<br><span class="c-warn" style="word-break:break-word">' + esc(m.banText) + "</span></div>").join("") +
       g.accounts.filter((m) => m.launchMsg).map((m) => '<div class="row"><span>실행 실패</span>' + esc(m.login) + ' <span class="fkv">' + hhmm(m.launchMsg.t) + " · " + esc(m.launchMsg.error) + '</span><br><span class="c-warn" style="word-break:break-word">' + esc(m.launchMsg.msg || "(Violet이 보낸 문구 없음)") + "</span></div>").join("") +
       '<div class="row"><span>프록시</span>' + (g.proxy ? '<span class="mono' + (g.proxyBad ? " c-bad" : "") + '">' + esc(g.proxy) + "</span>" + (g.proxyBad ? ' <span class="c-bad">(밴)</span>' : "") + (g.proxyLinked ? "" : ' <span class="c-warn" title="Violet 프록시 목록에 같은 IP:PORT가 없어요">⚠</span>') +
         '<button type="button" class="mini" data-act="' + (g.proxyBad ? "punban" : "pban") + '">' + (g.proxyBad ? "밴 해제" : "밴") + "</button>" : '<span class="c-bad">없음</span>') + "</div>" +
@@ -1503,6 +1503,7 @@
       else if (act === "delete_bad") { if (confirm("그룹 " + g.name + "의 밴/오류 계정을 목록에서 지울까요? 빈자리는 '빈자리 채우기'로 채울 수 있어요.")) { const r = await groupAct({ action: "delete_bad", id: g.id }, (x) => "밴 계정 " + x.removed + "개를 지웠어요."); if (r.ok) say("지웠어요. 빈자리 채우기를 누르면 미배치 계정으로 채워요."); } }
       else if (act === "fill") { const r = await groupAct({ action: "fill", id: g.id }, (x) => "계정 " + x.filled + "개를 채웠어요."); if (r.ok) say("채웠어요."); }
       else if (act === "replace_proxy") { const to = $("gd-proxy").value; if (confirm("그룹 " + g.name + "의 프록시를 " + to + " 로 바꿀까요?")) { const r = await groupAct({ action: "replace_proxy", id: g.id, proxy: to }, (x) => "프록시를 " + x.proxy + " 로 바꿨어요."); if (r.ok) say("바꿨어요."); } }
+      else if (act === "next_run") { await fleetPost("/api/farm/account", { id: b.dataset.acct, action: "next_run" }); }
       else if (act === "ban" || act === "unban") { if (act === "unban" || confirm(b.dataset.login + " 을(를) 밴으로 표시할까요? 이 그룹(계정 3 + 프록시)만 빠져요.")) await fleetPost("/api/fleet/mark", { target: "accounts", items: [b.dataset.login], bad: act === "ban" }); }
       else if (act === "pban" || act === "punban") { if (act === "punban" || confirm(g.proxy + " 을(를) 밴/오류로 표시할까요? 이 그룹(계정 3 + 프록시)만 빠져요.")) await fleetPost("/api/fleet/mark", { target: "proxies", items: [g.proxy], bad: act === "pban" }); }
     } catch (e) { say(e.message); }

@@ -21,6 +21,7 @@ MAGE_KEYWORDS = ["mage", "wizard", "bishop", "evan", "luminous", "illium", "kann
 
 DEFAULT_SETTINGS = {
     "targetLevel": 15,
+    "runTarget": 21,              # READY (ON) accounts: new character, this level, class chosen by the server and pinned for the run
     "waitHours": 72,
     "restMinMinutes": 60,
     "restMaxMinutes": 180,
@@ -45,6 +46,7 @@ def _new_account(account_id: str, name: str) -> dict:
         "waitSince": None, "waitUntil": None,
         "restUntil": None, "restMinutes": None, "restDone": False,
         "proxyId": None, "fails": 0, "note": "", "lastSeen": None, "stage": None, "cycles": 0,
+        "mainChar": None, "run": None, "runs": 0, "runDone": False,   # 15-level main stays untouched; run = the current 21-run
     }
 
 
@@ -154,7 +156,7 @@ class FarmStore:
 
     @staticmethod
     def _eligible(a: dict) -> bool:
-        return a["enabled"] and a["state"] in ("NEW", "ON")
+        return a["enabled"] and a["state"] in ("NEW", "ON") and not a.get("runDone")
 
     @staticmethod
     def _rest_candidate(a: dict) -> bool:
@@ -175,7 +177,9 @@ class FarmStore:
             # may have closed without ever reporting again), otherwise the account would stay WAIT for ever
             if a["state"] == "WAIT" and a["waitUntil"] and a["waitUntil"] <= now and (a["activity"] != "resting" or (a["restUntil"] or 0) <= now):
                 a.update(state="ON", activity="idle", waitSince=None, waitUntil=None, restDone=False, restUntil=None)
-                self._log("info", "WAIT -> ON", a["id"])
+                if a["charName"] and not a.get("mainChar"):
+                    a["mainChar"] = a["charName"]       # the 15-level main is never played again once the account is READY
+                self._log("info", "WAIT -> ON (READY)", a["id"])
                 changed = True
         return changed
 
@@ -207,9 +211,11 @@ class FarmStore:
         return self.s["settings"]["profileMap"].get(cls) or cls
 
     def _level_cmd(self, a: dict) -> dict:
-        return {"action": "level", "needCreate": bool(a["needCreate"]), "class": a["class"],
-                "profile": self._profile_for(a["class"]), "charName": a["charName"],
-                "target": self.s["settings"]["targetLevel"]}
+        run = a.get("run")
+        cls = run["class"] if run else a["class"]          # during a run the class comes from the run only: nothing else can change it
+        return {"action": "level", "needCreate": bool(a["needCreate"]), "class": cls,
+                "profile": self._profile_for(cls), "charName": a["charName"],
+                "target": run["target"] if run else self.s["settings"]["targetLevel"]}
 
     def _rest_cmd(self, a: dict) -> dict:
         return {"action": "rest", "runUntil": a["restUntil"], "class": a["class"],
@@ -227,7 +233,19 @@ class FarmStore:
 
     def _start_task(self, a: dict) -> dict | None:
         if self._eligible(a):
-            if a["needCreate"] or not a["class"]:
+            if a["state"] == "ON":                    # READY: a 21-run on a NEW character; the server picks the job once and it stays
+                if not a.get("run"):
+                    cls = self._choose_class()
+                    if not cls:
+                        self._set_error(a, "no class available (check the excluded list / class report)", True)
+                        return None
+                    if a["charName"] and not a.get("mainChar"):
+                        a["mainChar"] = a["charName"]
+                    n = a.get("runs", 0) + 1
+                    a["run"] = {"n": n, "class": cls, "target": self.s["settings"]["runTarget"], "startedAt": self._now()}
+                    a.update({"class": cls, "charName": None, "needCreate": True, "level": None})
+                    self._log("info", f"21-run #{n}: class {cls} chosen (pinned until the run ends)", a["id"])
+            elif a["needCreate"] or not a["class"]:
                 cls = self._choose_class()
                 if not cls:
                     self._set_error(a, "no class available (check the excluded list / class report)", True)
@@ -252,6 +270,15 @@ class FarmStore:
                  restDone=False, needCreate=True, fails=0, note="")
         a["cycles"] += 1
         self._log("info", f"level {a['level']} reached -> WAIT for {self.s['settings']['waitHours']}h", a["id"])
+
+    def _finish_run(self, a: dict) -> None:
+        """21 reached. Storage and deleting the character are NOT automated yet: the account holds (runDone) until "next_run"."""
+        run = a["run"]
+        run["doneAt"] = self._now()
+        a.update(activity="idle", runDone=True, runs=a.get("runs", 0) + 1, lastRun=run, run=None, fails=0,
+                 note="21-run done - storage/delete by hand, then 'next run'")
+        a["cycles"] += 1
+        self._log("info", f"21-run #{run['n']} ({run['class']}) reached level {a['level']} -> holding for 'next run'", a["id"])
 
     def _finish_rest(self, a: dict) -> None:
         a.update(activity="idle", restDone=True, restUntil=None)
@@ -349,14 +376,16 @@ class FarmStore:
                 char_ok = not a["charName"] or not char or a["charName"] == char
                 if isinstance(level, (int, float)) and char_ok and not (a["needCreate"] and not char):
                     a["level"] = level
+                run = a.get("run")
+                goal = run["target"] if run else self.s["settings"]["targetLevel"]
                 if (a["activity"] == "leveling" and self._eligible(a) and not a["needCreate"] and char_ok
-                        and isinstance(level, (int, float)) and level >= self.s["settings"]["targetLevel"]):
-                    self._finish_leveling(a)
+                        and isinstance(level, (int, float)) and level >= goal):
+                    self._finish_run(a) if run else self._finish_leveling(a)
                 if a["fails"] and a["activity"] != "idle" and body.get("stage") == "FIELD":
                     a["fails"] = 0
             elif event == "char_created":
                 a.update(charName=str(body.get("charName") or "")[:64], needCreate=False, level=1)
-                if body.get("class"):
+                if body.get("class") and not a.get("run"):     # a run's class is fixed by the server
                     a["class"] = str(body["class"])[:64]
                 self._log("info", f"character created: {a['charName']} ({a['class']})", aid)
             elif event == "profile_set":
@@ -394,7 +423,13 @@ class FarmStore:
                 a.update(state="WAIT", waitSince=now, waitUntil=now + self.s["settings"]["waitHours"] * self._hour,
                          activity="idle", restDone=False)
             elif action == "mark_on":
+                if a["charName"] and not a.get("mainChar"):
+                    a["mainChar"] = a["charName"]
                 a.update(state="ON", waitSince=None, waitUntil=None, activity="idle", needCreate=True)
+            elif action == "next_run":
+                if a["state"] != "ON":
+                    return {"error": "only a READY (ON) account can start a run"}
+                a.update(runDone=False, run=None, activity="idle", note="", needCreate=True, charName=None, level=None)
             elif action == "mark_banned":
                 a.update(state="BANNED", activity="idle")
             elif action == "reset":
@@ -428,7 +463,7 @@ class FarmStore:
                 except (TypeError, ValueError):
                     return default
 
-            for key, lo, hi in (("targetLevel", 2, 300), ("waitHours", 0, 1000), ("restMinMinutes", 1, 1440),
+            for key, lo, hi in (("targetLevel", 2, 300), ("runTarget", 2, 300), ("waitHours", 0, 1000), ("restMinMinutes", 1, 1440),
                                 ("restMaxMinutes", 1, 1440), ("maxFails", 1, 20)):
                 if key in body:
                     st[key] = num(body[key], lo, hi, st[key])
