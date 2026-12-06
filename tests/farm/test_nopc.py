@@ -78,5 +78,19 @@ class Placement(unittest.TestCase):
         self.assertEqual(fl._pc_of_account(103), 1)
 
 
+class WhyClosed(unittest.TestCase):
+    def test_the_event_log_says_why_a_game_is_closed_once_per_half_hour(self):
+        farm, fl, clock, _ = make()
+        for _ in range(3):
+            r = fl.hello({"current": 109, "stage": "LOGIN", "classes": ["Hero"], "ctl": 4, "role": "worker"})
+            self.assertEqual(r["cmd"]["reason"], "not_seated")
+        ev = [e for e in farm.s["events"] if e["msg"].startswith("종료 명령")]
+        self.assertEqual(len(ev), 1)
+        self.assertEqual((ev[0]["account"], "자리가 없어요" in ev[0]["msg"]), ("user9@mail.com", True))
+        clock.t += 31 * 60_000
+        fl.report({"event": "heartbeat", "account": 109, "stage": "FIELD", "ctl": 4, "role": "worker"})
+        self.assertEqual(len([e for e in farm.s["events"] if e["msg"].startswith("종료 명령")]), 2)
+
+
 if __name__ == "__main__":
     unittest.main()

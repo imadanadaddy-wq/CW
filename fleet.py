@@ -227,6 +227,7 @@ class Fleet:
         self.f = f
         self._where = {}                 # account id -> {"t","pc","ch","map","mapName","char","stage"}: last reported position (memory only)
         self._gst = {}                   # account id -> {"t","st","why"}: where each worker is on its way to the gather target (memory only)
+        self._leave_logged = {}          # (account id, reason) -> when the event log last said why its game was told to close (memory only)
         self._pid_login = None           # (time, {profile id: login}): where a worker without a PC number is placed (memory only)
         self._tower = None               # {"t","pc","ch","map","mapName","char"}: where the tower game (ROLE = "tower") stands (memory only)
         self._tt = None                  # trade-window test (put_item / put_meso on Classic): one worker, one run (memory only)
@@ -2383,6 +2384,19 @@ class Fleet:
     def _alive(self, b: dict, pc: int) -> bool:
         return b.get("pc") == pc and bool(b.get("lastSeen")) and self._now() - b["lastSeen"] < ALIVE_MS
 
+    LEAVE_WHY = {"not_seated": "자리가 없어요 (그룹 · 세션 수에 들어가 있지 않아요)", "off_shift": "지금 이 계정의 차례가 아니에요",
+                 "daily_cap": "오늘 플레이 한도를 채웠어요"}
+
+    def _note_leave(self, aid: str, reason: str) -> None:
+        """Why the server closes a game, once per account and reason per half hour, in the event log (the game closes before anyone can read its console)."""
+        now, key = self._now(), (aid, reason)
+        if now - self._leave_logged.get(key, -10 ** 15) < 30 * 60_000:
+            return
+        if len(self._leave_logged) > 2000:
+            self._leave_logged.clear()
+        self._leave_logged[key] = now
+        self.farm._log("warn", "종료 명령: " + self.LEAVE_WHY.get(reason, reason), aid)
+
     def _leave(self, aid: str, pc: int, reason: str = "off_shift") -> dict:
         """Not this account's time: close the client. Web launch mode: the browser agent starts the next one, so nothing has to
         stay; an off-shift client closes a fixed per-account delay after its block ended (load spreading: clients whose blocks end
@@ -2398,6 +2412,7 @@ class Fleet:
                 # (after a server restart every off-shift client reports at once: count from the restart then)
                 if ends and now < max(max(ends), self._boot) + spread_ms(self.f["seed"], a["name"], max(ends) // DAY):
                     return {"action": "idle", "reason": "closing"}
+            self._note_leave(aid, reason)
             return {"action": "finish", "mode": "terminate", "reason": reason}
         for b in self.farm.s["accounts"].values():
             if b["id"] == aid or not self._alive(b, pc) or not self._runnable(b):
