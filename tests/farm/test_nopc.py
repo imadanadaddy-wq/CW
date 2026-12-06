@@ -147,7 +147,7 @@ class ManualHold(unittest.TestCase):
 
 
 class LaunchRoundRobin(unittest.TestCase):
-    def test_one_click_per_pc_per_report_and_the_first_pc_moves_on(self):
+    def test_clicks_are_dealt_round_the_pcs_and_the_first_pc_moves_on(self):
         import fleet as F
         farm, fl, clock, _ = make()
         fl.set_pc({"pc": 1, "sessions": 6})                        # PC 1 has many seats, PC 2 one: PC 1 must not take every click
@@ -165,10 +165,22 @@ class LaunchRoundRobin(unittest.TestCase):
             self.assertLessEqual(len(got), F.WEB_LAUNCH_MAX)
             if len(per) > 1:
                 firsts.add(got[0]["pc"])
+                self.assertNotEqual(got[0]["pc"], got[1]["pc"])    # PC a, PC b, ... : not one PC first
             seen += got
             clock.t += 30 * 60_000
         self.assertEqual({g["pc"] for g in seen}, {1, 2})
         self.assertEqual(firsts, {1, 2})
+
+    def test_one_pc_gets_several_clicks_in_one_report(self):
+        farm, fl, clock, _ = make()
+        fl.set_pc({"pc": 1, "sessions": 6})
+        fl._launch_ready = lambda *a: True
+        most = 0
+        for _ in range(40):
+            clock.t += 30 * 60_000
+            fl.f["pcs"]["1"]["web"] = clock.t
+            most = max(most, len([g for g in fl.web_launch() if g["pc"] == 1]))
+        self.assertGreater(most, 1)
 
 
 if __name__ == "__main__":
