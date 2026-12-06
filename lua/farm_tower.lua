@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Tower",
-    version = "0.1.0",
+    version = "0.2.0",
     author = "VXNQR",
     description = "Control tower: reads / edits Violet profiles for the dashboard, reports its position. It never follows close / switch / level commands.",
     load = true,
@@ -179,7 +179,22 @@ local st = {
     allow_key = nil,                       -- tower: the allowlist this script last set (as one string)
 }
 
-local function now_ms() return core.get_update_time() end
+-- Script timers run on the WALL clock (core.get_system_time().epoch, ms). The game's own update time (core.get_update_time) is not
+-- safe for this: when it stands still or starts again lower (map change, reconnect, a game that is not updating), every "x ms since"
+-- check stays false and the script goes silent: no hello, no heartbeat, no log line. Read once per tick (see tick), reused in between.
+local function read_clock()
+    if type(core.get_system_time) == "function" then
+        local ok, t = pcall(core.get_system_time)
+        if ok and type(t) == "table" and type(t.epoch) == "number" then return t.epoch end
+    end
+    return core.get_update_time()
+end
+
+local clock_t = nil
+local function now_ms()
+    if clock_t == nil then clock_t = read_clock() end
+    return clock_t
+end
 
 local function log(msg) core.log("[farm] " .. msg) end
 
@@ -993,6 +1008,14 @@ end
 
 ---------------------------------------------------------------- main loop
 local function tick(stage)
+    local prev = clock_t
+    clock_t = read_clock()
+    if prev and clock_t < prev - 2000 then               -- the clock went back: forget every "last time", or nothing would be sent for as long as it was ahead
+        st.inflight, st.inflight_at, st.last_hello, st.last_hb = false, 0, -1e9, -1e9
+        st.due, st.last_logged, st.g, st.rehello_at = {}, {}, nil, nil
+        st.g_ch_last, st.g_rush_last = -1e9, -1e9
+        log("clock went back (" .. tostring(prev - clock_t) .. " ms): timers restarted")
+    end
     local t = now_ms()
     if not st.account then
         if due("identify", 3000) then identify() end
