@@ -1,5 +1,5 @@
-"""보유 현황 in the real controller script against a fake Violet: meso with every report in the field, the bag added up by item id
-when it changed or the server asks. Needs `pip install lupa`. Run: python tests/farm/run_wealth_lua.py"""
+"""보유 현황 in the real controller script against a fake Violet: meso with every report in the field, the counted part of the bag
+(scrolls + the ids the server names) added up by item id when it changed or the server asks. Nothing else of the bag is sent. Needs `pip install lupa`. Run: python tests/farm/run_wealth_lua.py"""
 import json, os
 HERE = os.path.dirname(os.path.abspath(__file__))
 ns = {"__name__": "helper", "__file__": os.path.join(HERE, "run_tradetest_lua.py")}
@@ -9,7 +9,8 @@ IDLE = {"action": "idle", "reason": "hold"}
 WORLD = r"""
 W.meso = 146937
 W.bag = { { id = 2040002, position = 28, count = 7, tab_id = 2, name = "Hat Accuracy Scroll: Greater" }, { id = 2044701, position = 19, count = 2, tab_id = 2, name = "Claw Attack Scroll: Intermediate" },
-          { id = 2040002, position = 3, count = 5, tab_id = 2, name = "Hat Accuracy Scroll: Greater" }, { id = 1302000, position = 1, count = 0, tab_id = 1, name = "Sword" } }
+          { id = 2040002, position = 3, count = 5, tab_id = 2, name = "Hat Accuracy Scroll: Greater" }, { id = 1302000, position = 1, count = 0, tab_id = 1, name = "Sword" },
+          { id = 2000000, position = 1, count = 80, tab_id = 2, name = "Red Potion" }, { id = 4010000, position = 2, count = 30, tab_id = 4, name = "Bronze Ore" } }
 local player = { is_valid = function() return true end, get_name = function() return "Kim" end, get_level = function() return 7 end, get_meso = function() return W.meso end,
                  get_position = function() return { x = 1, y = 2 } end }
 core.object_manager.get_local_player = function() return player end
@@ -23,8 +24,8 @@ def game(role="worker"):
     return g
 
 
-def run(g, seconds, want=False):
-    ans = json.dumps({"cmd": IDLE, "ops": [], **({"wantInv": True} if want else {})})
+def run(g, seconds, want=False, ids=None):
+    ans = json.dumps({"cmd": IDLE, "ops": [], **({"wantInv": True} if want else {}), **({"invIds": ids} if ids is not None else {})})
     for _ in range(int(seconds * 10)):
         g.lua.globals().step(100, ans)
 
@@ -34,10 +35,13 @@ run(g, 12)
 beats = g.beats()
 check(len(beats) >= 2 and all(b.get("meso") == 146937 for b in beats), "every heartbeat in the field carries the meso")
 invs = [b["inv"] for b in beats if "inv" in b]
-check(len(invs) == 1 and invs[0] == [{"id": 1302000, "n": 1, "nm": "Sword"}, {"id": 2040002, "n": 12, "nm": "Hat Accuracy Scroll: Greater"}, {"id": 2044701, "n": 2, "nm": "Claw Attack Scroll: Intermediate"}],
-      f"the bag is sent once, added up by item id (slots do not matter) ({invs[:1]})")
+check(len(invs) == 1 and invs[0] == [{"id": 2040002, "n": 12, "nm": "Hat Accuracy Scroll: Greater"}, {"id": 2044701, "n": 2, "nm": "Claw Attack Scroll: Intermediate"}],
+      f"only the scrolls are sent, once, added up by item id (slots do not matter); potions, ores and equips stay out ({invs[:1]})")
+g.lua.execute("W.bag[5].count = 12; W.bag[6].count = 99")          # hunting: potions used, ore picked up
 run(g, 130)
-check(len([b for b in g.beats() if "inv" in b]) == 1 and g.W.looks <= 4, "an unchanged bag is not sent again, and it is looked at about once a minute")
+check(len([b for b in g.beats() if "inv" in b]) == 1, "potions and other items changing does not send the bag again")
+run(g, 130)
+check(len([b for b in g.beats() if "inv" in b]) == 1 and g.W.looks <= 7, "an unchanged bag is not sent again, and it is looked at about once a minute")
 g.lua.execute("W.bag[2].count = 9; W.meso = 200000")
 run(g, 70)
 invs = [b["inv"] for b in g.beats() if "inv" in b]
@@ -50,6 +54,18 @@ run(g, 12)                                             # (the last ask is answer
 n = len([b for b in g.beats() if "inv" in b])
 run(g, 680)
 check(len([b for b in g.beats() if "inv" in b]) == n + 1, "at least every ten minutes the bag is sent even when nothing changed")
+
+g = game()
+run(g, 12, ids=[])
+n = len([b for b in g.beats() if "inv" in b])
+run(g, 70, ids=[4010000, 2000000])                       # the server names two more ids to count (the watch list has non-scroll items)
+invs = [b["inv"] for b in g.beats() if "inv" in b]
+check(len(invs) == n + 1 and {"id": 4010000, "n": 30, "nm": "Bronze Ore"} in invs[-1] and {"id": 2000000, "n": 80, "nm": "Red Potion"} in invs[-1] and len(invs[-1]) == 4,
+      "ids the server names are counted too, and the bag is sent again when that list changes")
+run(g, 130, ids=[2000000, 4010000])
+check(len([b for b in g.beats() if "inv" in b]) == n + 1, "the same list again (any order): nothing is sent again")
+run(g, 70, ids=[])
+check(len([b["inv"] for b in g.beats() if "inv" in b][-1]) == 2, "the list is empty again: back to the scrolls only")
 
 g = game(role="tower")
 run(g, 12)

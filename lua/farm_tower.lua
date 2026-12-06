@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Tower",
-    version = "0.5.0",
+    version = "0.5.1",
     author = "VXNQR",
     description = "Control tower: reads / edits Violet profiles for the dashboard, reports its position. It never follows close / switch / level commands.",
     load = true,
@@ -37,8 +37,9 @@ local GATHER_RUSH_TRIES = 3                               -- rushes asked before
 -- settings profiles with their ids (all from core.game_profiles.list / proxies and core.profiles.list).
 -- A game in the field also sends its channel number, map id and, when Violet's session list names it, the map name
 -- (core.get_channel_id, map:get_id, core.get_active_sessions); the tower also says role = "tower" (집결 can follow it).
--- 보유 현황: a game in the field also sends its meso (player:get_meso) with every report, and its bag added up by item id
--- (core.inventory.get_all_items: id, count, name; slots do not matter) when the bag changed or the server asks for it.
+-- 보유 현황: a game in the field also sends its meso (player:get_meso) with every report, and the part of its bag the dashboard
+-- counts, added up by item id (core.inventory.get_all_items: id, count, name; slots do not matter): the items named "Scroll" and
+-- the ids the server asks for. Sent when those counts changed or the server asks. Nothing else of the bag is sent.
 -- Command `gather` (dashboard: 집결): go to the given channel (core.change_channel) and map (core.rusher.rush); nothing else is changed, no other auto is touched.
 -- Command `tradetest` (dashboard: 거래창 시험): ask the tower for a trade, try core.trade.put_item / put_meso once, report the API's answer and
 -- Command `dropxfer` (dashboard: 드롭 이전): walk to the tower's spot and drop the named items (core.inventory.change_slot_position to
@@ -170,6 +171,7 @@ local st = {
     accounts = nil,
     cmd = nil,            -- latest command from the server
     inflight = false, inflight_at = 0,
+    inv_ids = {}, inv_ids_sig = "",        -- 보유 현황: item ids the server wants counted besides the scrolls (from its reply)
     inv_checked = -1e9, inv_sent = -1e9, inv_sig = nil, inv_want = false,   -- 보유 현황: when the bag was last looked at / sent, what was sent, the server asked for it
     sent_hello = false, last_hello = -1e9, last_hb = -1e9,
     due = {},             -- throttle timestamps by key
@@ -345,6 +347,15 @@ local function post(path, body)
         if ok and ROLE == "tower" and type(data) == "table" and type(data.allow) == "table" then apply_allow(data.allow) end
         if ok and ROLE == "tower" and type(data) == "table" and data.loot == true then st.loot_until = now_ms() + 15000 end
         if ok and type(data) == "table" and data.wantInv == true then st.inv_want = true end      -- 보유 현황: the server has no bag of this game
+        if ok and type(data) == "table" and type(data.invIds) == "table" then                    -- ... and these ids are counted besides the scrolls
+            local ids, parts = {}, {}
+            for _, v in ipairs(data.invIds) do
+                if type(v) == "number" and not ids[v] then ids[v] = true; parts[#parts + 1] = tostring(v) end
+            end
+            table.sort(parts)
+            local sig = table.concat(parts, ",")
+            if sig ~= st.inv_ids_sig then st.inv_ids, st.inv_ids_sig, st.inv_want = ids, sig, true end   -- the list changed: the bag is sent again
+        end
     end)
     return true
 end
@@ -387,8 +398,9 @@ local function add_where(body, stage)
     end
 end
 
--- 보유 현황: meso with every report in the field; the bag, added up by item id, when it changed (looked at once a minute), when the
--- server asks, and at least every ten minutes. Returns the bag's signature when the bag is in this report.
+-- 보유 현황: meso with every report in the field; the counted part of the bag (scrolls + the ids the server named), added up by
+-- item id, when it changed (looked at once a minute), when the server asks, and at least every ten minutes. Potions, ores and
+-- everything else stay out, so ordinary hunting changes nothing here. Returns the signature when the bag is in this report.
 local INV_LOOK_MS, INV_RESEND_MS, INV_MAX_IDS = 60000, 600000, 400
 local function add_wealth(body, stage)
     if not FLEET or stage ~= core.stage.FIELD then return nil end
@@ -406,10 +418,11 @@ local function add_wealth(body, stage)
     if not ok or type(list) ~= "table" then return nil end
     local by, order = {}, {}
     for _, it in ipairs(list) do
-        if type(it) == "table" and type(it.id) == "number" then
+        local nm = type(it) == "table" and type(it.name) == "string" and it.name or nil
+        if type(it) == "table" and type(it.id) == "number" and (st.inv_ids[it.id] or (nm and string.find(string.lower(nm), "scroll", 1, true))) then
             local e = by[it.id]
             if not e and #order < INV_MAX_IDS then
-                e = { id = it.id, n = 0, nm = type(it.name) == "string" and string.sub(it.name, 1, 80) or nil }
+                e = { id = it.id, n = 0, nm = nm and string.sub(nm, 1, 80) or nil }
                 by[it.id] = e
                 order[#order + 1] = e
             end

@@ -1580,8 +1580,12 @@ class Fleet:
             ctl = int(body.get("ctl") or 0)
         except (TypeError, ValueError):
             ctl = 0
-        if aid is not None and ctl >= HOLD_CTL and self.hold.wants_inv(str(aid), self._now()):
-            out["wantInv"] = True                # 보유 현황: the server has no bag of this game (a restart, a new game, a changed list)
+        if aid is not None and ctl >= HOLD_CTL:
+            want = self.hold.wants_inv(str(aid), self._now())
+            if want:
+                out["wantInv"] = True            # 보유 현황: the server has no bag of this game (a restart, a new game, a changed list)
+            if want or body.get("event") is None:
+                out["invIds"] = self.hold.extra_ids()      # ... and which ids to count besides the scrolls (with every hello: once a minute)
         return out
 
     def _note_hold(self, aid: str, body: dict, now: int) -> None:
