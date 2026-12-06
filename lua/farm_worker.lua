@@ -6,11 +6,11 @@ plugin = {
     load = true,
 }
 
--- GENERATED from lua/farm_controller.lua by lua/make_roles.py (worker file). Fill in TOKEN and PC_ID here; change anything else in farm_controller.lua, not here.
+-- GENERATED from lua/farm_controller.lua by lua/make_roles.py (worker file). Fill in TOKEN here (there is no PC number); change anything else in farm_controller.lua, not here.
 -- ============================ CONFIG ============================
 local SERVER        = "https://hcw.up.railway.app"        -- the CW dashboard (Railway); http://127.0.0.1:8787 when run locally
 local TOKEN         = "PASTE_PROXYCHECK_TOKEN"            -- same value as the PROXYCHECK_TOKEN service variable
-local PC_ID         = 0                                   -- 0 = old mode (one client switches accounts); 1, 2, 3 ... = fleet mode: this PC's number
+local PC_ID         = -1                                  -- FIXED in this file: no PC number to fill in, the server works the PC out from the account's seat (group)
 local HEARTBEAT_MS  = 5000
 local HELLO_MS      = 60000
 local HTTP_TIMEOUT  = 15000
@@ -24,7 +24,7 @@ local GATHER_CH_TRIES  = 6                                -- channel changes ask
 local GATHER_RUSH_TRIES = 3                               -- rushes asked before the worker reports a failure
 -- ================================================================
 -- Data sent to your own CW dashboard (user-approved workflow): account id/name, run state, level, char name,
--- class/profile/proxy NAMES. Fleet mode (PC_ID >= 1) also sends the game profile list (id, name, running, proxy id) and the
+-- class/profile/proxy NAMES. Fleet mode (PC_ID ~= 0) also sends the game profile list (id, name, running, proxy id) and the
 -- proxy list (id, name, host, port). Never e-mail, password, proxy login or session id: Violet never exposes them. (The server may send passwords DOWN in a `create` / `proxy` op; they go only to core.game_profiles.create / create_proxy.)
 -- A `delete` op (the site shows a PERMA ban on that profile) is carried out with core.game_profiles.delete, only when the profile of
 -- that id still has the name the server named and no game runs from it.
@@ -37,7 +37,8 @@ local GATHER_RUSH_TRIES = 3                               -- rushes asked before
 -- Command `gather` (dashboard: 집결): go to the given channel (core.change_channel) and map (core.rusher.rush); nothing else is changed, no other auto is touched.
 -- Command `tradetest` (dashboard: 거래창 시험): ask the tower for a trade, try core.trade.put_item / put_meso once, report the API's answer and
 -- cancel the trade. Nothing is accepted and nothing is handed over. The tower only auto-accepts that one character (core.trade.allowlist).
-local FLEET = PC_ID >= 1
+local FLEET = PC_ID ~= 0
+local PC_SEND = PC_ID >= 1 and PC_ID or nil               -- the number the server is told (nil: it works the PC out itself)
 local API   = FLEET and "/api/fleet" or "/api/farm"
 
 ---------------------------------------------------------------- JSON (Luau has no built-in JSON)
@@ -372,7 +373,7 @@ local function send_hello(stage)
         end
         local ok, classes = pcall(core.autochar.get_classes)
         local body = {
-            pc = PC_ID, current = st.account.id, profiles = profs, proxies = proxies, settingsProfiles = settings, settingsList = slist,
+            pc = PC_SEND, current = st.account.id, profiles = profs, proxies = proxies, settingsProfiles = settings, settingsList = slist,
             classes = ok and classes or {}, stage = stage_name(stage), ctl = CTL, role = ROLE,
             profilesCut = (plist and plist[1] and plist[1].truncated) and true or nil,   -- Violet cut the list (more than 512)
         }
@@ -399,7 +400,7 @@ local function send_hello(stage)
 end
 
 local function send_heartbeat(stage)
-    local body = { event = "heartbeat", account = st.account.id, stage = stage_name(stage), pc = FLEET and PC_ID or nil, ctl = FLEET and CTL or nil, role = FLEET and ROLE or nil }
+    local body = { event = "heartbeat", account = st.account.id, stage = stage_name(stage), pc = FLEET and PC_SEND or nil, ctl = FLEET and CTL or nil, role = FLEET and ROLE or nil }
     if stage == core.stage.FIELD then
         local p = core.object_manager.get_local_player()
         if p and p:is_valid() then
@@ -417,7 +418,7 @@ end
 
 local function report(tbl)
     tbl.account = st.account and st.account.id
-    if FLEET then tbl.pc, tbl.ctl = PC_ID, CTL end
+    if FLEET then tbl.pc, tbl.ctl = PC_SEND, CTL end
     return post(API .. "/report", tbl)
 end
 

@@ -73,6 +73,7 @@ GATHER_CTL = 3                 # controllers from this version on know the `gath
 TRADETEST_CTL = 4              # controllers from this version on know the `tradetest` action; a tower of this version reports its position + role
 TRADETEST_MAX_MS = 90_000      # a trade-window test ends by itself after this long (the worker always cancels the trade at the end)
 WHERE_KEEP_MS = 600_000
+PID_MAP_TTL_MS = 10_000        # a worker without a PC number is placed by its profile id; the id -> account map is rebuilt at most this often
 PROXY_RE = re.compile(r"^[A-Za-z0-9.\-]{1,100}:\d{1,5}$")
 
 
@@ -226,6 +227,7 @@ class Fleet:
         self.f = f
         self._where = {}                 # account id -> {"t","pc","ch","map","mapName","char","stage"}: last reported position (memory only)
         self._gst = {}                   # account id -> {"t","st","why"}: where each worker is on its way to the gather target (memory only)
+        self._pid_login = None           # (time, {profile id: login}): where a worker without a PC number is placed (memory only)
         self._tower = None               # {"t","pc","ch","map","mapName","char"}: where the tower game (ROLE = "tower") stands (memory only)
         self._tt = None                  # trade-window test (put_item / put_meso on Classic): one worker, one run (memory only)
         self.hook = None                 # notify.Notifier | None (Discord webhook); set by the server
@@ -2121,8 +2123,17 @@ class Fleet:
 
     # -------- controller API
     def _ingest(self, body: dict) -> int:
+        """The PC a request comes from. A tower (and a worker of the old kind) says its PC number. A worker without one (PC_ID = -1,
+        the worker files) is placed by the seat of its account: the server itself decided which PC's group that account plays in.
+        0 = not placed (an account that has no seat): such a game is still counted and answered, but it is on no PC."""
+        raw = body.get("pc")
+        if raw is None and (body.get("account") is not None or body.get("current") is not None):
+            pc = self._pc_of_account(body.get("account") if body.get("account") is not None else body.get("current"))
+            if pc:
+                self.f["pcs"][str(pc)]["lastSeen"] = self._now()
+            return pc
         try:
-            pc = int(body.get("pc"))
+            pc = int(raw)
         except (TypeError, ValueError):
             raise ValueError("pc is required")
         if not 1 <= pc <= 999:
@@ -2130,6 +2141,27 @@ class Fleet:
         self.ensure_pc(pc)
         self.f["pcs"][str(pc)]["lastSeen"] = self._now()
         return pc
+
+    def _pc_of_account(self, aid) -> int:
+        """Violet profile id -> the PC of the seat (group slot) its account plays in; else the PC it was last placed on; else 0."""
+        now = self._now()
+        if self._pid_login is None or now - self._pid_login[0] > PID_MAP_TTL_MS:
+            self._pid_login = (now, {str(e["profileId"]): login for login, e in self.f["roster"].items() if e.get("profileId") is not None})
+        login = self._pid_login[1].get(str(aid))
+        slot = self._find_member(login)[0] if login else None
+        if slot is not None and slot["pc"] in self._by_pc_ids():
+            return slot["pc"]
+        a = self.farm.s["accounts"].get(str(aid))
+        last = a.get("pc") if a else None
+        return last if isinstance(last, int) and str(last) in self.f["pcs"] else 0
+
+    def _by_pc_ids(self) -> set:
+        return {int(k) for k in self.f["pcs"]}
+
+    def _gets_ops(self, body: dict) -> bool:
+        """Profile / proxy / delete / launch requests go to the tower, or to a controller that told its PC number (older workers).
+        A worker without a PC number never gets one."""
+        return body.get("pc") is not None or body.get("role") == "tower"
 
     def hello(self, body: dict, trusted: bool = True) -> dict:
         """trusted = False: the caller holds only the dashboard token while a separate controller token is configured. It still
@@ -2174,7 +2206,8 @@ class Fleet:
             if current is not None:
                 a = self.farm.s["accounts"].get(str(current))
                 if a is not None:
-                    a["pc"] = pc
+                    if pc:
+                        a["pc"] = pc
                     self._tick_play(a, self._now())
             self._note_tower(body, pc, self._now())
             if current is not None:
@@ -2182,16 +2215,18 @@ class Fleet:
                 self._note_tt(str(current), body, self._now())
             res = self.farm.hello(farm_body, decide=lambda aid: self._gather_cmd(aid, self._decide(aid, pc), body))
             if current is not None and str(current) in self.farm.s["accounts"]:
-                self.farm.s["accounts"][str(current)]["pc"] = pc
+                if pc:
+                    self.farm.s["accounts"][str(current)]["pc"] = pc
             self._save()
-            return self._reply({"cmd": res["cmd"], "ops": self._ops(pc, trusted, ctl)}, body)
+            return self._reply({"cmd": res["cmd"], "ops": self._ops(pc, trusted, ctl) if self._gets_ops(body) else []}, body)
 
     def report(self, body: dict, trusted: bool = True) -> dict:
         with self.farm._lock:
             pc = self._ingest(body)
             aid = str(body["account"]) if body.get("account") is not None else None
             if aid in self.farm.s["accounts"]:
-                self.farm.s["accounts"][aid]["pc"] = pc
+                if pc:
+                    self.farm.s["accounts"][aid]["pc"] = pc
                 self._tick_play(self.farm.s["accounts"][aid], self._now())
             if body.get("event") == "op_result":
                 self._op_result(pc, body)
@@ -2201,7 +2236,7 @@ class Fleet:
                 self._note_tt(aid, body, self._now())
             res = self.farm.report(body, decide=lambda x: self._gather_cmd(x, self._decide(x, pc), body))
             self._save()
-            return self._reply({"cmd": res["cmd"], "ops": self._ops(pc, trusted, self.pm.seen(body, self._now()))}, body)
+            return self._reply({"cmd": res["cmd"], "ops": self._ops(pc, trusted, self.pm.seen(body, self._now())) if self._gets_ops(body) else []}, body)
 
     def _op_result(self, pc: int, body: dict) -> None:
         ok = bool(body.get("ok"))
