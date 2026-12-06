@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Controller",
-    version = "0.4.0",
+    version = "0.4.1",
     author = "VXNQR",
     description = "Account cycle controller: create char, job profile, level to target, WAIT, switch account. Reports to the local dashboard.",
     load = true,
@@ -43,7 +43,7 @@ local GATHER_RUSH_TRIES = 3                               -- rushes asked before
 -- Command `dropxfer` (dashboard: 드롭 이전): walk to the tower's spot and drop the named items (core.inventory.change_slot_position to
 -- slot 0) until none is left; the tower picks them up (core.input.loot). Nothing is dropped while map:get_players() shows a character
 -- that is not one of the dashboard's own games. Meso (when asked): the game's own windows are operated like a player does, with core.game_ui
--- (key I opens the item inventory, the meso button, the amount typed into the "How many will you drop?" box, Enter). No packet is built or sent by this script.
+-- (key I opens the item inventory, the meso button, the amount typed with key taps into the "How many will you drop?" box, Enter). No packet is built or sent by this script.
 -- cancel the trade. Nothing is accepted and nothing is handed over. The tower only auto-accepts that one character (core.trade.allowlist).
 local FLEET = PC_ID ~= 0
 local PC_SEND = PC_ID >= 1 and PC_ID or nil               -- the number the server is told (nil: it works the PC out itself)
@@ -444,7 +444,7 @@ local function send_heartbeat(stage)
     local tt = st.tt
     if tt and st.cmd and st.cmd.action == "tradetest" then body.tradetest = { id = tt.id, st = tt.step, res = tt.res, open = tt.open } end
     local x = st.x
-    if x and st.cmd and st.cmd.action == "dropxfer" then body.xfer = { id = x.id, st = x.state, why = x.why, n = x.n, drops = x.drops, meso = x.meso, dump = x.dump } end
+    if x and st.cmd and st.cmd.action == "dropxfer" then body.xfer = { id = x.id, st = x.state, why = x.why, n = x.n, drops = x.drops, meso = x.meso, dump = x.dump, step = x.step } end
     return post(API .. "/report", body)
 end
 
@@ -901,7 +901,11 @@ local function xf_scan(items)
     return first, total
 end
 
--- ---- meso: there is no SDK function that drops meso, so the game's own windows are used (core.game_ui), like a player would
+-- ---- meso: there is no SDK function that drops meso, so the game's own windows are used (core.game_ui), like a player would.
+-- As few calls as possible, one per pass, and until the first drop went through each step is ANNOUNCED first (console line + the
+-- step name in the report) and carried out some seconds later: if the game closes on a call, the last step named is the one.
+local XF_SLOW_MS, XF_FAST_MS = 6000, 500
+
 local function xf_call(obj, name, ...)                   -- obj:name(...) that never raises; nil when it cannot be called
     local f = obj and obj[name]
     if type(f) ~= "function" then return nil end
@@ -910,148 +914,152 @@ local function xf_call(obj, name, ...)                   -- obj:name(...) that n
     return nil
 end
 
-local function xf_windows()
-    local ok, list = pcall(core.game_ui.get_windows)
-    return ok and type(list) == "table" and list or {}
+local function xf_ui(name, ...)                          -- core.game_ui.name(...) that never raises
+    local f = core.game_ui[name]
+    if type(f) ~= "function" then return nil end
+    local ok, a = pcall(f, ...)
+    if ok then return a end
+    return nil
 end
 
--- what the open windows look like: kind, ui type, artwork path, size and their controls. Sent to the dashboard only when the meso
--- window could not be found or operated, so the script can be corrected from it.
-local function xf_dump()
+-- what was found, for the dashboard (sent only when the meso drop gives up): the windows by kind / type / artwork / size. No control is read here.
+local function xf_dump(m)
     local out = {}
-    for i, w in ipairs(xf_windows()) do
-        if i > 14 then break end
-        local size, cs = xf_call(w, "get_size") or {}, {}
-        for j, c in ipairs(xf_call(w, "find_controls", nil) or {}) do
-            if j > 30 then break end
-            local p, text = xf_call(c, "get_position") or {}, xf_call(c, "get_text")
-            cs[#cs + 1] = tostring(xf_call(c, "get_type")) .. "#" .. tostring(xf_call(c, "get_id")) .. "@" .. tostring(p.x) .. "," .. tostring(p.y)
-                .. (type(text) == "string" and text ~= "" and ("'" .. string.sub(text, 1, 24) .. "'") or "")
-        end
-        local wp = xf_call(w, "get_position") or {}
+    for i, w in ipairs(xf_ui("get_windows") or {}) do
+        if i > 20 then break end
+        local size, wp = xf_call(w, "get_size") or {}, xf_call(w, "get_position") or {}
         out[#out + 1] = tostring(xf_call(w, "get_kind")) .. " ui=" .. tostring(xf_call(w, "get_ui_type")) .. " res=" .. tostring(xf_call(w, "get_resource_path"))
-            .. " at " .. tostring(wp.x) .. "," .. tostring(wp.y) .. " " .. tostring(size.width) .. "x" .. tostring(size.height) .. " [" .. table.concat(cs, " ") .. "]"
+            .. " at " .. tostring(wp.x) .. "," .. tostring(wp.y) .. " " .. tostring(size.width) .. "x" .. tostring(size.height)
     end
+    out[#out + 1] = "inventory found: " .. tostring(m.invw ~= nil) .. " · buttons: " .. tostring(m.btn_info or "-") .. " · focus after click: " .. tostring(m.focus_info or "-")
     return string.sub(table.concat(out, "\n"), 1, 3500)
 end
 
 local function xf_fail_dump(x, why)
-    x.dump = xf_dump()
+    x.dump = xf_dump(x.m or {})
     return xf_end(x, "failed", why)
 end
 
-local function xf_edit_of(w)
-    local e = xf_call(w, "find_control", { type = "edit" })
-    if e and xf_call(e, "is_read_only") ~= true then return e end
-    return nil
-end
-
--- handles of the windows that have a text box right now (the chat bar is one): none of them is ever typed into
-local function xf_known_edits()
-    local known = {}
-    for _, w in ipairs(xf_windows()) do
-        local h = xf_call(w, "get_handle")
-        if h and xf_edit_of(w) then known[h] = true end
-    end
-    return known
-end
-
--- the amount prompt: a window with a text box that was NOT there before the meso button was clicked
-local function xf_find_prompt(known)
-    if not known then return nil end
-    for _, w in ipairs(xf_windows()) do
-        local h, e = xf_call(w, "get_handle"), xf_edit_of(w)
-        if h and e and not known[h] then return w, e end
-    end
-    return nil
-end
-
-local function xf_find_inventory()
-    for _, w in ipairs(xf_windows()) do
-        if xf_call(w, "get_kind") == "ui_window" then
-            local hit = string.find(string.lower(tostring(xf_call(w, "get_resource_path") or "")), "item", 1, true) ~= nil
-            local tab = xf_call(w, "find_control", { type = "tab" })
-            for _, n in ipairs(tab and xf_call(tab, "get_items") or {}) do
-                if string.lower(tostring(n)) == "etc" then hit = true end
-            end
-            if hit then return w end
-        end
-    end
-    return nil
-end
-
--- the coin button: the button in the bottom-left corner of the item inventory (its position may be given on the screen or inside the window)
-local function xf_meso_button(w, size)
-    local wp = xf_call(w, "get_position")
-    for _, c in ipairs(xf_call(w, "find_controls", { type = "button", visible = true }) or {}) do
-        local p = xf_call(c, "get_position")
-        if type(p) == "table" and type(p.x) == "number" and type(p.y) == "number" then
-            local cands = { p }
-            if type(wp) == "table" and type(wp.x) == "number" then cands[2] = { x = p.x - wp.x, y = p.y - wp.y } end
-            for _, r in ipairs(cands) do
-                if r.x >= 0 and r.x <= 45 and r.y >= size.height - 45 and r.y <= size.height then return c end
-            end
-        end
-    end
-    return nil
-end
-
 local function xf_meso(x, cmd, player, t)
-    if type(core.game_ui) ~= "table" or type(core.game_ui.get_windows) ~= "function" or type(player.get_meso) ~= "function" then return xf_end(x, "failed", "no_api") end
+    if type(core.game_ui) ~= "table" or type(core.game_ui.find_window) ~= "function" or type(core.game_ui.get_focused_control) ~= "function"
+        or type(player.get_meso) ~= "function" then
+        return xf_end(x, "failed", "no_api")
+    end
     local okb, bal = pcall(player.get_meso, player)
     if not okb or type(bal) ~= "number" then return end
     local m = x.m
     if not m then
-        m = { start = bal, tries = 0, inv_tries = 0 }
+        m = { start = bal, tries = 0, inv_tries = 0, phase = "inv", next_at = 0 }
         x.m = m
     end
     x.meso = math.max(0, m.start - bal)                  -- what left the purse so far
     x.state, x.why = "dropping", nil
-    if m.sent_at then                                    -- an amount was entered: wait for the purse to shrink
-        if bal < m.before then
-            m.sent_at, m.tries, m.clicked_at = nil, 0, nil
-            x.drops = x.drops + 1
-        elseif t - m.sent_at < 4000 then
-            return
-        else
-            m.sent_at, m.clicked_at = nil, nil
-            m.tries = m.tries + 1
-            if m.tries >= 3 then return xf_fail_dump(x, "meso_refused") end
-        end
-    end
     local unit = type(cmd.unit) == "number" and cmd.unit >= 1 and math.floor(cmd.unit) or 10000
     local left = bal - (type(cmd.keep) == "number" and cmd.keep > 0 and math.floor(cmd.keep) or 0)
-    if left <= 0 then return xf_end(x, "done") end
-    local amount = tostring(math.min(unit, left))
-    local pw, pe = xf_find_prompt(m.known)
-    if pw then
-        xf_call(pe, "set_text", amount)
-        if tostring(xf_call(pe, "get_text") or "") ~= amount then      -- the box did not take the number: nothing is confirmed
-            m.tries = m.tries + 1
-            if m.tries >= 3 then return xf_fail_dump(x, "meso_prompt") end
+    if m.phase ~= "wait" and left <= 0 then return xf_end(x, "done") end
+    if t < m.next_at then return end
+    local gap = m.ok_once and XF_FAST_MS or XF_SLOW_MS
+    if not m.ok_once and m.announced ~= m.phase then      -- say it first, do it one gap later
+        m.announced = m.phase
+        x.step = m.phase
+        m.next_at = t + gap
+        log("dropxfer meso: next step = " .. m.phase)
+        return
+    end
+    m.next_at = t + XF_FAST_MS
+    x.step = m.phase
+    local function go(phase) m.phase, m.announced = phase, nil end
+
+    if m.phase == "inv" then                             -- the item inventory window
+        local w = xf_ui("find_window", { kind = "ui_window", resource = "Item" })
+        local size = w and xf_call(w, "get_size") or nil
+        if w and type(size) == "table" and type(size.height) == "number" then
+            m.invw, m.inv_h = w, size.height
+            return go("focus0")
+        end
+        m.inv_tries = m.inv_tries + 1
+        if m.inv_tries > 3 then return xf_fail_dump(x, "no_inventory") end
+        return go("key")
+    elseif m.phase == "key" then
+        pcall(core.input.press_key, 0x49)                -- I: the item inventory (the game's default key)
+        return go("inv")
+    elseif m.phase == "focus0" then                      -- which text box has the keyboard BEFORE the click (the chat box, if someone is typing)
+        if xf_call(m.invw, "is_valid") ~= true then m.invw = nil; return go("inv") end
+        local f = xf_ui("get_focused_control")
+        m.f0 = f and xf_call(f, "get_handle") or nil
+        return go(m.btn_done and "click" or "button")
+    elseif m.phase == "button" then                      -- the coin button: the button in the bottom-left corner of the inventory
+        local wp, n = xf_call(m.invw, "get_position"), 0
+        for _, c in ipairs(xf_call(m.invw, "find_controls", { type = "button" }) or {}) do
+            n = n + 1
+            local p = xf_call(c, "get_position")
+            if not m.btn and type(p) == "table" and type(p.x) == "number" and type(p.y) == "number" then
+                local cands = { p }
+                if type(wp) == "table" and type(wp.x) == "number" then cands[2] = { x = p.x - wp.x, y = p.y - wp.y } end
+                for _, r in ipairs(cands) do
+                    if r.x >= 0 and r.x <= 45 and r.y >= m.inv_h - 45 and r.y <= m.inv_h then m.btn = c end
+                end
+            end
+        end
+        m.btn_done, m.btn_info = true, tostring(n) .. " found, coin " .. (m.btn and "matched" or "not matched")
+        return go("click")
+    elseif m.phase == "click" then
+        if m.btn and xf_call(m.btn, "is_valid") == true then xf_call(m.btn, "click")
+        else xf_call(m.invw, "click_at", 13, m.inv_h - 14) end   -- no such control: the window draws the coin itself
+        m.focus_tries = 0
+        return go("focus1")
+    elseif m.phase == "focus1" then                      -- the amount box: the text box that got the keyboard AFTER the click
+        local f = xf_ui("get_focused_control")
+        local h, kind = f and xf_call(f, "get_handle") or nil, f and xf_call(f, "get_type") or nil
+        m.focus_info = tostring(kind) .. (h ~= nil and h == m.f0 and " (same as before)" or "")
+        if f and kind == "edit" and h ~= nil and h ~= m.f0 and xf_call(f, "is_read_only") ~= true then
+            m.edit = f
+            return go("type")
+        end
+        m.focus_tries = m.focus_tries + 1                -- never typed into a box that already had the keyboard, or into nothing
+        if m.focus_tries >= 3 then return xf_fail_dump(x, "no_meso_prompt") end
+        return
+    elseif m.phase == "type" then                        -- typed like a player (core.input.press_key): Backspace until the box is empty, then the digits
+        if not m.keys then
+            m.amount = tostring(math.min(unit, left))
+            m.keys, m.key_i = {}, 0
+            for _ = 1, 12 do m.keys[#m.keys + 1] = 0x08 end
+            for i = 1, #m.amount do m.keys[#m.keys + 1] = 0x30 + tonumber(string.sub(m.amount, i, i)) end
+        end
+        m.key_i = m.key_i + 1
+        m.next_at = t + 150                              -- one key per pass
+        if m.key_i <= #m.keys then
+            pcall(core.input.press_key, m.keys[m.key_i])
             return
         end
-        xf_call(pe, "press_key", 0x0D)                    -- Enter in the box = OK
-        m.before, m.sent_at = bal, t
-        return
-    end
-    if m.clicked_at then
-        if t - m.clicked_at < 2500 then return end       -- the prompt may still be opening
+        m.keys = nil
+        return go("check")
+    elseif m.phase == "check" then                       -- the box must show exactly the amount, or nothing is confirmed
+        local text = string.gsub(tostring(xf_call(m.edit, "get_text") or ""), "[,%s]", "")
+        m.focus_info = tostring(m.focus_info) .. " text='" .. string.sub(text, 1, 16) .. "' wanted " .. tostring(m.amount)
+        if text ~= m.amount then
+            pcall(core.input.press_key, 0x1B)            -- Esc: close the prompt
+            return xf_fail_dump(x, "meso_prompt")
+        end
+        return go("enter")
+    elseif m.phase == "enter" then
+        pcall(core.input.press_key, 0x0D)                -- Enter = OK
+        m.before, m.sent_at, m.edit = bal, t, nil
+        m.next_at = t + XF_FAST_MS
+        return go("wait")
+    elseif m.phase == "wait" then
+        m.next_at = t + XF_FAST_MS
+        if bal < m.before then
+            m.ok_once, m.tries = true, 0
+            x.drops = x.drops + 1
+            x.meso = math.max(0, m.start - bal)
+            return go("focus0")
+        end
+        if t - m.sent_at < 4000 then return end
         m.tries = m.tries + 1
-        if m.tries >= 4 then return xf_fail_dump(x, "no_meso_prompt") end
+        if m.tries >= 3 then return xf_fail_dump(x, "meso_refused") end
+        return go("focus0")
     end
-    local inv = xf_find_inventory()
-    local size = inv and xf_call(inv, "get_size") or nil
-    if not inv or type(size) ~= "table" or type(size.height) ~= "number" then
-        m.inv_tries = m.inv_tries + 1
-        if m.inv_tries > 4 then return xf_fail_dump(x, "no_inventory") end
-        pcall(core.input.press_key, 0x49)                -- I: the item inventory (the game's default key)
-        return
-    end
-    m.known = xf_known_edits()
-    local b = xf_meso_button(inv, size)
-    if b then xf_call(b, "click") else xf_call(inv, "click_at", 13, size.height - 14) end   -- no such control: the window draws the coin itself
-    m.clicked_at = t
 end
 
 local function play_dropxfer(cmd)
@@ -1110,7 +1118,7 @@ local function play_dropxfer(cmd)
     x.n = x.total0 - total                               -- what left the bag so far
     if not it then
         if cmd.meso == true then
-            x.next_at = t + 600
+            x.next_at = t + 250
             return xf_meso(x, cmd, player, t)
         end
         return xf_end(x, "done")

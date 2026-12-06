@@ -1631,7 +1631,7 @@ class Fleet:
             return {"error": "not_same_map"}
         login = self._pc_login(aid) or a["name"]
         self._xfer = {"on": True, "t": now, "aid": aid, "login": login, "char": w["char"], "target": tw["char"], "items": items,
-                      "meso": meso, "keep": keep, "m": 0, "dump": "", "st": "sent", "why": "", "n": 0, "drops": 0, "end": None}
+                      "meso": meso, "keep": keep, "m": 0, "dump": "", "step": "", "st": "sent", "why": "", "n": 0, "drops": 0, "end": None}
         self._audit(f"드롭 이전 시작: {login} → {tw['char']} (아이템 {', '.join(str(i) for i in items) or '-'}" + (f" · 메소 {XFER_MESO_UNIT}씩, {keep} 남김" if meso else "") + ")")
         return {"ok": True}
 
@@ -1669,6 +1669,8 @@ class Fleet:
             v = self._whole(r.get(src), 0, 10 ** 13)
             if v is not None:
                 x[key] = v
+        if isinstance(r.get("step"), str):
+            x["step"] = re.sub(r"[^a-z0-9_]", "", r["step"])[:20]
         if isinstance(r.get("dump"), str) and r["dump"]:            # what the game's windows look like (sent when the meso window was not found)
             x["dump"] = re.sub(r"[\x00-\x09\x0b-\x1f]", " ", r["dump"])[:4000]
         if x["on"] and x["st"] in ("done", "failed"):
@@ -1677,7 +1679,7 @@ class Fleet:
 
     def _xfer_view(self, now: int):
         x = self._xfer
-        return {k: x[k] for k in ("on", "login", "char", "target", "items", "meso", "keep", "m", "dump", "st", "why", "n", "drops", "t", "end")} if x else None
+        return {k: x[k] for k in ("on", "login", "char", "target", "items", "meso", "keep", "m", "dump", "step", "st", "why", "n", "drops", "t", "end")} if x else None
 
     def hold_set(self, body: dict) -> dict:
         """수동 시험: for some minutes no game is told to close for not_seated / off_shift / daily_cap (a game started by hand to

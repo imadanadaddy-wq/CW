@@ -1356,6 +1356,7 @@
   }
   const XF_ST = { sent: "명령 보냄", wait: "기다리는 중", moving: "타워 자리로 이동 중", dropping: "버리는 중", done: "끝", failed: "실패", stopped: "중단됨", timeout: "시간 초과", old: "워커 스크립트가 예전 것 (v0.4.0 필요)" };
   const XF_WHY = { stranger: "다른 사람이 맵에 있어요", tower: "타워 위치를 못 받고 있어요", not_same_map: "타워와 다른 맵 · 채널이에요", not_same_level: "타워와 높이(발판)가 달라요", cannot_reach: "타워 자리까지 못 갔어요", drop_refused: "게임이 버리기를 받아 주지 않았어요", no_inventory: "가방 창을 못 찾았어요", no_meso_prompt: "메소 버리기 창이 안 떴어요", meso_prompt: "메소 금액을 입력하지 못했어요", meso_refused: "메소가 줄지 않았어요", no_api: "이 Violet에 버리기 기능이 없어요", stopped: "명령이 끊겼어요", timeout: "시간 초과" };
+  const XF_STEP = { inv: "가방 창 찾기", key: "I 키 누르기", focus0: "입력칸 확인(누르기 전)", button: "메소 버튼 찾기", click: "메소 버튼 누르기", focus1: "금액 창 확인", type: "금액 입력(키 입력)", check: "입력된 금액 확인", enter: "Enter", wait: "메소 줄어드는지 확인" };
   let xfOpts = "";
   function xfRender(g) {
     const x = g.xfer, tw = g.tower;
@@ -1373,7 +1374,7 @@
     put("xf-head", busy ? '<span class="c-good">진행 중</span>' : "");
     if (!x) { put("xf-result", '<div class="fkv">아직 이전한 적이 없어요.</div>'); return; }
     const why = x.why ? (XF_WHY[x.why.split(":")[0]] || x.why) + (x.why.indexOf(":") > 0 ? " (" + esc(x.why.split(":").slice(1).join(":")) + ")" : "") : "";
-    put("xf-result", '<div class="fkv"><b>' + esc(x.login) + "</b> · " + esc(x.char) + " → " + esc(x.target) + " · 아이템 " + esc(x.items.join(", ")) + ' · <b class="' + (x.st === "done" ? "c-good" : x.st === "failed" || x.st === "timeout" || x.st === "old" ? "c-bad" : "c-acc") + '">' + (XF_ST[x.st] || esc(x.st)) + "</b>" + (why ? " · " + why : "") + " · 아이템 <b>" + x.n + "</b>개" + (x.meso ? " · 메소 <b>" + x.m.toLocaleString() + "</b>" : "") + " (" + x.drops + "번) · " + hms(x.t) + " 시작" + (x.end ? " · " + hms(x.end) + " 끝" : "") + "</div>" +
+    put("xf-result", '<div class="fkv"><b>' + esc(x.login) + "</b> · " + esc(x.char) + " → " + esc(x.target) + " · 아이템 " + esc(x.items.join(", ")) + ' · <b class="' + (x.st === "done" ? "c-good" : x.st === "failed" || x.st === "timeout" || x.st === "old" ? "c-bad" : "c-acc") + '">' + (XF_ST[x.st] || esc(x.st)) + "</b>" + (why ? " · " + why : "") + " · 아이템 <b>" + x.n + "</b>개" + (x.meso ? " · 메소 <b>" + x.m.toLocaleString() + "</b>" + (x.step ? " · 메소 단계: <b>" + (XF_STEP[x.step] || esc(x.step)) + "</b>" : "") : "") + " (" + x.drops + "번) · " + hms(x.t) + " 시작" + (x.end ? " · " + hms(x.end) + " 끝" : "") + "</div>" +
       (x.dump ? '<div class="fkv" style="margin-top:6px">게임 창 구조 (이 부분을 캡처해서 보내 주세요):</div><pre style="white-space:pre-wrap;font-size:11px;max-height:260px;overflow:auto;margin:4px 0 0">' + esc(x.dump) + "</pre>" : ""));
   }
   $("xf-start").addEventListener("click", async () => {
