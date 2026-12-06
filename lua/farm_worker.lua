@@ -1,0 +1,1024 @@
+plugin = {
+    name = "Farm Worker",
+    version = "0.1.0",
+    author = "VXNQR",
+    description = "Farm session: creates the character, levels, reports to the dashboard, follows its commands (gather, close, switch).",
+    load = true,
+}
+
+-- GENERATED from lua/farm_controller.lua by lua/make_roles.py (worker file). Fill in TOKEN and PC_ID here; change anything else in farm_controller.lua, not here.
+-- ============================ CONFIG ============================
+local SERVER        = "https://hcw.up.railway.app"        -- the CW dashboard (Railway); http://127.0.0.1:8787 when run locally
+local TOKEN         = "PASTE_PROXYCHECK_TOKEN"            -- same value as the PROXYCHECK_TOKEN service variable
+local PC_ID         = 0                                   -- 0 = old mode (one client switches accounts); 1, 2, 3 ... = fleet mode: this PC's number
+local HEARTBEAT_MS  = 5000
+local HELLO_MS      = 60000
+local HTTP_TIMEOUT  = 15000
+local RETRY_MS      = 10000
+local ROLE          = "worker"                            -- FIXED in this file: a farm session. Follows the server's commands (level, gather, finish ...).
+local CTL           = 4                                   -- what this script can do, told to the server: 2 = knows the `update` op, 3 = also the `gather` action,
+                                                         -- 4 = also the `tradetest` action; the tower reports its own position (집결 can follow it)
+local GATHER_RETRY_MS  = 15000                            -- 집결: a channel change / rush is asked again no sooner than this (+ up to GATHER_JITTER_MS)
+local GATHER_JITTER_MS = 5000
+local GATHER_CH_TRIES  = 6                                -- channel changes asked before the worker reports a failure
+local GATHER_RUSH_TRIES = 3                               -- rushes asked before the worker reports a failure
+-- ================================================================
+-- Data sent to your own CW dashboard (user-approved workflow): account id/name, run state, level, char name,
+-- class/profile/proxy NAMES. Fleet mode (PC_ID >= 1) also sends the game profile list (id, name, running, proxy id) and the
+-- proxy list (id, name, host, port). Never e-mail, password, proxy login or session id: Violet never exposes them. (The server may send passwords DOWN in a `create` / `proxy` op; they go only to core.game_profiles.create / create_proxy.)
+-- A `delete` op (the site shows a PERMA ban on that profile) is carried out with core.game_profiles.delete, only when the profile of
+-- that id still has the name the server named and no game runs from it.
+-- An `update` op (dashboard: 관리 > 기존 프로필) changes an existing profile's name / proxy / settings profile with
+-- core.game_profiles.update, only the fields that differ, only when the profile of that id still has the name the server saw and no
+-- game runs from it. For that the hello also lists each profile's game and settings profile id, each proxy's managed flag and the
+-- settings profiles with their ids (all from core.game_profiles.list / proxies and core.profiles.list).
+-- A game in the field also sends its channel number, map id and, when Violet's session list names it, the map name
+-- (core.get_channel_id, map:get_id, core.get_active_sessions); the tower also says role = "tower" (집결 can follow it).
+-- Command `gather` (dashboard: 집결): go to the given channel (core.change_channel) and map (core.rusher.rush); nothing else is changed, no other auto is touched.
+-- Command `tradetest` (dashboard: 거래창 시험): ask the tower for a trade, try core.trade.put_item / put_meso once, report the API's answer and
+-- cancel the trade. Nothing is accepted and nothing is handed over. The tower only auto-accepts that one character (core.trade.allowlist).
+local FLEET = PC_ID >= 1
+local API   = FLEET and "/api/fleet" or "/api/farm"
+
+---------------------------------------------------------------- JSON (Luau has no built-in JSON)
+local json = {}
+
+local function utf8enc(cp)
+    if cp < 0x80 then return string.char(cp) end
+    if cp < 0x800 then return string.char(0xC0 + math.floor(cp / 64), 0x80 + cp % 64) end
+    return string.char(0xE0 + math.floor(cp / 4096), 0x80 + math.floor(cp / 64) % 64, 0x80 + cp % 64)
+end
+
+local ESC = { ['"'] = '\\"', ['\\'] = '\\\\', ['\n'] = '\\n', ['\r'] = '\\r', ['\t'] = '\\t' }
+local function enc_str(s)
+    return '"' .. (string.gsub(s, '[%c"\\]', function(c) return ESC[c] or string.format("\\u%04x", string.byte(c)) end)) .. '"'
+end
+
+local function enc(v)
+    local t = type(v)
+    if t == "nil" then return "null" end
+    if t == "boolean" then return v and "true" or "false" end
+    if t == "number" then
+        if v ~= v or v == math.huge or v == -math.huge then return "null" end
+        if v == math.floor(v) and math.abs(v) < 1e15 then return string.format("%d", v) end
+        return string.format("%.14g", v)
+    end
+    if t == "string" then return enc_str(v) end
+    if t == "table" then
+        local n = #v
+        if n > 0 or next(v) == nil then
+            local parts = {}
+            for i = 1, n do parts[i] = enc(v[i]) end
+            return "[" .. table.concat(parts, ",") .. "]"
+        end
+        local parts = {}
+        for k, val in pairs(v) do parts[#parts + 1] = enc_str(tostring(k)) .. ":" .. enc(val) end
+        return "{" .. table.concat(parts, ",") .. "}"
+    end
+    return "null"
+end
+json.encode = enc
+
+local function skip(s, i) return string.find(s, "[^ \n\r\t]", i) or (#s + 1) end
+local parse
+
+local function parse_string(s, i)
+    local out, j = {}, i + 1
+    while true do
+        local c = string.sub(s, j, j)
+        if c == "" then error("json: unterminated string") end
+        if c == '"' then return table.concat(out), j + 1 end
+        if c == "\\" then
+            local n = string.sub(s, j + 1, j + 1)
+            if n == "u" then
+                out[#out + 1] = utf8enc(tonumber(string.sub(s, j + 2, j + 5), 16) or 63)
+                j = j + 6
+            else
+                local map = { b = "\b", f = "\f", n = "\n", r = "\r", t = "\t" }
+                out[#out + 1] = map[n] or n
+                j = j + 2
+            end
+        else
+            out[#out + 1] = c
+            j = j + 1
+        end
+    end
+end
+
+parse = function(s, i)
+    i = skip(s, i)
+    local c = string.sub(s, i, i)
+    if c == "{" then
+        local obj = {}
+        i = skip(s, i + 1)
+        if string.sub(s, i, i) == "}" then return obj, i + 1 end
+        while true do
+            i = skip(s, i)
+            local key
+            key, i = parse_string(s, i)
+            i = skip(s, i)
+            if string.sub(s, i, i) ~= ":" then error("json: expected ':'") end
+            local val
+            val, i = parse(s, i + 1)
+            obj[key] = val
+            i = skip(s, i)
+            local d = string.sub(s, i, i)
+            if d == "}" then return obj, i + 1 end
+            if d ~= "," then error("json: expected ',' or '}'") end
+            i = i + 1
+        end
+    elseif c == "[" then
+        local arr = {}
+        i = skip(s, i + 1)
+        if string.sub(s, i, i) == "]" then return arr, i + 1 end
+        while true do
+            local val
+            val, i = parse(s, i)
+            arr[#arr + 1] = val
+            i = skip(s, i)
+            local d = string.sub(s, i, i)
+            if d == "]" then return arr, i + 1 end
+            if d ~= "," then error("json: expected ',' or ']'") end
+            i = i + 1
+        end
+    elseif c == '"' then
+        return parse_string(s, i)
+    elseif string.sub(s, i, i + 3) == "true" then return true, i + 4
+    elseif string.sub(s, i, i + 4) == "false" then return false, i + 5
+    elseif string.sub(s, i, i + 3) == "null" then return nil, i + 4
+    else
+        local num = string.match(s, "^-?%d+%.?%d*[eE]?[+-]?%d*", i)
+        if not num or num == "" then error("json: unexpected character at " .. i) end
+        return tonumber(num), i + #num
+    end
+end
+json.decode = function(s) local v = parse(s, 1); return v end
+
+---------------------------------------------------------------- state
+local st = {
+    account = nil,        -- { id, name } of the account this client runs
+    accounts = nil,
+    cmd = nil,            -- latest command from the server
+    inflight = false, inflight_at = 0,
+    sent_hello = false, last_hello = -1e9, last_hb = -1e9,
+    due = {},             -- throttle timestamps by key
+    create_state = nil,   -- nil | "started" | "reported"
+    created_name = nil,
+    profile_reported = nil,
+    finishing = false,
+    sw_sent = nil, sw_sent_at = 0, proxy_req = nil,
+    stage_names = nil,
+    last_logged = {},
+    last_cmd_key = "",
+    ops = {}, op_cur = nil, outbox = {},   -- fleet mode: launch requests from the server, results waiting to be reported
+    rehello_at = nil,                      -- after `update` ops: send the profile list again soon, so the server can check the outcome
+    g_ch_last = -1e9, g_rush_last = -1e9,  -- when this script last asked for a channel change / a rush (kept across gather commands)
+    g = nil,                               -- 집결 in progress: { id, ch, map, state, why, ch_tries, ch_next, rush_tries, rush_at, failed }
+    tt = nil,                              -- trade-window test in progress: { id, step, t0, res, req_n, req_at, open, done }
+    allow_key = nil,                       -- tower: the allowlist this script last set (as one string)
+}
+
+local function now_ms() return core.get_update_time() end
+
+local function log(msg) core.log("[farm] " .. msg) end
+
+local function log_once(key, msg, gap)
+    local t = now_ms()
+    if not st.last_logged[key] or t - st.last_logged[key] >= (gap or 30000) then
+        st.last_logged[key] = t
+        core.log_error("[farm] " .. msg)
+    end
+end
+
+local function due(key, ms)
+    local t = now_ms()
+    if st.due[key] and t - st.due[key] < ms then return false end
+    st.due[key] = t
+    return true
+end
+
+local function stage_name(stage)
+    if not st.stage_names then
+        st.stage_names = {}
+        for k, v in pairs(core.stage) do st.stage_names[v] = k end
+    end
+    return st.stage_names[stage] or tostring(stage)
+end
+
+local function same_name(a, b)
+    return a ~= nil and b ~= nil and string.lower(tostring(a)) == string.lower(tostring(b))
+end
+
+---------------------------------------------------------------- network
+local function queue_op(op)
+    if type(op) ~= "table" then return end
+    if op.op == "create" then          -- server-issued profile creation; the password is only ever passed to core.game_profiles
+        if type(op.login) ~= "string" or type(op.email) ~= "string" or type(op.password) ~= "string" then return end
+        if st.op_cur and st.op_cur.login == op.login then return end
+        for _, q in ipairs(st.ops) do
+            if q.login == op.login then return end
+        end
+        if #st.ops < 20 then
+            st.ops[#st.ops + 1] = { op = "create", login = op.login, email = op.email, password = op.password, name = op.name, proxy = op.proxy, settings = op.settings }
+        end
+        return
+    end
+    if op.op == "proxy" then           -- the dashboard replaced a group's proxy: put the new one on an existing profile
+        if type(op.login) ~= "string" or type(op.proxy) ~= "table" or op.profile == nil then return end
+        if st.op_cur and st.op_cur.op == "proxy" and st.op_cur.login == op.login then return end
+        for _, q in ipairs(st.ops) do
+            if q.op == "proxy" and q.login == op.login then return end
+        end
+        if #st.ops < 20 then
+            st.ops[#st.ops + 1] = { op = "proxy", login = op.login, profile = op.profile, proxy = op.proxy }
+        end
+        return
+    end
+    if op.op == "delete" then          -- the site shows a PERMA ban on this profile: the dashboard asks to delete it (never a running one)
+        if type(op.login) ~= "string" or type(op.profile) ~= "number" or type(op.name) ~= "string" then return end
+        if st.op_cur and st.op_cur.op == "delete" and st.op_cur.profile == op.profile then return end
+        for _, q in ipairs(st.ops) do
+            if q.op == "delete" and q.profile == op.profile then return end
+        end
+        if #st.ops < 20 then
+            st.ops[#st.ops + 1] = { op = "delete", login = op.login, profile = op.profile, name = op.name }
+        end
+        return
+    end
+    if op.op == "update" then          -- the dashboard changes an existing profile: name / proxy / settings profile (no secrets in it)
+        if type(op.id) ~= "number" or type(op.profile) ~= "number" or type(op.expect) ~= "string" then return end
+        local ch, n = {}, 0
+        if type(op.name) == "string" then ch.name = op.name; n = n + 1 end
+        if type(op.proxyId) == "number" then ch.proxy_id = op.proxyId; n = n + 1 end
+        if type(op.settingsId) == "number" then ch.settings_profile_id = op.settingsId; n = n + 1 end
+        if n == 0 then return end
+        if st.op_cur and st.op_cur.op == "update" and st.op_cur.profile == op.profile then return end
+        for _, q in ipairs(st.ops) do
+            if q.op == "update" and q.profile == op.profile then return end
+        end
+        if #st.ops < 20 then
+            st.ops[#st.ops + 1] = { op = "update", id = op.id, profile = op.profile, expect = op.expect, changes = ch,
+                                    after = type(op.after) == "string" and op.after or nil }
+        end
+        return
+    end
+    if op.op ~= "launch" or not op.profile then return end
+    if st.op_cur and st.op_cur.profile == op.profile then return end
+    for _, q in ipairs(st.ops) do
+        if q.profile == op.profile then return end
+    end
+    if #st.ops < 20 then
+        st.ops[#st.ops + 1] = { op = op.op, profile = op.profile, proxyId = op.proxyId }
+        log("launch op received: profile " .. tostring(op.profile))
+    end
+end
+
+-- The tower: character names the server allows to open a trade with it (the one being tested); core.trade.allowlist accepts only those.
+local function apply_allow(names)
+    local list, seen = {}, {}
+    for _, n in ipairs(names) do
+        if type(n) == "string" and n ~= "" and not seen[n] and #list < 5 then seen[n] = true; list[#list + 1] = n end
+    end
+    table.sort(list)
+    local key = table.concat(list, "|")
+    if key == st.allow_key then return end
+    if type(core.trade) ~= "table" or type(core.trade.allowlist) ~= "table" then return end
+    pcall(core.trade.allowlist.clear)
+    for _, n in ipairs(list) do pcall(core.trade.allowlist.add, n) end
+    st.allow_key = key
+    log("trade allowlist: " .. (key == "" and "(empty)" or key))
+end
+
+local function post(path, body)
+    local t = now_ms()
+    if st.inflight and t - st.inflight_at < HTTP_TIMEOUT then return false end
+    st.inflight, st.inflight_at = true, t
+    core.http.post(SERVER .. path, json.encode(body), "application/json", { ["Authorization"] = "Bearer " .. TOKEN }, function(resp)
+        st.inflight = false
+        if resp.status ~= 200 then
+            log_once("http", "server answered " .. tostring(resp.status) .. " " .. string.sub(tostring(resp.body), 1, 120))
+            return
+        end
+        local ok, data = pcall(json.decode, resp.body)
+        if ok and type(data) == "table" and type(data.cmd) == "table" then
+            st.cmd = data.cmd
+            local key = tostring(data.cmd.action) .. ":" .. tostring(data.cmd.charName) .. ":" .. tostring(data.cmd.to and data.cmd.to.id)
+            if data.cmd.action == "gather" then key = "gather:ch" .. tostring(data.cmd.channel) .. ":map" .. tostring(data.cmd.map) end
+            if key ~= st.last_cmd_key then
+                st.last_cmd_key = key
+                log("command: " .. key)
+            end
+        elseif not ok then
+            log_once("json", "bad server reply: " .. tostring(data))
+        end
+        if ok and type(data) == "table" and type(data.ops) == "table" then
+            for _, op in ipairs(data.ops) do queue_op(op) end
+        end
+        if ok and ROLE == "tower" and type(data) == "table" and type(data.allow) == "table" then apply_allow(data.allow) end
+    end)
+    return true
+end
+
+local function identify()
+    if FLEET then
+        local p = core.game_profiles.get_current()      -- the launcher profile this game was started from
+        if p then st.account = { id = p.id, name = p.name } end
+        return
+    end
+    local list = core.login.get_accounts()
+    if not list then return end
+    st.accounts = list
+    for _, a in ipairs(list) do
+        if a.current then st.account = { id = a.id, name = a.name } end
+    end
+end
+
+-- Where this worker stands: channel, map id, map name (only when Violet's own session list names the map we are on).
+local function add_where(body, stage)
+    if not FLEET or stage ~= core.stage.FIELD then return end
+    local p = core.object_manager.get_local_player()
+    if not p or not p:is_valid() then return end
+    body.charName = p:get_name()
+    if type(core.get_channel_id) == "function" then
+        local ch = core.get_channel_id()
+        if type(ch) == "number" then body.ch = ch end
+    end
+    local map = type(core.object_manager.get_current_map) == "function" and core.object_manager.get_current_map() or nil
+    if map and map:is_valid() then body.map = map:get_id() end
+    if body.map and type(core.get_active_sessions) == "function" then
+        local list = core.get_active_sessions()
+        for _, s in ipairs(type(list) == "table" and list or {}) do
+            if s.is_current and s.map_id == body.map and type(s.map_name) == "string" then body.mapName = s.map_name end
+        end
+    end
+end
+
+local function send_hello(stage)
+    if FLEET then
+        local profs, proxies, settings = nil, nil, {}
+        local plist, xlist = core.game_profiles.list(), core.game_profiles.proxies()   -- nil until Violet has sent them
+        if plist then
+            profs = {}
+            for _, p in ipairs(plist) do profs[#profs + 1] = { id = p.id, name = p.name, running = p.running, proxyId = p.proxy_id, game = p.game, settingsId = p.settings_profile_id } end
+        end
+        if xlist then
+            proxies = {}
+            for _, p in ipairs(xlist) do proxies[#proxies + 1] = { id = p.id, name = p.name, ip = p.ip, port = p.port, managed = p.managed and true or nil } end
+        end
+        local slist = {}
+        for _, p in ipairs(core.profiles.list() or {}) do
+            settings[#settings + 1] = p.name
+            slist[#slist + 1] = { id = p.id, name = p.name }
+        end
+        local ok, classes = pcall(core.autochar.get_classes)
+        local body = {
+            pc = PC_ID, current = st.account.id, profiles = profs, proxies = proxies, settingsProfiles = settings, settingsList = slist,
+            classes = ok and classes or {}, stage = stage_name(stage), ctl = CTL, role = ROLE,
+            profilesCut = (plist and plist[1] and plist[1].truncated) and true or nil,   -- Violet cut the list (more than 512)
+        }
+        local player = (stage == core.stage.FIELD) and core.object_manager.get_local_player() or nil
+        if player and player:is_valid() then body.level = player:get_level() end
+        add_where(body, stage)
+        return post(API .. "/hello", body)
+    end
+    local accounts, proxies, profiles = {}, {}, {}
+    for _, a in ipairs(st.accounts or {}) do
+        accounts[#accounts + 1] = { id = a.id, name = a.name, running = a.running, current = a.current }
+    end
+    local px = core.game_profiles.proxies()
+    for _, p in ipairs(px or {}) do proxies[#proxies + 1] = { id = p.id, name = p.name } end
+    for _, p in ipairs(core.profiles.list() or {}) do profiles[#profiles + 1] = p.name end
+    local ok, classes = pcall(core.autochar.get_classes)
+    local body = {
+        current = st.account.id, accounts = accounts, proxies = proxies, profiles = profiles,
+        classes = ok and classes or {}, stage = stage_name(stage),
+    }
+    local player = (stage == core.stage.FIELD) and core.object_manager.get_local_player() or nil
+    if player and player:is_valid() then body.level = player:get_level() end
+    return post(API .. "/hello", body)
+end
+
+local function send_heartbeat(stage)
+    local body = { event = "heartbeat", account = st.account.id, stage = stage_name(stage), pc = FLEET and PC_ID or nil, ctl = FLEET and CTL or nil, role = FLEET and ROLE or nil }
+    if stage == core.stage.FIELD then
+        local p = core.object_manager.get_local_player()
+        if p and p:is_valid() then
+            body.level = p:get_level()
+            body.charName = p:get_name()
+        end
+    end
+    add_where(body, stage)
+    local g = st.g
+    if g and st.cmd and st.cmd.action == "gather" then body.gather = { id = g.id, st = g.state, why = g.why } end
+    local tt = st.tt
+    if tt and st.cmd and st.cmd.action == "tradetest" then body.tradetest = { id = tt.id, st = tt.step, res = tt.res, open = tt.open } end
+    return post(API .. "/report", body)
+end
+
+local function report(tbl)
+    tbl.account = st.account and st.account.id
+    if FLEET then tbl.pc, tbl.ctl = PC_ID, CTL end
+    return post(API .. "/report", tbl)
+end
+
+local function report_error(code, msg)
+    log_once("err_" .. code, code .. ": " .. msg, 15000)
+    if due("report_err_" .. code, 15000) then
+        report({ event = "error", code = code, msg = msg })
+    end
+end
+
+local function finish_op(ok, err, msg)
+    local o = st.op_cur
+    st.op_cur = nil
+    if o and o.op == "create" then
+        local text = msg and tostring(msg):sub(1, 200) or nil
+        if not ok then log_once("op", "create " .. tostring(o.login) .. " failed: " .. tostring(err), 5000) end
+        o.password = nil
+        if ok then log("created profile " .. tostring(o.name or o.login) .. " id=" .. tostring(o.new_id) .. " proxy_id=" .. tostring(o.proxy_id) .. " settings=" .. tostring(o.settings)) end
+        st.outbox[#st.outbox + 1] = { event = "op_result", op = "create", login = o.login, ok = ok and true or false, profileId = o.new_id,
+                                      error = (not ok) and tostring(err) or nil, message = (not ok) and text or nil }
+        return
+    end
+    if o and o.op == "proxy" then
+        local text = msg and tostring(msg):sub(1, 200) or nil
+        if not ok then log_once("op", "proxy change for " .. tostring(o.login) .. " failed: " .. tostring(err), 5000) end
+        if o.proxy then o.proxy.pw = nil end
+        if ok then log("profile " .. tostring(o.profile) .. " now uses proxy id " .. tostring(o.proxy_id)) end
+        st.outbox[#st.outbox + 1] = { event = "op_result", op = "proxy", login = o.login, ok = ok and true or false,
+                                      error = (not ok) and tostring(err) or nil, message = (not ok) and text or nil }
+        return
+    end
+    if o and o.op == "delete" then
+        local text = msg and tostring(msg):sub(1, 200) or nil
+        if ok then log("deleted profile " .. tostring(o.name) .. " id=" .. tostring(o.profile))
+        else log_once("op", "delete of profile " .. tostring(o.name) .. " failed: " .. tostring(err), 5000) end
+        st.outbox[#st.outbox + 1] = { event = "op_result", op = "delete", login = o.login, profile = o.profile, ok = ok and true or false,
+                                      error = (not ok) and tostring(err) or nil, message = (not ok) and text or nil }
+        return
+    end
+    if o and o.op == "update" then
+        local text = msg and tostring(msg):sub(1, 200) or nil
+        if ok then log("updated profile id=" .. tostring(o.profile))
+        else log_once("op", "update of profile id=" .. tostring(o.profile) .. " failed: " .. tostring(err), 5000) end
+        st.outbox[#st.outbox + 1] = { event = "op_result", op = "update", id = o.id, profile = o.profile, ok = ok and true or false,
+                                      error = (not ok) and tostring(err) or nil, message = (not ok) and text or nil }
+        st.rehello_at = now_ms() + 2000        -- Violet's list follows a change within about a second
+        return
+    end
+    if o and ok then log("launch ok: profile " .. tostring(o.profile)) end
+    if o and not ok then
+        -- result.message is Violet's user-safe text (for a banned profile it may carry the reason); keep it short
+        local text = msg and tostring(msg):sub(1, 300) or nil
+        log_once("op", "launch of profile " .. tostring(o.profile) .. " failed: " .. tostring(err) .. (text and (" | " .. text) or ""), 5000)
+        st.outbox[#st.outbox + 1] = { event = "op_result", op = o.op, profile = o.profile, ok = false, error = tostring(err), message = text }
+    end
+end
+
+function on_game_profile_result(request_id, result)
+    local o = st.op_cur
+    if o and request_id == o.req then
+        if not result.ok then return finish_op(false, result.error, result.message) end
+        if o.op == "create" then
+            if o.stage == "mkproxy" then
+                o.stage, o.req, o.proxy_id = "mkprofile", nil, result.proxy_id   -- proxy exists now, create the profile with it
+                log("created proxy " .. tostring(o.proxy and o.proxy.ip) .. ":" .. tostring(o.proxy and o.proxy.port) .. " id=" .. tostring(result.proxy_id))
+            else
+                o.new_id = result.profile_id
+                finish_op(true)
+            end
+            return
+        end
+        if o.op == "delete" or o.op == "update" then return finish_op(true) end
+        if o.op == "proxy" then
+            if o.stage == "mkproxy" then
+                o.stage, o.req, o.proxy_id = "setproxy", nil, result.proxy_id      -- proxy exists now, put it on the profile
+            else
+                finish_op(true)
+            end
+            return
+        end
+        if o.stage == "proxy" then
+            o.stage, o.req, o.proxy_done = "start", nil, true      -- proxy is set, now launch
+        else
+            finish_op(true)
+        end
+        return
+    end
+    if request_id == st.proxy_req then
+        st.proxy_req = nil
+        if not result.ok then
+            st.proxy_failed = tostring(result.error)
+            log_once("proxy", "proxy assignment failed: " .. tostring(result.error))
+        end
+    end
+end
+
+---------------------------------------------------------------- actions
+local RETRYABLE = {
+    rate_limited = true, busy = true, already_launching = true, switching = true,
+    pending = true, not_connected = true, launcher_offline = true,
+}
+
+local function do_finish(cmd)
+    if st.finishing then return end
+    st.finishing = true
+    log((FLEET and "off shift (" .. tostring(cmd.reason) .. ")" or "all accounts processed") .. ", finish mode = " .. tostring(cmd.mode))
+    if cmd.mode == "terminate" then
+        core.terminate()
+    elseif cmd.mode == "logout" then
+        core.logout()
+    end
+end
+
+local function do_switch(cmd)
+    if not cmd.to then return end
+    local to_id = tonumber(cmd.to.id) or cmd.to.id
+
+    -- 1) proxy of the next account must be in place BEFORE it launches
+    if cmd.proxyId then
+        local prof = core.game_profiles.get(to_id)
+        if prof and prof.proxy_id ~= cmd.proxyId then
+            if st.proxy_failed then
+                local why = st.proxy_failed
+                st.proxy_failed = nil
+                report({ event = "switch_failed", to = cmd.to.id, reason = "proxy:" .. why })
+                return
+            end
+            if not st.proxy_req and due("proxy_update", 20000) then
+                local req = core.game_profiles.update(to_id, { proxy_id = cmd.proxyId })
+                if req then st.proxy_req = req end
+            end
+            return -- wait for the profile list to show the new proxy
+        end
+    end
+
+    -- 2) switch account
+    local s = core.login.get_account_switch_status()
+    if st.sw_sent and s and (s.state == "pending" or s.state == "accepted") then return end
+    if st.sw_sent and s and s.state == "refused" then
+        st.sw_sent = nil
+        if not RETRYABLE[s.reason] then
+            report({ event = "switch_failed", to = cmd.to.id, reason = tostring(s.reason) })
+        end
+    end
+    if st.sw_sent and now_ms() - st.sw_sent_at < 20000 then return end
+    st.sw_sent = nil
+    if not due("switch", 15000) then return end
+    local ok, reason = core.login.switch_account(to_id)
+    if ok then
+        st.sw_sent, st.sw_sent_at = true, now_ms()
+        log("switching to account " .. tostring(cmd.to.name))
+    elseif not RETRYABLE[reason] then
+        report({ event = "switch_failed", to = cmd.to.id, reason = tostring(reason) })
+    end
+end
+
+local function ensure_char(name)
+    local ss = core.login.get_switch_status()
+    if ss and (ss.state == "logging_out" or ss.state == "selecting" or ss.state == "logging_in") then return end
+    if not due("switch_char", RETRY_MS) then return end
+    if ss and ss.state == "failed" then
+        report_error("switch_character", "failed: " .. tostring(ss.reason))
+    end
+    local ok, why = core.login.switch_character(name)
+    if not ok and why ~= "busy" then
+        report_error("switch_character", "refused: " .. tostring(why))
+    end
+end
+
+local function create_flow(cmd)
+    local status = core.autochar.get_status()
+    if not status then
+        report_error("autochar_missing", "Auto Char module not available")
+        return
+    end
+
+    if st.create_state == nil then
+        local r = status.request
+        if r == "pending" or r == "finishing" or r == "created" then
+            st.create_state = "started"      -- adopt a request that survived a script reload
+        else
+            local empty = core.login.get_empty_slot_count()
+            if empty ~= nil and empty <= 0 then
+                report_error("no_slot", "no empty character slot")
+                return
+            end
+            if not cmd.class then
+                report_error("bad_class", "server sent no class")
+                return
+            end
+            local ok, err = core.autochar.create({ class = cmd.class })
+            if ok then
+                st.create_state = "started"
+                log("creating character, class " .. tostring(cmd.class))
+            else
+                report_error("bad_class", "create failed: " .. tostring(err))
+            end
+            return
+        end
+    end
+
+    local r = status.request
+    if st.create_state == "started" then
+        if r == "created" then
+            st.created_name = status.last_submitted_name
+            st.create_state = "reported"
+        elseif r == "rejected" then
+            st.create_state = nil
+            core.autochar.cancel()
+            report_error("create_rejected", "name rejected, code " .. tostring(status.name and status.name.code))
+            return
+        end
+    end
+    if st.create_state == "reported" and st.created_name and due("created_report", 3000) then
+        report({ event = "char_created", charName = st.created_name, class = cmd.class })
+    end
+end
+
+local function find_profile(name)
+    for _, p in ipairs(core.profiles.list() or {}) do
+        if same_name(p.name, name) then return p.name end
+    end
+    return nil
+end
+
+local function play_login(cmd)
+    if core.login.get_step() ~= 2 then return end   -- world/channel select and char creation steps belong to Auto Login / Auto Char
+    if cmd.action == "level" and cmd.needCreate then
+        create_flow(cmd)
+        return
+    end
+    if st.created_name or st.create_state then      -- server acknowledged the new character
+        st.created_name, st.create_state = nil, nil
+        core.autochar.cancel()
+    end
+    if not cmd.charName or cmd.charName == "" then
+        report_error("no_char", "no character known for this account")
+        return
+    end
+    ensure_char(cmd.charName)
+end
+
+local function play_field(cmd)
+    local player = core.object_manager.get_local_player()
+    if not player or not player:is_valid() then return end
+    local name = player:get_name()
+
+    if cmd.action == "level" and cmd.needCreate then
+        if due("logout", RETRY_MS) then core.logout() end   -- go to char select to create a new character
+        return
+    end
+    if cmd.charName and cmd.charName ~= "" and not same_name(name, cmd.charName) then
+        if due("switch_char", RETRY_MS) then core.login.switch_character(cmd.charName) end
+        return
+    end
+    if st.created_name or st.create_state then
+        st.created_name, st.create_state = nil, nil
+        core.autochar.cancel()
+    end
+
+    local want = cmd.profile
+    if want then
+        local ap = core.profiles.get_active()
+        if not ap or not same_name(ap.name, want) then
+            local exact = find_profile(want)
+            if not exact then
+                report_error("profile_missing", "settings profile '" .. want .. "' not found")
+                return
+            end
+            if due("profile", 8000) then core.profiles.switch(exact) end
+            return
+        end
+        if st.profile_reported ~= want then
+            st.profile_reported = want
+            report({ event = "profile_set", profile = want })
+        end
+    end
+end
+
+---------------------------------------------------------------- 집결 (gather): go to one channel + map and stay
+local function gather_fail(g, why)
+    g.state, g.why, g.failed = "failed", why, true       -- stays failed until the dashboard starts a new gather
+    log_once("gather_fail", "gather failed: " .. tostring(why), 60000)
+end
+
+local function gather_end()
+    local g = st.g
+    st.g = nil
+    if g and g.rush_at then                              -- released on the way: stop only the rush this script started
+        local rs = core.rusher.get_status()
+        if rs and rs.rushing and rs.destination == g.map then core.rusher.stop() end
+    end
+end
+
+local function play_gather(cmd)
+    local ch, map_id = cmd.channel, cmd.map
+    if type(ch) ~= "number" or type(map_id) ~= "number" then return end
+    local g = st.g
+    if not g or g.id ~= cmd.id or g.ch ~= ch or g.map ~= map_id then
+        g = { id = cmd.id, ch = ch, map = map_id, state = "wait", ch_tries = 0, ch_next = 0, rush_tries = 0 }
+        st.g = g
+    end
+    if g.failed then return end
+    local player = core.object_manager.get_local_player()
+    if not player or not player:is_valid() then return end
+    local map = core.object_manager.get_current_map()
+    if not map or not map:is_valid() then return end
+    local cur = core.get_channel_id()
+    if cur == nil then return end
+    if cur == ch and map:get_id() == map_id then
+        g.state, g.why = "arrived", nil
+        return
+    end
+    if type(core.is_auto_selling) == "function" and core.is_auto_selling() then   -- Violet's own auto-sell trip has the character: no move is asked until it is over
+        g.state, g.why = "wait", "selling"
+        return
+    end
+    if core.is_evading() then                            -- evasion is busy with the character: no move is asked until it is over
+        g.state, g.why = "wait", "evading"
+        return
+    end
+    local t = now_ms()
+    local rs = core.rusher.get_status() or {}
+    if cur ~= ch then
+        if rs.action == "changing_channel" then
+            g.state, g.why = "channel", nil
+            return
+        end
+        if t < g.ch_next or t - st.g_ch_last < GATHER_RETRY_MS then return end                 -- excessive channel changes are blocked by Violet: one request per GATHER_RETRY_MS at most
+        if g.ch_tries >= GATHER_CH_TRIES then
+            return gather_fail(g, g.ch_rejected and "channel_rejected" or "channel_not_changed")
+        end
+        g.ch_tries, st.g_ch_last = g.ch_tries + 1, t
+        g.ch_next = t + GATHER_RETRY_MS + math.random(0, GATHER_JITTER_MS)
+        local ok = core.change_channel(ch)               -- false = rejected (in combat, or too many changes): tried again later
+        g.ch_rejected = (ok ~= true)
+        g.state, g.why = "channel", g.ch_rejected and "rejected" or nil
+        log("gather: change to channel " .. tostring(ch) .. (g.ch_rejected and " rejected" or " asked") .. " (try " .. tostring(g.ch_tries) .. ")")
+        return
+    end
+    -- on the channel, on another map: one rush, then only watch it
+    if rs.rushing and rs.destination == map_id then
+        if rs.action == "no_route" or rs.action == "npc_required" then   -- GMS keeps the rusher active on these until stop()
+            core.rusher.stop()
+            return gather_fail(g, rs.action)
+        end
+        if rs.action ~= "interrupted" then
+            g.state, g.why = "moving", nil
+            return
+        end
+    end
+    if g.rush_at then
+        if t - g.rush_at < 3000 then return end          -- the status follows a rush() call a moment later
+        if not rs.rushing and rs.last_destination == map_id and rs.stop_reason == "no_route" then   -- Classic ends the rush itself
+            return gather_fail(g, "no_route")
+        end
+        if t - g.rush_at < g.rush_gap then return end
+        if g.rush_tries >= GATHER_RUSH_TRIES then
+            return gather_fail(g, "rush_" .. tostring((not rs.rushing and rs.stop_reason) or rs.action or "stopped"))
+        end
+    end
+    if t - st.g_rush_last < GATHER_RETRY_MS then return end
+    g.rush_tries, st.g_rush_last = g.rush_tries + 1, t
+    g.rush_at, g.rush_gap = t, GATHER_RETRY_MS + math.random(0, GATHER_JITTER_MS)
+    core.rusher.rush(map_id)
+    g.state, g.why = "moving", nil
+    log("gather: rush to map " .. tostring(map_id) .. " (try " .. tostring(g.rush_tries) .. ")")
+end
+
+---------------------------------------------------------------- 거래창 시험 (trade window test): put_item / put_meso on Classic?
+local function tt_try(fn, ...)
+    if type(fn) ~= "function" then return { missing = true, ok = false } end       -- the function does not exist on this client
+    local r = { pcall(fn, ...) }
+    if not r[1] then return { raised = true, ok = false, err = tostring(r[2]):sub(1, 160) } end
+    return { ok = r[2] == true, err = r[3] ~= nil and tostring(r[3]):sub(1, 160) or nil }
+end
+
+local function tt_end(s, step, why)
+    s.step, s.done = step, true
+    if why then s.res.reason = { ok = false, err = why } end
+    if type(core.trade) == "table" and type(core.trade.is_open) == "function" and core.trade.is_open() then
+        s.res.cancel = tt_try(core.trade.cancel)                                    -- the test never completes a trade
+    end
+    log("tradetest " .. step .. (why and (": " .. why) or ""))
+end
+
+local function play_tradetest(cmd)
+    if type(core.trade) ~= "table" then return end
+    local s = st.tt
+    if not s or s.id ~= cmd.id then
+        s = { id = cmd.id, step = "start", t0 = now_ms(), res = {}, req_n = 0, req_at = -1e9, open = false }
+        st.tt = s
+    end
+    if s.done then return end
+    local t = now_ms()
+    s.open = core.trade.is_open() and true or false
+    if t - s.t0 > 60000 then return tt_end(s, "timeout", "timeout") end
+    if s.step == "start" then
+        if s.open then s.step = "open"; return end
+        if t - s.req_at < 8000 then return end
+        if s.req_n >= 3 then return tt_end(s, "failed", "trade_not_opened") end
+        s.req_n, s.req_at = s.req_n + 1, t
+        s.res.request = tt_try(core.trade.request, cmd.target)
+        log("tradetest: trade request to " .. tostring(cmd.target) .. " (try " .. tostring(s.req_n) .. ")")
+    elseif s.step == "open" then
+        if not s.open then return tt_end(s, "failed", "trade_closed") end
+        s.res.item = tt_try(core.trade.put_item, cmd.tab, cmd.pos, cmd.count)
+        if cmd.meso and cmd.meso > 0 then s.res.meso = tt_try(core.trade.put_meso, cmd.meso) end
+        s.step, s.wait_at = "check", t
+    elseif s.step == "check" then
+        if t - s.wait_at < 2500 then return end          -- the window answers a moment later
+        tt_end(s, "done")
+    end
+end
+
+local function act(stage)
+    local cmd = st.cmd
+    if not cmd then return end
+    if ROLE == "tower" then return end             -- the tower keeps running: no close, no logout, no account switch, no character work
+    local a = cmd.action
+    if a ~= "finish" then st.finishing = false end
+    if a ~= "switch" then st.sw_sent = nil end
+    if a ~= "gather" and st.g then gather_end() end
+    if a ~= "tradetest" and st.tt and not st.tt.done then tt_end(st.tt, "failed", "stopped") end
+    if a == "finish" then
+        do_finish(cmd)
+    elseif a == "switch" then
+        do_switch(cmd)
+    elseif a == "level" or a == "rest" then
+        if stage == core.stage.LOGIN then play_login(cmd)
+        elseif stage == core.stage.FIELD then play_field(cmd) end
+    elseif a == "gather" then
+        if stage == core.stage.FIELD then play_gather(cmd) end      -- any other stage (loading, login, cash shop): wait
+    elseif a == "tradetest" then
+        if stage == core.stage.FIELD then play_tradetest(cmd) end
+    end
+end
+
+---------------------------------------------------------------- fleet: launch other sessions on this PC
+local function run_ops()
+    if not st.op_cur then
+        if #st.ops == 0 or not due("op", 1100) then return end   -- Violet: 5 requests at once, then 1 per second
+        st.op_cur = table.remove(st.ops, 1)
+        st.op_cur.stage, st.op_cur.t = "start", now_ms()
+    end
+    local o = st.op_cur
+    if now_ms() - o.t > 45000 then return finish_op(false, "controller_timeout") end
+    if o.op == "create" then
+        if o.stage == "start" then
+            log("create op: " .. tostring(o.name or o.login))
+            for _, p in ipairs(core.game_profiles.list() or {}) do        -- already there (e.g. an earlier timeout that went through)
+                if same_name(p.name, o.name or o.login) then
+                    o.new_id = p.id
+                    log("profile already exists: " .. tostring(p.name) .. " id=" .. tostring(p.id) .. " (skipped)")
+                    return finish_op(true)
+                end
+            end
+            o.stage = "mkprofile"
+            local px = o.proxy
+            if px then
+                for _, x in ipairs(core.game_profiles.proxies() or {}) do
+                    if x.ip == px.ip and x.port == px.port then o.proxy_id = x.id break end
+                end
+                if not o.proxy_id then
+                    local opts = { name = px.ip .. ":" .. tostring(px.port), type = px.type or "socks5", ip = px.ip, port = px.port }
+                    if px.user and px.user ~= "" then opts.username, opts.password = px.user, px.pw or "" end
+                    local req, why = core.game_profiles.create_proxy(opts)
+                    if not req then return finish_op(false, why) end
+                    o.stage, o.req = "mkproxy", req
+                    return
+                end
+            end
+        end
+        if o.stage == "mkprofile" then
+            local opts = { email = o.email, password = o.password, name = o.name or o.login, proxy_id = o.proxy_id or 0 }
+            if o.settings and o.settings ~= "" then        -- pin a settings profile (core.profiles) by name
+                local found
+                for _, sp in ipairs(core.profiles.list() or {}) do
+                    if same_name(sp.name, o.settings) then found = sp.id break end
+                end
+                if not found then
+                    local names = {}
+                    for _, sp in ipairs(core.profiles.list() or {}) do names[#names + 1] = '"' .. tostring(sp.name) .. '"' end
+                    log("settings profile \"" .. tostring(o.settings) .. "\" not found; available: " .. table.concat(names, ", "))
+                    return finish_op(false, "settings_profile_not_found", o.settings)
+                end
+                opts.settings_profile_id = found
+            end
+            local req, why = core.game_profiles.create(opts)
+            if not req then return finish_op(false, why) end
+            o.stage, o.req = "creating", req
+        end
+        return
+    end
+    if o.op == "proxy" then
+        local px = o.proxy
+        if o.stage == "start" then
+            o.stage = "setproxy"
+            for _, x in ipairs(core.game_profiles.proxies() or {}) do
+                if x.ip == px.ip and x.port == px.port then o.proxy_id = x.id break end
+            end
+            if not o.proxy_id then
+                local opts = { name = px.ip .. ":" .. tostring(px.port), type = px.type or "socks5", ip = px.ip, port = px.port }
+                if px.user and px.user ~= "" then opts.username, opts.password = px.user, px.pw or "" end
+                local req, why = core.game_profiles.create_proxy(opts)
+                if not req then return finish_op(false, why) end
+                o.stage, o.req = "mkproxy", req
+                return
+            end
+        end
+        if o.stage == "setproxy" then
+            local prof = core.game_profiles.get(o.profile)
+            if prof and prof.running then return finish_op(false, "running") end      -- never under a running game
+            if prof and prof.proxy_id == o.proxy_id then return finish_op(true) end
+            local req, why = core.game_profiles.update(o.profile, { proxy_id = o.proxy_id })
+            if not req then return finish_op(false, why) end
+            o.stage, o.req = "updating", req
+        end
+        return
+    end
+    if o.op == "delete" then
+        if o.stage ~= "start" then return end
+        if core.game_profiles.list() == nil then return finish_op(false, "busy") end   -- no list yet: "missing" would mean nothing
+        local prof = core.game_profiles.get(o.profile)
+        if not prof then return finish_op(false, "not_found") end                 -- already gone (the server treats this as done)
+        if not same_name(prof.name, o.name) then return finish_op(false, "name_mismatch") end   -- the id now belongs to another profile: hands off
+        if prof.running or prof.is_current then return finish_op(false, "running") end
+        local req, why = core.game_profiles.delete(o.profile)
+        if not req then return finish_op(false, why) end
+        o.stage, o.req = "deleting", req
+        return
+    end
+    if o.op == "update" then
+        if o.stage ~= "start" then return end
+        if core.game_profiles.list() == nil then return finish_op(false, "busy") end   -- no list yet: nothing can be checked
+        local prof = core.game_profiles.get(o.profile)
+        if not prof then return finish_op(false, "not_found") end
+        local ch, want, n = {}, o.changes, 0
+        local named = want.name ~= nil and prof.name == (o.after or want.name)       -- the new name is already there (an earlier try went through)
+        if not named and not same_name(prof.name, o.expect) then return finish_op(false, "name_mismatch") end   -- the id is another profile now: hands off
+        if prof.running or prof.is_current then return finish_op(false, "running") end                         -- never under a running game
+        if want.name ~= nil and not named and prof.name ~= want.name then ch.name = want.name; n = n + 1 end
+        if want.proxy_id ~= nil and (prof.proxy_id or 0) ~= want.proxy_id then ch.proxy_id = want.proxy_id; n = n + 1 end
+        if want.settings_profile_id ~= nil and (prof.settings_profile_id or 0) ~= want.settings_profile_id then
+            ch.settings_profile_id = want.settings_profile_id; n = n + 1
+        end
+        if n == 0 then return finish_op(true) end                                    -- everything asked is already in place: nothing is sent
+        local req, why = core.game_profiles.update(o.profile, ch)                    -- only the fields that differ
+        if not req then return finish_op(false, why) end
+        o.stage, o.req = "updating", req
+        return
+    end
+    if o.stage ~= "start" then return end
+    local prof = core.game_profiles.get(o.profile)
+    if prof and prof.running then return finish_op(true) end
+    if o.proxyId and not o.proxy_done and prof and prof.proxy_id ~= o.proxyId then
+        local req, why = core.game_profiles.update(o.profile, { proxy_id = o.proxyId })
+        if not req then return finish_op(false, why) end
+        o.stage, o.req = "proxy", req
+        return
+    end
+    log("launching profile " .. tostring(o.profile) .. (prof and (" (" .. tostring(prof.name) .. ")") or " (not in Violet's list)"))
+    local req, why = core.game_profiles.launch(o.profile)
+    if not req then return finish_op(false, why) end
+    o.stage, o.req = "launch", req
+end
+
+local function flush_outbox()
+    local item = st.outbox[1]
+    if item and report(item) then table.remove(st.outbox, 1) end
+end
+
+---------------------------------------------------------------- main loop
+local function tick(stage)
+    local t = now_ms()
+    if not st.account then
+        if due("identify", 3000) then identify() end
+        if not st.account then
+            log_once("noid", FLEET and "waiting for this game's launcher profile (core.game_profiles.get_current) - start the game from a saved profile"
+                or "waiting for this game's account (core.login.get_accounts) ...", 60000)
+            return
+        end
+    end
+    local again = st.rehello_at ~= nil and t >= st.rehello_at and #st.outbox == 0 and #st.ops == 0 and st.op_cur == nil
+    if not st.sent_hello or t - st.last_hello >= HELLO_MS or again then
+        if send_hello(stage) then st.sent_hello, st.last_hello, st.last_hb, st.rehello_at = true, t, t, nil end
+    elseif #st.outbox > 0 then
+        flush_outbox()
+    elseif t - st.last_hb >= HEARTBEAT_MS then
+        if send_heartbeat(stage) then st.last_hb = t end
+    end
+    if FLEET then run_ops() end
+    act(stage)
+end
+
+function on_tick(stage)
+    -- a callback that raises is removed until reload, so never let an error escape
+    local ok, err = pcall(tick, stage)
+    if not ok then log_once("tick", "error: " .. tostring(err), 10000) end
+end
+
+function on_unload(reason)
+    st.cmd, st.g = nil, nil
+end
