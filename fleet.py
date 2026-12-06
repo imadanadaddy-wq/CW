@@ -217,6 +217,7 @@ class Fleet:
         f.setdefault("webSeen", None)    # last time the browser agent talked to us (reports and 5-second asks)
         f.setdefault("resumedAt", None)  # when a halt was lifted: launches are spread out again from this moment
         first_chain = "proxyQ" not in f
+        f.setdefault("towerPids", [])    # Violet profile ids of games that report role = "tower": never an account, never told to close
         f.setdefault("proxyQ", {})       # "ip:port" -> {"t","until","by","group"}: an account was banned on it; unused until `until`
         f.setdefault("chain", {"autoDelete": False})   # autoDelete: perma-banned profiles are deleted in Violet without asking
         f.setdefault("delQ", {})         # login -> {"t","name","tries","go","err"}: perma-banned Violet profiles waiting to be deleted
@@ -2095,7 +2096,8 @@ class Fleet:
         return {"ok": True}
 
     def _match(self) -> None:
-        profs = self.f["profiles"]
+        tp = set(self.f["towerPids"])
+        profs = [p for p in self.f["profiles"] if p["id"] not in tp]      # the tower's own profile is not an account (also not through its masked name)
         ids = {p["id"] for p in profs}
         taken = {e["profileId"] for e in self.f["roster"].values() if e.get("profileId") in ids}
         by_name, masked = {}, []            # indexed once: a 600 x 600 scan on every hello was the slowest part of a report
@@ -2164,11 +2166,28 @@ class Fleet:
         A worker without a PC number never gets one."""
         return body.get("pc") is not None or body.get("role") == "tower"
 
+    def _tower_pid(self, body: dict) -> None:
+        """A game that says role = "tower" is remembered by its profile id (never an account); a worker file started in that profile later undoes it."""
+        cur = body.get("current")
+        if isinstance(cur, bool) or not isinstance(cur, (int, float)):
+            return
+        cur, tp = int(cur), self.f["towerPids"]
+        if body.get("role") == "tower":
+            if cur not in tp and len(tp) < 20:
+                tp.append(cur)
+        elif cur in tp:
+            tp.remove(cur)
+
+    @staticmethod
+    def _tower_cmd(body: dict, cmd_fn):
+        return (lambda aid: {"action": "idle", "reason": "tower"}) if body.get("role") == "tower" else cmd_fn
+
     def hello(self, body: dict, trusted: bool = True) -> dict:
         """trusted = False: the caller holds only the dashboard token while a separate controller token is configured. It still
         gets its command, but never an op that carries a password (create / proxy)."""
         with self.farm._lock:
             pc = self._ingest(body)
+            self._tower_pid(body)
             profs = []
             for p in (body.get("profiles") or [])[:MAX_PROFILES]:
                 if isinstance(p, dict) and isinstance(p.get("id"), (int, float)):
@@ -2214,7 +2233,7 @@ class Fleet:
             if current is not None:
                 self._note_where(str(current), body, pc, self._now())
                 self._note_tt(str(current), body, self._now())
-            res = self.farm.hello(farm_body, decide=lambda aid: self._gather_cmd(aid, self._decide(aid, pc), body))
+            res = self.farm.hello(farm_body, decide=self._tower_cmd(body, lambda aid: self._gather_cmd(aid, self._decide(aid, pc), body)))
             if current is not None and str(current) in self.farm.s["accounts"]:
                 if pc:
                     self.farm.s["accounts"][str(current)]["pc"] = pc
@@ -2235,7 +2254,7 @@ class Fleet:
             if aid is not None:
                 self._note_where(aid, body, pc, self._now())
                 self._note_tt(aid, body, self._now())
-            res = self.farm.report(body, decide=lambda x: self._gather_cmd(x, self._decide(x, pc), body))
+            res = self.farm.report(body, decide=self._tower_cmd(body, lambda x: self._gather_cmd(x, self._decide(x, pc), body)))
             self._save()
             return self._reply({"cmd": res["cmd"], "ops": self._ops(pc, trusted, self.pm.seen(body, self._now())) if self._gets_ops(body) else []}, body)
 
