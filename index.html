@@ -594,6 +594,7 @@
     <div class="panel" id="gather-box">
       <div class="list-head"><b>집결</b><span class="fkv" id="gather-head"></span></div>
       <div class="farm-row gather-form">
+        <label class="fkv" title="타워 게임이 서 있는 채널 · 맵으로 모여요. 타워가 옮겨가면 따라가요 (타워 스크립트가 ROLE = &quot;tower&quot;, CTL 4 여야 해요)"><input type="checkbox" id="gather-follow"> 타워 따라가기</label>
         <label class="fkv">채널 <input type="number" id="gather-ch" min="1" max="200" step="1" value="38" inputmode="numeric"></label>
         <label class="fkv">맵 ID <input type="number" id="gather-map" min="1" step="1" placeholder="숫자" inputmode="numeric"></label>
         <label class="fkv">메모 <input type="text" id="gather-label" maxlength="60" placeholder="예: 커닝시티 니오라호텔"></label>
@@ -601,10 +602,26 @@
         <button type="button" class="mini" id="gather-stop" title="집결을 풀어요. 각 게임은 다음 신호(약 5초) 때 원래 하던 일로 돌아가요">집결 해제</button>
         <span class="fkv" id="gather-msg"></span>
       </div>
+      <div class="fkv" id="tower-pos" style="margin-top:6px"></div>
       <div id="gather-status"></div>
       <div class="list-head" style="margin-top:14px"><b>지금 위치</b><span class="fkv" id="where-head"></span></div>
       <div id="where-list"></div>
       <p class="fkv" style="margin-bottom:0">맵 ID는 직접 넣어요(이름으로 찾는 기능은 Violet에 없어요). 캐릭터 하나를 원하는 곳에 세워 두면 위 표에서 그 맵 ID를 읽을 수 있어요. 게임마다 0~60초 차이를 두고 이동을 시작해요(요청이 한꺼번에 몰리지 않게). 종료할 차례인 게임은 집결 중에도 그대로 종료돼요.</p>
+    </div>
+    <div class="panel" id="tt-box">
+      <div class="list-head"><b>거래창 시험 (put_item)</b><span class="fkv" id="tt-head"></span></div>
+      <p class="fkv" style="margin-top:0">Classic에서 <code>core.trade.put_item</code> / <code>put_meso</code>가 되는지만 확인해요(문서에는 GMS 전용). 워커가 타워에게 거래를 걸고, 거래창에 아이템을 올려 보고 결과를 알려 준 뒤 <b>거래를 취소</b>해요. 타워는 이 워커의 요청만 자동 수락하고 오퍼는 수락하지 않아서 아무것도 넘어가지 않아요. 워커와 타워가 같은 맵(위 집결)에 있어야 해요.</p>
+      <div class="farm-row gather-form">
+        <label class="fkv">워커 <select id="tt-login"><option value="">(같은 맵의 워커 없음)</option></select></label>
+        <label class="fkv">탭 <select id="tt-tab"><option value="1">1 장비</option><option value="2">2 소비</option><option value="3">3 설치</option><option value="4" selected>4 기타</option><option value="5">5 캐시</option></select></label>
+        <label class="fkv">위치 <input type="number" id="tt-pos" min="1" max="200" step="1" value="1" inputmode="numeric"></label>
+        <label class="fkv">개수 <input type="number" id="tt-count" min="1" max="65535" step="1" value="1" inputmode="numeric"></label>
+        <label class="fkv" title="0이면 메소는 시험하지 않아요">메소 <input type="number" id="tt-meso" min="0" step="1" value="1" inputmode="numeric"></label>
+        <button type="button" id="tt-start" disabled>시험 시작</button>
+        <button type="button" class="mini" id="tt-stop">중단</button>
+        <span class="fkv" id="tt-msg"></span>
+      </div>
+      <div id="tt-result"></div>
     </div>
     <div class="main-lists">
       <div class="panel"><div class="list-head"><b>레벨링 진행</b><span class="fkv" id="lv-head"></span></div><div id="lv-list"></div></div>
@@ -1234,21 +1251,28 @@
   let gatherDirty = false, gatherSeen = null;
   const gatherNum = (id, hi) => { const v = $(id).value.trim(); return /^\d{1,9}$/.test(v) && +v >= 1 && +v <= hi ? +v : null; };
   function gatherCheck() {
+    const follow = $("gather-follow").checked;
+    $("gather-ch").disabled = $("gather-map").disabled = follow;
     const ch = gatherNum("gather-ch", +$("gather-ch").max || 200), mp = gatherNum("gather-map", 999999999);
-    $("gather-start").disabled = ch === null || mp === null;
-    return { ch, mp };
+    $("gather-start").disabled = !follow && (ch === null || mp === null);
+    return { ch, mp, follow };
   }
   function gatherRender(g) {
     if (!g) return;
-    const key = [g.on, g.channel, g.map, g.label].join("|");
-    if (!gatherDirty && gatherSeen !== key && !["gather-ch", "gather-map", "gather-label"].includes((document.activeElement || {}).id)) {
+    const key = [g.on, g.follow, g.channel, g.map, g.label].join("|");
+    if (!gatherDirty && gatherSeen !== key && !["gather-ch", "gather-map", "gather-label", "gather-follow"].includes((document.activeElement || {}).id)) {
       gatherSeen = key;
+      $("gather-follow").checked = !!g.follow;
       $("gather-ch").max = g.chMax; $("gather-ch").value = g.channel; $("gather-map").value = g.map === null ? "" : g.map; $("gather-label").value = g.label || "";
     }
     gatherCheck();
     $("gather-stop").disabled = !g.on;
-    put("gather-head", g.on ? '<span class="c-good">집결 중</span> · 도착 <b>' + g.arrived + "</b> / " + g.total : "꺼짐");
-    put("gather-status", g.on ? '<div class="gather-on"><b class="c-good">집결 중</b><span class="fkv">채널 <b>' + g.channel + "</b> · 맵 <b>" + g.map + "</b>" + (g.label ? " · " + esc(g.label) : "") + " · " + hms(g.t) + " 시작 · 도착 <b>" + g.arrived + "</b> / " + g.total + "</span></div>" : "");
+    const tw = g.tower;
+    put("tower-pos", tw ? "타워: 채널 <b>" + tw.ch + "</b> · 맵 <b>" + tw.map + "</b>" + (tw.mapName ? " (" + esc(tw.mapName) + ")" : "") + (tw.char ? " · " + esc(tw.char) : "") + " · " + (tw.age < 15000 ? "방금" : Math.round(tw.age / 1000) + "초 전")
+      : "타워 위치를 아직 못 받았어요. 타워 스크립트가 ROLE = \"tower\", CTL 4 인지, 타워가 필드에 있는지 확인해 주세요.");
+    put("gather-head", g.on ? '<span class="c-good">집결 중</span>' + (g.follow ? " · 타워 따라가기" : "") + " · 도착 <b>" + g.arrived + "</b> / " + g.total : "꺼짐");
+    put("gather-status", g.on ? '<div class="gather-on"><b class="c-good">집결 중</b><span class="fkv">' + (g.map === null ? "타워 위치를 기다리는 중" : "채널 <b>" + g.channel + "</b> · 맵 <b>" + g.map + "</b>") + (g.follow ? " · 타워 따라가기" : "") + (g.label ? " · " + esc(g.label) : "") + " · " + hms(g.t) + " 시작 · 도착 <b>" + g.arrived + "</b> / " + g.total + "</span></div>" : "");
+    ttRender(g);
     put("where-head", g.n ? "신호가 오는 게임 " + g.n + "개" + (g.n > g.workers.length ? " (앞 " + g.workers.length + "개 표시)" : "") : "");
     put("where-list", g.workers.length ? '<div class="gather-wrap"><table class="fleet-table"><thead><tr><th>계정</th><th>자리</th><th>캐릭터</th><th>채널</th><th>맵 ID</th><th>맵 이름</th>' + (g.on ? "<th>집결</th>" : "") + "</tr></thead><tbody>" +
       g.workers.map((w) => { const s = GATHER_ST[w.st], why = w.why ? (GATHER_WHY[w.why] || w.why) : "";
@@ -1257,12 +1281,14 @@
       : '<div class="fkv">위치를 보내는 게임이 아직 없어요. (필드에 있는 작업 게임만 채널 · 맵을 보내요. 컨트롤러 스크립트가 예전 것이면 새로 넣어야 해요.)</div>');
   }
   ["gather-ch", "gather-map", "gather-label"].forEach((id) => $(id).addEventListener("input", () => { gatherDirty = true; gatherCheck(); }));
+  $("gather-follow").addEventListener("change", () => { gatherDirty = true; gatherCheck(); });
   $("gather-start").addEventListener("click", async () => {
     const v = gatherCheck(), msg = $("gather-msg");
-    if (v.ch === null || v.mp === null) return;
-    if (!confirm("채널 " + v.ch + " · 맵 " + v.mp + " 로 집결할까요?\n필드에 있는 모든 작업 게임이 하던 일을 멈추고 이동해요. 집결 해제를 누를 때까지 그 자리에 있어요.")) return;
+    if (!v.follow && (v.ch === null || v.mp === null)) return;
+    if (!confirm((v.follow ? "타워가 서 있는 곳으로 집결할까요? (타워가 옮겨가면 따라가요)" : "채널 " + v.ch + " · 맵 " + v.mp + " 로 집결할까요?") + "\n필드에 있는 모든 작업 게임이 하던 일을 멈추고 이동해요. 집결 해제를 누를 때까지 그 자리에 있어요.")) return;
     try {
-      const r = await fleetPost("/api/fleet/gather", { action: "start", channel: v.ch, map: v.mp, label: $("gather-label").value.trim() });
+      const r = await fleetPost("/api/fleet/gather", v.follow ? { action: "start", follow: true, label: $("gather-label").value.trim() }
+        : { action: "start", channel: v.ch, map: v.mp, label: $("gather-label").value.trim() });
       gatherDirty = false; gatherSeen = null;
       msg.textContent = r.error ? (r.error === "halt" ? "전체 정지 중이라 시작할 수 없어요." : r.error === "bad channel" ? "채널 번호를 확인해 주세요." : r.error === "bad map" ? "맵 ID를 확인해 주세요." : r.error) : "집결을 시작했어요.";
     } catch (e) { msg.textContent = e.message; }
@@ -1272,6 +1298,47 @@
     const msg = $("gather-msg");
     try { await fleetPost("/api/fleet/gather", { action: "release" }); gatherDirty = false; gatherSeen = null; msg.textContent = "집결을 풀었어요."; } catch (e) { msg.textContent = e.message; }
     setTimeout(() => { msg.textContent = ""; }, 6000);
+  });
+  // ---- 거래창 시험 (put_item) ----
+  const TT_ST = { sent: "명령 보냄", start: "거래 요청 중", open: "거래창 열림", check: "결과 확인 중", done: "끝", failed: "실패", timeout: "시간 초과", stopped: "중단됨", old: "구버전 컨트롤러" };
+  const TT_KEY = { request: "거래 요청", item: "put_item", meso: "put_meso", cancel: "거래 취소", reason: "끝난 이유" };
+  let ttOpts = "";
+  function ttCall(r) {
+    if (!r) return "-";
+    if (r.missing) return '<span class="c-bad">함수가 없어요</span> <span class="fkv">(이 클라이언트에는 없는 API)</span>';
+    if (r.raised) return '<span class="c-bad">오류</span> <span class="fkv">' + esc(r.err || "") + "</span>";
+    return r.ok ? '<span class="c-good">성공</span>' : '<span class="c-warn">거절</span>' + (r.err ? ' <span class="fkv">' + esc(r.err) + "</span>" : "");
+  }
+  function ttRender(g) {
+    const t = g.tradetest, tw = g.tower;
+    const same = tw ? g.workers.filter((w) => w.ch === tw.ch && w.map === tw.map && w.char && w.char !== tw.char) : [];
+    const opts = same.map((w) => w.login).join("|");
+    if (opts !== ttOpts && (document.activeElement || {}).id !== "tt-login") {
+      const cur = $("tt-login").value;
+      ttOpts = opts;
+      $("tt-login").innerHTML = same.length ? same.map((w) => '<option value="' + esc(w.login) + '">' + esc(w.login) + " · " + esc(w.char) + "</option>").join("") : '<option value="">(같은 맵의 워커 없음)</option>';
+      if (same.some((w) => w.login === cur)) $("tt-login").value = cur;
+    }
+    const busy = !!(t && t.on);
+    $("tt-start").disabled = busy || !same.length || !tw;
+    $("tt-stop").disabled = !busy;
+    put("tt-head", busy ? '<span class="c-acc">시험 중</span>' : t ? "마지막: " + (TT_ST[t.st] || esc(t.st)) : "");
+    put("tt-result", t ? '<div class="fkv">' + esc(t.login) + " (" + esc(t.char) + ") → 타워 " + esc(t.target) + " · 탭 " + t.tab + " 위치 " + t.pos + " · " + t.count + "개 · 메소 " + t.meso + " · " + hms(t.t) + " · <b>" + (TT_ST[t.st] || esc(t.st)) + "</b>" + (t.open ? " · 거래창 열림" : "") + "</div>" +
+      "<table class=\"fleet-table\"><tbody>" + Object.keys(TT_KEY).filter((k) => t.res[k]).map((k) => "<tr><td>" + TT_KEY[k] + "</td><td>" + ttCall(t.res[k]) + "</td></tr>").join("") + "</tbody></table>" : '<div class="fkv">아직 시험한 적이 없어요.</div>');
+  }
+  $("tt-start").addEventListener("click", async () => {
+    const msg = $("tt-msg"), login = $("tt-login").value;
+    if (!login) return;
+    if (!confirm(login + " 이(가) 타워에게 거래를 걸고 아이템 올리기를 시험할까요?\n거래는 마지막에 취소돼요. 위치·개수는 그 워커의 가방에서 실제로 있는 칸으로 맞춰 주세요.")) return;
+    try {
+      const r = await fleetPost("/api/fleet/tradetest", { action: "start", login, tab: +$("tt-tab").value, pos: +$("tt-pos").value, count: +$("tt-count").value, meso: +$("tt-meso").value });
+      const E = { halt: "전체 정지 중이라 시작할 수 없어요.", busy: "이미 시험 중이에요.", tower_unknown: "타워 위치를 못 받았어요.", worker_unknown: "워커 위치를 못 받았어요.", not_same_map: "워커와 타워가 같은 맵에 있지 않아요.", "no such account": "그 계정을 못 찾았어요.", "bad tab": "탭 값을 확인해 주세요.", "bad pos": "위치 값을 확인해 주세요.", "bad count": "개수 값을 확인해 주세요.", "bad meso": "메소 값을 확인해 주세요." };
+      msg.textContent = r.error ? (E[r.error] || r.error) : "시험을 시작했어요.";
+    } catch (e) { msg.textContent = e.message; }
+    setTimeout(() => { msg.textContent = ""; }, 6000);
+  });
+  $("tt-stop").addEventListener("click", async () => {
+    try { await fleetPost("/api/fleet/tradetest", { action: "stop" }); } catch (e) { $("tt-msg").textContent = e.message; }
   });
   $("main-refresh").addEventListener("click", async () => {
     const msg = $("main-refresh-msg");

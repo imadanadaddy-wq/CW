@@ -321,6 +321,32 @@ try:
         gv = api("/api/fleet/state?v=main")["gather"]
         check(gv["on"] is False and gv["map"] == 123456789 and pg.input_value("#gather-map") == "123456789" and pg.locator("#gather-stop").is_disabled(), "집결 해제: off, the form keeps the last target")
 
+        # ---- 집결 › 타워 따라가기 + 거래창 시험 ----
+        check("타워 위치를 아직 못 받았어요" in pg.inner_text("#tower-pos") and pg.locator("#tt-start").is_disabled() and pg.locator("#tt-stop").is_disabled(), "타워 따라가기: no tower position yet is said plainly, the trade test cannot start")
+        pg.fill("#gather-map", ""); pg.check("#gather-follow")
+        check(pg.locator("#gather-map").is_disabled() and pg.locator("#gather-ch").is_disabled() and pg.locator("#gather-start").is_enabled(), "타워 따라가기: the channel / map inputs are off and start is enabled without a map id")
+        api("/api/fleet/report", {"pc": 1, "event": "heartbeat", "account": 999, "stage": "FIELD", "charName": "TowerChar", "ctl": 4, "role": "tower", "ch": 38, "map": 103000000, "mapName": "Kerning City"})
+        pg.wait_for_selector("#tower-pos:has-text('TowerChar')", timeout=8000)
+        check("103000000" in pg.inner_text("#tower-pos") and "Kerning City" in pg.inner_text("#tower-pos"), "타워 위치: channel, map id, map name and character are shown")
+        api("/api/fleet/report", {"pc": 1, "event": "heartbeat", "account": 100, "stage": "FIELD", "level": 3, "charName": "Kim", "ctl": 4, "ch": 38, "map": 103000000, "mapName": "Kerning City"})
+        pg.wait_for_selector("#tt-login option[value='user0@mail.com']", state="attached", timeout=8000)
+        check(pg.locator("#tt-start").is_enabled() and "user0@mail.com" in pg.inner_text("#tt-login"), "거래창 시험: a worker on the tower's map is offered and start is enabled")
+        dialogs.clear(); pg.click("#gather-start"); pg.wait_for_selector("#gather-head:has-text('타워 따라가기')", timeout=6000)
+        gv = api("/api/fleet/state?v=main")["gather"]
+        check(len(dialogs) == 1 and "타워" in dialogs[0] and (gv["on"], gv["follow"], gv["channel"], gv["map"]) == (True, True, 38, 103000000), "타워 따라가기 시작: the target is the tower's channel + map")
+        pg.click("#gather-stop"); pg.wait_for_selector("#gather-head:has-text('꺼짐')", timeout=6000)
+        for bad in ({"tab": 9}, {"pos": 0}, {"count": 0}, {"meso": -1}):
+            check("error" in api("/api/fleet/tradetest", {"action": "start", "login": "user0@mail.com", "tab": 4, "pos": 1, "count": 1, "meso": 0, **bad}), f"거래창 시험: the server refuses {bad}")
+        dialogs.clear(); pg.click("#tt-start"); pg.wait_for_selector("#tt-head:has-text('시험 중')", timeout=6000)
+        tv = api("/api/fleet/state?v=main")["gather"]["tradetest"]
+        check(len(dialogs) == 1 and tv["on"] and tv["target"] == "TowerChar" and pg.locator("#tt-stop").is_enabled() and pg.locator("#tt-start").is_disabled(), "거래창 시험 시작: asks once, the test is on, stop is enabled")
+        api("/api/fleet/report", {"pc": 1, "event": "heartbeat", "account": 100, "stage": "FIELD", "level": 3, "charName": "Kim", "ctl": 4, "ch": 38, "map": 103000000,
+                                  "tradetest": {"id": tv["t"], "st": "done", "open": True, "res": {"request": {"ok": True}, "item": {"ok": False, "err": "<i>GMS only</i>"}, "meso": {"missing": True, "ok": False}, "cancel": {"ok": True}}}})
+        pg.wait_for_selector("#tt-result td:has-text('함수가 없어요')", timeout=8000)
+        r = pg.inner_text("#tt-result")
+        check("거절" in r and "GMS only" in r and "성공" in r and pg.locator("#tt-result i").count() == 0 and pg.locator("#tt-start").is_enabled(), "거래창 시험 결과: request / put_item / put_meso / cancel are shown, text is escaped, the test is over")
+        shot(pg, "main-tradetest")
+
         # option B: passwords go to the server ONLY through POST /api/fleet/secrets; nowhere else, never in a URL, never back out
         outside = "".join(b for u, b in sent if not u.endswith("/api/fleet/secrets")) + "".join(urls)
         secret_posts = [b for u, b in sent if u.endswith("/api/fleet/secrets")]

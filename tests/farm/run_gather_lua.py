@@ -129,7 +129,7 @@ check("channel" in states and "moving" in states and states[-1] == "arrived", f"
 g.run(60)
 check(len(g.calls("rushes")) == 1 and len(g.calls("cc")) == 1 and g.W.switches == 0, "standing there for a minute: no more calls, the settings profile is not touched")
 hello = next(b for b in g.bodies() if "profiles" in b or "settingsList" in b)
-check(hello.get("ctl") == 3, "the hello tells the server this controller knows `gather` (ctl 3)")
+check(hello.get("ctl") == 4 and hello.get("role") == "worker", "the hello tells the server this controller knows `gather` + `tradetest` (ctl 4) and its role")
 # a stale list entry (another map) gives no name
 g.W.map_listed = 5
 g.run(6)
@@ -236,7 +236,8 @@ check(g.W.stops == 0 and not g.calls("rushes") and not g.calls("cc"), "without a
 g = Game("tower")
 g.run(120)
 check(not g.calls("cc") and not g.calls("rushes") and g.W.stops == 0 and not g.W.terminated, "ROLE=tower: a gather command changes nothing (no channel change, no rush)")
-check(all("ch" not in b and "map" not in b and "gather" not in b for b in g.bodies()) and len(g.beats()) > 5, "ROLE=tower: sends no position and no gather status")
+check(all("gather" not in b for b in g.bodies()) and len(g.beats()) > 5, "ROLE=tower: sends no gather status")
+check(all(b.get("role") == "tower" for b in g.bodies()) and all(b.get("ch") == 1 and b.get("map") == 100 for b in g.beats()), "ROLE=tower: says role=tower and sends its own channel + map (집결 can follow it)")
 
 # ---- nothing secret or noisy in the log
 g = Game()
