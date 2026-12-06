@@ -70,6 +70,7 @@ GATHER_CH_MAX = 200            # 집결: a channel number above this is a typing
 GATHER_MAP_MAX = 999_999_999   # map ids are 9 digits at most
 GATHER_SPREAD_MS = 60_000      # load spreading: each worker gets the gather command a fixed per-account 0..60 s after the button
 GATHER_CTL = 3                 # controllers from this version on know the `gather` action and report channel / map
+HOLD_MAX_MIN = 60             # 수동 시험: the longest the server may be told not to close games (it ends by itself)
 TRADETEST_CTL = 4              # controllers from this version on know the `tradetest` action; a tower of this version reports its position + role
 TRADETEST_MAX_MS = 90_000      # a trade-window test ends by itself after this long (the worker always cancels the trade at the end)
 WHERE_KEEP_MS = 600_000
@@ -231,6 +232,7 @@ class Fleet:
         self._leave_logged = {}          # (account id, reason) -> when the event log last said why its game was told to close (memory only)
         self._pid_login = None           # (time, {profile id: login}): where a worker without a PC number is placed (memory only)
         self._tower = None               # {"t","pc","ch","map","mapName","char"}: where the tower game (ROLE = "tower") stands (memory only)
+        self._hold_until = 0             # 수동 시험: until when no game is told to close (memory only, ends by itself)
         self._tt = None                  # trade-window test (put_item / put_meso on Classic): one worker, one run (memory only)
         self.hook = None                 # notify.Notifier | None (Discord webhook); set by the server
         self.agent_token = False         # the server has a separate FARM_AGENT_TOKEN: ops that carry passwords go only to its holder
@@ -1509,6 +1511,20 @@ class Fleet:
             out["allow"] = [tt["char"]] if tt and tt["on"] and tt.get("char") else []
         return out
 
+    def hold_set(self, body: dict) -> dict:
+        """수동 시험: for some minutes no game is told to close for not_seated / off_shift / daily_cap (a game started by hand to
+        try a script stays on). Memory only and it ends by itself: rotation needs those closes. The mass-ban stop still closes."""
+        m = self._whole(body.get("minutes"), 0, HOLD_MAX_MIN)
+        if m is None:
+            return {"error": "bad minutes"}
+        now = self._now()
+        self._hold_until = now + m * 60_000 if m else 0
+        self._audit(f"수동 시험 켬: {m}분 동안 종료 명령을 보내지 않아요" if m else "수동 시험 끔")
+        return {"ok": True, "hold": self._hold_left(now)}
+
+    def _hold_left(self, now: int) -> int:
+        return max(0, self._hold_until - now)
+
     def tradetest_set(self, body: dict) -> dict:
         now, tt = self._now(), self._tt
         if body.get("action") == "stop":
@@ -1663,7 +1679,7 @@ class Fleet:
         tower = ({"ch": tw["ch"], "map": tw["map"], "mapName": tw["mapName"], "char": tw["char"], "pc": tw["pc"], "age": now - tw["t"]}
                  if tw and now - tw["t"] < WHERE_KEEP_MS else None)
         return {"on": g["on"], "follow": bool(g.get("follow")), "channel": g["channel"], "map": g["map"], "label": g["label"], "t": g["t"], "chMax": GATHER_CH_MAX,
-                "arrived": arrived, "total": total, "n": len(rows), "workers": rows[:300], "tower": tower, "tradetest": self._tt_view(now)}
+                "arrived": arrived, "total": total, "n": len(rows), "workers": rows[:300], "tower": tower, "tradetest": self._tt_view(now), "hold": self._hold_left(now)}
 
     def _audit(self, msg: str) -> None:
         log = self.f["audit"]
@@ -2421,6 +2437,8 @@ class Fleet:
         stay; an off-shift client closes a fixed per-account delay after its block ended (load spreading: clients whose blocks end
         together, or that all come back after a restart, do not close in the same moment).
         Tower launch mode: never the last client of a PC while a scheduled account still has to be launched (it launches it)."""
+        if self._hold_left(self._now()):
+            return {"action": "idle", "reason": "hold"}
         if LAUNCH_VIA_WEB:
             a = self.farm.s["accounts"].get(aid)
             slot, idx = self._find_member(a["name"]) if a else (None, None)

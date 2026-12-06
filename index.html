@@ -608,6 +608,15 @@
       <div id="where-list"></div>
       <p class="fkv" style="margin-bottom:0">맵 ID는 직접 넣어요(이름으로 찾는 기능은 Violet에 없어요). 캐릭터 하나를 원하는 곳에 세워 두면 위 표에서 그 맵 ID를 읽을 수 있어요. 게임마다 0~60초 차이를 두고 이동을 시작해요(요청이 한꺼번에 몰리지 않게). 종료할 차례인 게임은 집결 중에도 그대로 종료돼요.</p>
     </div>
+    <div class="panel" id="hold-box">
+      <div class="list-head"><b>수동 시험 (종료 보류)</b><span class="fkv" id="hold-head"></span></div>
+      <p class="fkv" style="margin-top:0">손으로 켠 게임에서 워커 스크립트를 시험할 때 써요. 켜 두는 동안 서버가 "자리 없음 · 차례 아님 · 오늘 한도" 이유로 게임을 닫지 않아요. 로테이션이 멈추는 셈이라 시간이 지나면 저절로 꺼져요. 전체 정지는 그대로 닫아요.</p>
+      <div class="farm-row gather-form">
+        <button type="button" id="hold-on">30분 켜기</button>
+        <button type="button" class="mini" id="hold-off">끄기</button>
+        <span class="fkv" id="hold-msg"></span>
+      </div>
+    </div>
     <div class="panel" id="tt-box">
       <div class="list-head"><b>거래창 시험 (put_item)</b><span class="fkv" id="tt-head"></span></div>
       <p class="fkv" style="margin-top:0">Classic에서 <code>core.trade.put_item</code> / <code>put_meso</code>가 되는지만 확인해요(문서에는 GMS 전용). 워커가 타워에게 거래를 걸고, 거래창에 아이템을 올려 보고 결과를 알려 준 뒤 <b>거래를 취소</b>해요. 타워는 이 워커의 요청만 자동 수락하고 오퍼는 수락하지 않아서 아무것도 넘어가지 않아요. 워커와 타워가 같은 맵(위 집결)에 있어야 해요.</p>
@@ -1272,6 +1281,8 @@
       : "타워 위치를 아직 못 받았어요. 타워 스크립트가 ROLE = \"tower\", CTL 4 인지, 타워가 필드에 있는지 확인해 주세요.");
     put("gather-head", g.on ? '<span class="c-good">집결 중</span>' + (g.follow ? " · 타워 따라가기" : "") + " · 도착 <b>" + g.arrived + "</b> / " + g.total : "꺼짐");
     put("gather-status", g.on ? '<div class="gather-on"><b class="c-good">집결 중</b><span class="fkv">' + (g.map === null ? "타워 위치를 기다리는 중" : "채널 <b>" + g.channel + "</b> · 맵 <b>" + g.map + "</b>") + (g.follow ? " · 타워 따라가기" : "") + (g.label ? " · " + esc(g.label) : "") + " · " + hms(g.t) + " 시작 · 도착 <b>" + g.arrived + "</b> / " + g.total + "</span></div>" : "");
+    put("hold-head", g.hold ? '<span class="c-warn">켜짐</span> · ' + Math.ceil(g.hold / 60000) + "분 남음" : "꺼짐");
+    $("hold-off").disabled = !g.hold;
     ttRender(g);
     put("where-head", g.n ? "신호가 오는 게임 " + g.n + "개" + (g.n > g.workers.length ? " (앞 " + g.workers.length + "개 표시)" : "") : "");
     put("where-list", g.workers.length ? '<div class="gather-wrap"><table class="fleet-table"><thead><tr><th>계정</th><th>자리</th><th>캐릭터</th><th>채널</th><th>맵 ID</th><th>맵 이름</th>' + (g.on ? "<th>집결</th>" : "") + "</tr></thead><tbody>" +
@@ -1340,6 +1351,11 @@
   $("tt-stop").addEventListener("click", async () => {
     try { await fleetPost("/api/fleet/tradetest", { action: "stop" }); } catch (e) { $("tt-msg").textContent = e.message; }
   });
+  const holdSet = async (minutes) => {
+    try { await fleetPost("/api/fleet/hold", { minutes }); $("hold-msg").textContent = ""; } catch (e) { $("hold-msg").textContent = e.message; }
+  };
+  $("hold-on").addEventListener("click", () => holdSet(30));
+  $("hold-off").addEventListener("click", () => holdSet(0));
   $("main-refresh").addEventListener("click", async () => {
     const msg = $("main-refresh-msg");
     msg.textContent = "…";

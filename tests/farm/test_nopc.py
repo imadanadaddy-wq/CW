@@ -121,5 +121,29 @@ class TowerIsNoAccount(unittest.TestCase):
         self.assertEqual(fl.f["roster"]["user5@mail.com"]["profileId"], 105)
 
 
+
+class ManualHold(unittest.TestCase):
+    def test_while_on_no_game_is_told_to_close_and_it_ends_by_itself(self):
+        farm, fl, clock, _ = make()
+        w = {"current": 109, "stage": "LOGIN", "classes": ["Hero"], "ctl": 4, "role": "worker"}
+        self.assertEqual(fl.hello(w)["cmd"]["action"], "finish")
+        self.assertEqual(fl.hold_set({"minutes": 30})["hold"], 30 * 60_000)
+        self.assertEqual(fl.hello(w)["cmd"], {"action": "idle", "reason": "hold"})
+        clock.t += 31 * 60_000
+        self.assertEqual(fl.hello(w)["cmd"]["action"], "finish")
+
+    def test_off_and_bad_values_and_the_mass_stop_still_closes(self):
+        farm, fl, clock, _ = make()
+        w = {"current": 109, "stage": "LOGIN", "classes": ["Hero"], "ctl": 4, "role": "worker"}
+        for bad in (61, -1, "x", True, None):
+            self.assertEqual(fl.hold_set({"minutes": bad}), {"error": "bad minutes"})
+        fl.hold_set({"minutes": 30})
+        fl.f["halt"]["on"] = True
+        self.assertEqual(fl.hello(w)["cmd"]["reason"], "halt")
+        fl.f["halt"]["on"] = False
+        self.assertEqual(fl.hold_set({"minutes": 0})["hold"], 0)
+        self.assertEqual(fl.hello(w)["cmd"]["action"], "finish")
+
+
 if __name__ == "__main__":
     unittest.main()
