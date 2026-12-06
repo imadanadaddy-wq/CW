@@ -10,7 +10,8 @@ with open(os.path.join(DATA, "market.json"), "w", encoding="utf-8") as fh:      
         {"n": "Orange Potion", "s": "orange-potion", "k": "Use", "p": 139, "p25": 135, "p75": 140, "sold": 43860, "asks": 601, "ask": 139, "sellers": 835},
         {"n": "Emerald Earrings", "s": "emerald-earrings", "k": "Equips", "p": 9999, "sold": 32188},
         {"n": "Hat Accuracy Scroll: Greater", "k": "Use", "p": 4000, "p25": 3400, "p75": 4999, "sold": 35008},
-        {"n": "<b id=inj>Bold</b>", "k": "Etc", "p": 5, "sold": 1}]}, fh)
+        {"n": "<b id=inj>Bold</b>", "k": "Etc", "p": 5, "sold": 9},
+        {"n": "Joke Price Hat", "k": "Equips", "p": 499999999, "sold": 1}]}, fh)
 env = dict(os.environ, MARKET_URL="", PROXYCHECK_HOST="127.0.0.1", PROXYCHECK_PORT=str(PORT), PROXYCHECK_TOKEN=TOKEN, PROXYCHECK_DATA_DIR=DATA); env.pop("PORT", None); env.pop("FARM_UNLOCK_PATTERN", None)
 srv = subprocess.Popen([sys.executable, "server.py"], cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 for _ in range(50):
@@ -372,15 +373,22 @@ try:
         # ---- 시세: prices copied from a public price file ----
         pg.click('button[data-view="market"]'); pg.wait_for_selector("#mkt-list table")
         rows = [r.inner_text() for r in pg.locator("#mkt-list tbody tr").all()]
-        check(len(rows) == 5 and rows[0].startswith("Iron Ore") and "240" in rows[0] and "222 ~ 250" in rows[0] and "59,415" in rows[0], "시세: the stored prices are listed, most sold first")
+        check(len(rows) == 5 and rows[0].startswith("Emerald Earrings") and "9,999" in rows[0] and rows[1].startswith("Hat Accuracy") and "Joke Price Hat" not in "".join(rows),
+              "시세: the stored prices are listed, the dearest first, items sold fewer than 5 times hidden")
+        iron = next(r for r in rows if r.startswith("Iron Ore"))
+        check("240" in iron and "222 ~ 250" in iron and "59,415" in iron, "시세: price, usual range and sales of an item")
+        pg.uncheck("#mkt-thin"); pg.wait_for_selector("#mkt-list tbody tr:first-child:has-text('Joke Price Hat')")
+        check("5억" in pg.locator("#mkt-list tbody tr").first.inner_text(), "시세: thin items can be shown; big amounts are written in 억 / 만")
+        pg.check("#mkt-thin"); pg.wait_for_selector("#mkt-list tbody tr:first-child:has-text('Emerald')")
         check("maplestory-classic.com" in pg.inner_text("#mkt-src") and pg.locator('#mkt-src a[href="https://maplestory-classic.com/market"][rel~="noopener"]').count() == 1, "시세: the source is named and linked")
         check(pg.locator("#inj").count() == 0 and "<b id=inj>Bold</b>" in pg.inner_text("#mkt-list"), "시세: an item name from the file is shown as text, never as markup")
         pg.fill("#mkt-q", "potion"); pg.wait_for_selector("#mkt-count:text-is('1개')")
         check("Orange Potion" in pg.inner_text("#mkt-list") and "1개" in pg.inner_text("#mkt-count"), "시세: search by name")
         pg.fill("#mkt-q", ""); pg.select_option("#mkt-cat", "Equips"); pg.wait_for_selector("#mkt-list tbody tr:first-child:has-text('Emerald')")
         check("Emerald Earrings" in pg.inner_text("#mkt-list"), "시세: filter by category")
-        pg.select_option("#mkt-cat", ""); pg.wait_for_selector("#mkt-list tbody tr:first-child:has-text('Iron Ore')"); pg.select_option("#mkt-sort", "pd"); pg.wait_for_selector("#mkt-list tbody tr:first-child:has-text('Emerald')")
-        check(True, "시세: sort by price")
+        pg.select_option("#mkt-cat", ""); pg.select_option("#mkt-sort", "sold"); pg.wait_for_selector("#mkt-list tbody tr:first-child:has-text('Iron Ore')")
+        pg.select_option("#mkt-sort", "pd"); pg.wait_for_selector("#mkt-list tbody tr:first-child:has-text('Emerald')")
+        check(True, "시세: the other sort orders work")
         pg.click("#mkt-refresh"); pg.wait_for_selector("#mkt-msg:has-text('꺼져')")
         check(True, "시세: the fetch-now button says the copying is switched off (MARKET_URL empty in this test)")
         # ---- 보유: meso + watched items of the reporting games, with prices ----
@@ -388,12 +396,13 @@ try:
                                   "inv": [{"id": 2040002, "n": 4, "nm": "Hat Accuracy Scroll: Greater"}, {"id": 2040002, "n": 3, "nm": "Hat Accuracy Scroll: Greater"}, {"id": 2000000, "n": 9, "nm": "<i id=inj2>Potion</i>"}]})
         pg.click('button[data-view="wealth"]'); pg.wait_for_selector("#wl-chars tbody tr")
         cards = pg.inner_text("#wl-sum")
-        check("2,000,000" in cards and "28,000" in cards and "2,028,000" in cards, "보유: meso, item value (7 x 4,000) and their sum are shown")
+        check("2,000,000" in cards and "28,000" in cards and "2,028,000" in cards and "200만" in cards and "2.8만" in cards and "203만" in cards,
+              "보유: meso, item value (7 x 4,000) and their sum are shown, in 만 units with the exact number below")
         row = pg.locator('#wl-items tr[data-id="2040002"]').inner_text()
-        check("투구 명중 주문서 10%" in row and "자동" in row and "Hat Accuracy Scroll: Greater" in row and "4,000" in row and "28,000" in row, "보유: the scroll with its Korean label, count, price and value")
-        check(pg.locator("#wl-items tbody tr").count() == 23 and pg.locator("#wl-items tbody tr").first.get_attribute("data-id") == "2040002", "보유: the owner's 23 scrolls are listed, the one worth the most first")
+        check("투구 명중 주문서 10%" in row and "자동" in row and "Hat Accuracy Scroll: Greater" in row and "4,000" in row and "2.8만" in row, "보유: the scroll with its Korean label, count, price and value")
+        check(pg.locator("#wl-items tbody tr").count() == 23 and pg.locator("#wl-items tbody tr").first.get_attribute("data-id") == "2040002", "보유: the owner's 23 scrolls are listed, the dearest first (items without a price last)")
         chars = pg.inner_text("#wl-chars")
-        check("타워" in chars and "Tower" in chars and "투구 명중 주문서 10% ×7" in chars and "켜짐" in chars, "보유: the tower's row with its meso and items")
+        check("타워" in chars and "Tower" in chars and "200만" in chars and "투구 명중 주문서 10% ×7" in chars and "켜짐" in chars, "보유: the tower's row with its meso and items")
         pg.fill("#wl-add", "2000000"); pg.click("#wl-add-btn"); pg.wait_for_selector('#wl-items tr[data-id="2000000"]')
         check(pg.locator("#inj2").count() == 0 and "<i id=inj2>Potion</i>" in pg.inner_text('#wl-items tr[data-id="2000000"]'), "보유: an item added by id shows the remembered name, as text")
         pg.click('#wl-items tr[data-id="2000000"] button[data-act="unwatch"]'); pg.wait_for_selector('#wl-items tr[data-id="2000000"]', state="detached")
