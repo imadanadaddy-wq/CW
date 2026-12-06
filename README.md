@@ -59,7 +59,7 @@ POST /api/proxy-check     {"targets": ["1.2.3.4", "host:port:user:pass"]}
 사이클: NEW/ON 계정 → 랜덤 직업(마법사 계열 제외, 탭에서 변경) 캐릭터 생성 → 직업 프로필 장착 → 목표 레벨(기본 15) → `WAIT` 표시 후 다음 계정으로 전환 → 72시간 뒤 `ON` → 더 돌릴 계정이 없으면 WAIT 계정을 1~3시간(랜덤) 러닝하고 종료.
 
 - API: `/api/farm/*` 전부 `Authorization: Bearer <PROXYCHECK_TOKEN>` 필요. 상태는 `PROXYCHECK_DATA_DIR/farm_state.json` 에 저장되므로 볼륨이 붙어 있으면 재배포해도 유지된다.
-- 설치: `lua/farm_controller.lua` 의 `SERVER`(기본 `https://hcw.up.railway.app`)와 `TOKEN`(= `PROXYCHECK_TOKEN`)을 채워서 Violet 스크립트로 올린다.
+- 설치: `lua/farm_worker.lua`(타워는 `lua/farm_tower.lua`) 의 `SERVER`(기본 `https://hcw.up.railway.app`)와 `TOKEN`(= `PROXYCHECK_TOKEN`)을 채워서 Violet 스크립트로 올린다.
 - 컨트롤러가 서버로 보내는 데이터: 계정 id/이름, 상태, 레벨, 캐릭터명, 직업·프로필·프록시 **이름**뿐(세션 ID는 읽지도 보내지도 않는다). 반대로 서버가 `create` / `proxy` op로 내려주는 비밀번호는 `core.game_profiles`에만 넘기고 로그에 남기지 않는다. 주의: 이 op는 토큰을 가진 요청(`/api/fleet/hello|report`, 생성 PC 번호)에 실려 나가므로, 대시보드 토큰은 계정 비밀번호와 같은 수준으로 지켜야 한다.
 - 사전 조건: 직업별 설정 프로필 이름 = 직업 이름, 모든 직업 프로필에서 컨트롤러 스크립트 켜짐, Auto Login 활성화, 런처에서 저장된 게임 프로필로 실행한 계정, 빈 캐릭터 슬롯.
 - **웹 LAUNCH (Firefox 에이전트)**: 서버가 `/api/fleet/web` 응답의 `launch`에 지금 켤 프로필 `{pc, profile, login}`을 최대 3개 내려준다(그 시각 자리의 계정, 밴·정지 제외, 사이트가 `Active on N`으로 보여주는 실행 중 프로필 제외, 같은 계정은 2분에 한 번). **첫 실행은 항상 이 경로**다(타워의 `core.game_profiles.launch`는 ok를 돌려주고도 게임이 안 떴다 — 그래서 타워는 launch op를 받지 않고 `LAUNCH_VIA_WEB`로 막혀 있다). 에이전트는 `--launch`가 있으면(`run_read.cmd`에 들어 있음) 실제로, 없으면 드라이런(누를 예정만 출력)으로 그 PC 페이지에서 해당 카드의 Launch를 누른다. 카드는 이름(첫 줄)이 `profName`(없으면 로그인 ID, 옛 프로필이면 서버가 찾은 그 카드 이름)과 같은 것만 누른다. 대량 밴 정지 중에는 비어 있다.
@@ -80,7 +80,7 @@ POST /api/proxy-check     {"targets": ["1.2.3.4", "host:port:user:pass"]}
 
 ### DASH: PC · 세션 · 3교대
 
-`lua/farm_controller.lua` 의 `PC_ID` 를 1 이상으로 두면 **PC 모드**가 된다(0이면 위의 단일 클라이언트 전환 방식). 한 클라이언트는 자기 게임 프로필(`core.game_profiles.get_current()`)의 계정 하나만 맡고 계정 전환은 하지 않는다.
+`lua/farm_worker.lua` / `farm_tower.lua` 의 `PC_ID` 를 1 이상으로 두면 **PC 모드**가 된다(0이면 위의 단일 클라이언트 전환 방식). 한 클라이언트는 자기 게임 프로필(`core.game_profiles.get_current()`)의 계정 하나만 맡고 계정 전환은 하지 않는다.
 
 - PC 번호 > 세션(`1-1` … `1-10`) > 세션당 계정 3개. 세션은 한 번에 클라이언트 하나만 돌린다.
 - 화면은 세 탭이다. **MAIN**: 확인 필요 알림 줄, PC 켜짐 / 세션 활성 / 계정 진척도, PC별 카드, 레벨링 진행 · 곧 ON이 되는 계정 · 이벤트 로그(계정별 카드는 없다). 설정은 맨 아래 접힌 칸. **PART**: PC를 고르면 그 PC의 세션이 세로로 늘어서고, 0~24시를 한 칸(1시간)씩 나눈 막대에 교대 1~3이 색으로 나뉜다(자정을 넘는 교대는 양끝에 `←`/`→`). 줄을 누르면 그 세션의 계정 3개가 보인다. **관리**: `계정` / `프록시` / `그룹`.
@@ -115,7 +115,7 @@ POST /api/proxy-check     {"targets": ["1.2.3.4", "host:port:user:pass"]}
 - 로고를 위치 상관없이 연속 5번 클릭하면 열린다(클릭 간격 2.5초 이내). `FARM_UNLOCK_PATTERN=00000` 로 설정한다.
 - 맞으면 서버가 토큰을 돌려주고 브라우저 localStorage(`proxycheck-token`)에 저장한다. 이후 그 브라우저는 바로 열린다. 틀리면 아무 반응이 없다.
 - 전체 5회 실패 시 15분간 잠금(429). 대시보드 본문은 `/api/app`(토큰 필요)에서 내려간다.
-- 헤더의 **토큰 복사** 버튼으로 `lua/farm_controller.lua` 의 `TOKEN` 에 붙여 넣을 값을 얻는다.
+- 헤더의 **토큰 복사** 버튼으로 `lua/farm_worker.lua` · `lua/farm_tower.lua` 의 `TOKEN` 에 붙여 넣을 값을 얻는다.
 - **보안 주의**: 이 저장소는 공개이고 클릭 횟수는 `/`의 페이지 소스에서 보인다. 즉 이 잠금은 주소를 아는 사람을 막지 못한다. 토큰을 얻으면 대시보드 전체를 쓸 수 있고, `FARM_AGENT_TOKEN`이 없으면 프로필 생성 중에 `/api/fleet/hello`로 저장된 계정 비밀번호가 실린 op까지 받을 수 있다. `FARM_AGENT_TOKEN`을 따로 두면 그 op는 컨트롤러 전용 토큰에만 나간다(이 토큰은 `hello`/`report`/`web` 말고는 아무것도 못 연다). 대시보드 자체를 지키려면 잠금을 진짜 비밀번호로 바꿔야 한다.
 - 작은 비밀번호 수준이다(은폐 + 시도 제한). 패턴을 바꾸려면 변수를 바꾸고 재배포한다. 변수를 비우면 잠금 없이 원래 화면으로 돌아간다.
 - 테스트: `python tests/farm/test_unlock.py`
@@ -137,7 +137,8 @@ POST /api/proxy-check     {"targets": ["1.2.3.4", "host:port:user:pass"]}
 서버 변수 `EXPORT_KEY` 를 설정하면 관리 탭의 "저장된 계정 TXT 내보내기"가 `id:비밀번호` 줄로 된 파일을 내려줘요. 키가 없으면 꺼져 있고, 5번 틀리면 15분간 잠겨요. 대시보드 토큰과는 별개의 키예요.
 
 ## 타워 스크립트 설정
-타워(프로필 읽기/수정만 하는 게임)의 `farm_controller.lua`에는 `ROLE = "tower"`로 설정해요. 타워는 서버의 종료/계정 전환/캐릭터 명령을 따르지 않아 서버가 게임을 닫지 않아요. 일반 세션 게임은 기본값 `"worker"` 그대로 둬요.
+Violet에 올리는 스크립트는 역할별로 파일이 나뉘어 있어요: 작업 게임(워커)에는 **`lua/farm_worker.lua`**, 타워(프로필 읽기/수정만 하는 게임)에는 **`lua/farm_tower.lua`**. 두 파일 모두 `TOKEN`과 `PC_ID`만 채우면 되고, `ROLE`은 파일 안에 고정돼 있어서 바꿀 필요가 없어요(타워 파일을 워커 게임에 넣는 실수만 조심). 타워는 서버의 종료/계정 전환/캐릭터/집결 명령을 따르지 않아 서버가 게임을 닫지 않아요.
+두 파일은 `lua/farm_controller.lua`(원본)에서 `python3 lua/make_roles.py`로 만들어요. 코드를 고칠 때는 원본만 고치고 다시 만들어요(`python3 tests/farm/test_roles.py`가 두 파일이 최신인지 확인해요). 원본 `farm_controller.lua`를 Violet에 그대로 올려도 되지만(`ROLE`을 직접 지정), 역할 파일을 쓰는 것을 권해요.
 
 ## 집결 (모든 작업 게임을 한 채널 · 맵으로)
 MAIN의 `집결` 칸에 채널(기본 38)과 **맵 ID(숫자)**를 넣고 `집결 시작`을 누르면, 켜져 있는 작업 게임(`ROLE = "worker"`)이 모두 그 채널 · 맵으로 가서 `집결 해제`를 누를 때까지 머물러요. 타워(`ROLE = "tower"`)는 따르지 않아요.
