@@ -14,6 +14,9 @@ local HEARTBEAT_MS  = 5000
 local HELLO_MS      = 60000
 local HTTP_TIMEOUT  = 15000
 local RETRY_MS      = 10000
+local ROLE          = "worker"                            -- "worker" = a farm session (follows the server's commands, closes when told).
+                                                         -- "tower"  = the game that only reads/edits profiles for the dashboard: it NEVER follows
+                                                         -- finish / switch / level / rest commands, so the server cannot close it. Set "tower" on the tower's script only.
 local CTL           = 2                                   -- what this script can do, told to the server: 2 = knows the `update` op
 -- ================================================================
 -- Data sent to your own CW dashboard (user-approved workflow): account id/name, run state, level, char name,
@@ -640,6 +643,7 @@ end
 local function act(stage)
     local cmd = st.cmd
     if not cmd then return end
+    if ROLE == "tower" then return end             -- the tower keeps running: no close, no logout, no account switch, no character work
     local a = cmd.action
     if a ~= "finish" then st.finishing = false end
     if a ~= "switch" then st.sw_sent = nil end
