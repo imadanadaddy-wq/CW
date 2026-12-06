@@ -14,12 +14,17 @@ local HEARTBEAT_MS  = 5000
 local HELLO_MS      = 60000
 local HTTP_TIMEOUT  = 15000
 local RETRY_MS      = 10000
+local CTL           = 2                                   -- what this script can do, told to the server: 2 = knows the `update` op
 -- ================================================================
 -- Data sent to your own CW dashboard (user-approved workflow): account id/name, run state, level, char name,
 -- class/profile/proxy NAMES. Fleet mode (PC_ID >= 1) also sends the game profile list (id, name, running, proxy id) and the
 -- proxy list (id, name, host, port). Never e-mail, password, proxy login or session id: Violet never exposes them. (The server may send passwords DOWN in a `create` / `proxy` op; they go only to core.game_profiles.create / create_proxy.)
 -- A `delete` op (the site shows a PERMA ban on that profile) is carried out with core.game_profiles.delete, only when the profile of
 -- that id still has the name the server named and no game runs from it.
+-- An `update` op (dashboard: 관리 > 기존 프로필) changes an existing profile's name / proxy / settings profile with
+-- core.game_profiles.update, only the fields that differ, only when the profile of that id still has the name the server saw and no
+-- game runs from it. For that the hello also lists each profile's game and settings profile id, each proxy's managed flag and the
+-- settings profiles with their ids (all from core.game_profiles.list / proxies and core.profiles.list).
 local FLEET = PC_ID >= 1
 local API   = FLEET and "/api/fleet" or "/api/farm"
 
@@ -154,6 +159,7 @@ local st = {
     last_logged = {},
     last_cmd_key = "",
     ops = {}, op_cur = nil, outbox = {},   -- fleet mode: launch requests from the server, results waiting to be reported
+    rehello_at = nil,                      -- after `update` ops: send the profile list again soon, so the server can check the outcome
 }
 
 local function now_ms() return core.get_update_time() end
@@ -223,6 +229,23 @@ local function queue_op(op)
         end
         return
     end
+    if op.op == "update" then          -- the dashboard changes an existing profile: name / proxy / settings profile (no secrets in it)
+        if type(op.id) ~= "number" or type(op.profile) ~= "number" or type(op.expect) ~= "string" then return end
+        local ch, n = {}, 0
+        if type(op.name) == "string" then ch.name = op.name; n = n + 1 end
+        if type(op.proxyId) == "number" then ch.proxy_id = op.proxyId; n = n + 1 end
+        if type(op.settingsId) == "number" then ch.settings_profile_id = op.settingsId; n = n + 1 end
+        if n == 0 then return end
+        if st.op_cur and st.op_cur.op == "update" and st.op_cur.profile == op.profile then return end
+        for _, q in ipairs(st.ops) do
+            if q.op == "update" and q.profile == op.profile then return end
+        end
+        if #st.ops < 20 then
+            st.ops[#st.ops + 1] = { op = "update", id = op.id, profile = op.profile, expect = op.expect, changes = ch,
+                                    after = type(op.after) == "string" and op.after or nil }
+        end
+        return
+    end
     if op.op ~= "launch" or not op.profile then return end
     if st.op_cur and st.op_cur.profile == op.profile then return end
     for _, q in ipairs(st.ops) do
@@ -282,17 +305,22 @@ local function send_hello(stage)
         local plist, xlist = core.game_profiles.list(), core.game_profiles.proxies()   -- nil until Violet has sent them
         if plist then
             profs = {}
-            for _, p in ipairs(plist) do profs[#profs + 1] = { id = p.id, name = p.name, running = p.running, proxyId = p.proxy_id } end
+            for _, p in ipairs(plist) do profs[#profs + 1] = { id = p.id, name = p.name, running = p.running, proxyId = p.proxy_id, game = p.game, settingsId = p.settings_profile_id } end
         end
         if xlist then
             proxies = {}
-            for _, p in ipairs(xlist) do proxies[#proxies + 1] = { id = p.id, name = p.name, ip = p.ip, port = p.port } end
+            for _, p in ipairs(xlist) do proxies[#proxies + 1] = { id = p.id, name = p.name, ip = p.ip, port = p.port, managed = p.managed and true or nil } end
         end
-        for _, p in ipairs(core.profiles.list() or {}) do settings[#settings + 1] = p.name end
+        local slist = {}
+        for _, p in ipairs(core.profiles.list() or {}) do
+            settings[#settings + 1] = p.name
+            slist[#slist + 1] = { id = p.id, name = p.name }
+        end
         local ok, classes = pcall(core.autochar.get_classes)
         local body = {
-            pc = PC_ID, current = st.account.id, profiles = profs, proxies = proxies, settingsProfiles = settings,
-            classes = ok and classes or {}, stage = stage_name(stage),
+            pc = PC_ID, current = st.account.id, profiles = profs, proxies = proxies, settingsProfiles = settings, settingsList = slist,
+            classes = ok and classes or {}, stage = stage_name(stage), ctl = CTL,
+            profilesCut = (plist and plist[1] and plist[1].truncated) and true or nil,   -- Violet cut the list (more than 512)
         }
         local player = (stage == core.stage.FIELD) and core.object_manager.get_local_player() or nil
         if player and player:is_valid() then body.level = player:get_level() end
@@ -316,7 +344,7 @@ local function send_hello(stage)
 end
 
 local function send_heartbeat(stage)
-    local body = { event = "heartbeat", account = st.account.id, stage = stage_name(stage), pc = FLEET and PC_ID or nil }
+    local body = { event = "heartbeat", account = st.account.id, stage = stage_name(stage), pc = FLEET and PC_ID or nil, ctl = FLEET and CTL or nil }
     if stage == core.stage.FIELD then
         local p = core.object_manager.get_local_player()
         if p and p:is_valid() then
@@ -329,7 +357,7 @@ end
 
 local function report(tbl)
     tbl.account = st.account and st.account.id
-    if FLEET then tbl.pc = PC_ID end
+    if FLEET then tbl.pc, tbl.ctl = PC_ID, CTL end
     return post(API .. "/report", tbl)
 end
 
@@ -369,6 +397,15 @@ local function finish_op(ok, err, msg)
                                       error = (not ok) and tostring(err) or nil, message = (not ok) and text or nil }
         return
     end
+    if o and o.op == "update" then
+        local text = msg and tostring(msg):sub(1, 200) or nil
+        if ok then log("updated profile id=" .. tostring(o.profile))
+        else log_once("op", "update of profile id=" .. tostring(o.profile) .. " failed: " .. tostring(err), 5000) end
+        st.outbox[#st.outbox + 1] = { event = "op_result", op = "update", id = o.id, profile = o.profile, ok = ok and true or false,
+                                      error = (not ok) and tostring(err) or nil, message = (not ok) and text or nil }
+        st.rehello_at = now_ms() + 2000        -- Violet's list follows a change within about a second
+        return
+    end
     if o and ok then log("launch ok: profile " .. tostring(o.profile)) end
     if o and not ok then
         -- result.message is Violet's user-safe text (for a banned profile it may carry the reason); keep it short
@@ -392,7 +429,7 @@ function on_game_profile_result(request_id, result)
             end
             return
         end
-        if o.op == "delete" then return finish_op(true) end
+        if o.op == "delete" or o.op == "update" then return finish_op(true) end
         if o.op == "proxy" then
             if o.stage == "mkproxy" then
                 o.stage, o.req, o.proxy_id = "setproxy", nil, result.proxy_id      -- proxy exists now, put it on the profile
@@ -710,6 +747,26 @@ local function run_ops()
         o.stage, o.req = "deleting", req
         return
     end
+    if o.op == "update" then
+        if o.stage ~= "start" then return end
+        if core.game_profiles.list() == nil then return finish_op(false, "busy") end   -- no list yet: nothing can be checked
+        local prof = core.game_profiles.get(o.profile)
+        if not prof then return finish_op(false, "not_found") end
+        local ch, want, n = {}, o.changes, 0
+        local named = want.name ~= nil and prof.name == (o.after or want.name)       -- the new name is already there (an earlier try went through)
+        if not named and not same_name(prof.name, o.expect) then return finish_op(false, "name_mismatch") end   -- the id is another profile now: hands off
+        if prof.running or prof.is_current then return finish_op(false, "running") end                         -- never under a running game
+        if want.name ~= nil and not named and prof.name ~= want.name then ch.name = want.name; n = n + 1 end
+        if want.proxy_id ~= nil and (prof.proxy_id or 0) ~= want.proxy_id then ch.proxy_id = want.proxy_id; n = n + 1 end
+        if want.settings_profile_id ~= nil and (prof.settings_profile_id or 0) ~= want.settings_profile_id then
+            ch.settings_profile_id = want.settings_profile_id; n = n + 1
+        end
+        if n == 0 then return finish_op(true) end                                    -- everything asked is already in place: nothing is sent
+        local req, why = core.game_profiles.update(o.profile, ch)                    -- only the fields that differ
+        if not req then return finish_op(false, why) end
+        o.stage, o.req = "updating", req
+        return
+    end
     if o.stage ~= "start" then return end
     local prof = core.game_profiles.get(o.profile)
     if prof and prof.running then return finish_op(true) end
@@ -741,8 +798,9 @@ local function tick(stage)
             return
         end
     end
-    if not st.sent_hello or t - st.last_hello >= HELLO_MS then
-        if send_hello(stage) then st.sent_hello, st.last_hello, st.last_hb = true, t, t end
+    local again = st.rehello_at ~= nil and t >= st.rehello_at and #st.outbox == 0 and #st.ops == 0 and st.op_cur == nil
+    if not st.sent_hello or t - st.last_hello >= HELLO_MS or again then
+        if send_hello(stage) then st.sent_hello, st.last_hello, st.last_hb, st.rehello_at = true, t, t, nil end
     elseif #st.outbox > 0 then
         flush_outbox()
     elseif t - st.last_hb >= HEARTBEAT_MS then

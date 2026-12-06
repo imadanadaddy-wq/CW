@@ -26,6 +26,8 @@ import secrets
 import time
 from functools import lru_cache
 
+from profmgr import ProfileManager
+
 HOUR = 3_600_000
 DAY = 24 * HOUR
 WEEK = 7 * DAY
@@ -225,6 +227,7 @@ class Fleet:
         self._by_pc = {}                 # pc -> its slots in order
         self._seat = None                # login -> (slot, idx)
         self._loc = {}                   # slot key -> (computed at, valid until, locate() result)
+        self.pm = ProfileManager(self)   # 기존 프로필 관리: rename / proxy / settings profile of existing profiles (memory only)
         if first_chain:                  # state written before the ban chain existed: apply the rule to the bans already known
             old = [x for g in f["groups"] for x in g["accounts"] if (f["roster"].get(x) or {}).get("badSrc") == "web"]
             if old:
@@ -1883,19 +1886,32 @@ class Fleet:
             profs = []
             for p in (body.get("profiles") or [])[:MAX_PROFILES]:
                 if isinstance(p, dict) and isinstance(p.get("id"), (int, float)):
-                    profs.append({"id": int(p["id"]), "name": str(p.get("name") or "")[:120],
-                                  "running": bool(p.get("running")),
-                                  "proxyId": int(p["proxyId"]) if isinstance(p.get("proxyId"), (int, float)) else None})
-            if profs or body.get("profiles") == []:
+                    ent = {"id": int(p["id"]), "name": str(p.get("name") or "")[:120],
+                           "running": bool(p.get("running")),
+                           "proxyId": int(p["proxyId"]) if isinstance(p.get("proxyId"), (int, float)) else None}
+                    if isinstance(p.get("game"), str):                     # "gms" | "classic" (controllers before v2 do not send it)
+                        ent["game"] = p["game"][:20]
+                        ent["settingsId"] = int(p["settingsId"]) if isinstance(p.get("settingsId"), (int, float)) else None
+                    profs.append(ent)
+            got_list = bool(profs or body.get("profiles") == [])
+            if got_list:
                 self.f["profiles"] = profs
+                self.f["profilesCut"] = bool(body.get("profilesCut"))
+            if isinstance(body.get("settingsList"), list):                 # settings profiles with their ids (core.profiles.list)
+                self.f["settingsList"] = [{"id": int(x["id"]), "name": str(x.get("name") or "")[:100]} for x in body["settingsList"][:500]
+                                          if isinstance(x, dict) and isinstance(x.get("id"), (int, float))]
             proxies = []
             for p in (body.get("proxies") or [])[:MAX_PROFILES]:
                 if isinstance(p, dict) and isinstance(p.get("id"), (int, float)):
                     proxies.append({"id": int(p["id"]), "name": str(p.get("name") or "")[:100],
-                                    "ip": str(p.get("ip") or "")[:100], "port": int(p.get("port") or 0)})
+                                    "ip": str(p.get("ip") or "")[:100], "port": int(p.get("port") or 0),
+                                    **({"managed": True} if p.get("managed") is True else {})})    # a Violet proxy: only for its own game account
             if proxies or body.get("proxies") == []:
                 self.f["proxies"] = proxies
             self._match()
+            ctl = self.pm.seen(body, self._now())
+            if got_list and ctl:                                           # (a list from an older controller lacks game / settings ids)
+                self.pm.on_list(self._now())
             self.assign()
             accounts = [{"id": str(e["profileId"]), "name": login} for login, e in self.f["roster"].items()
                         if e.get("profileId") is not None]
@@ -1911,7 +1927,7 @@ class Fleet:
             if current is not None and str(current) in self.farm.s["accounts"]:
                 self.farm.s["accounts"][str(current)]["pc"] = pc
             self._save()
-            return {"cmd": res["cmd"], "ops": self._ops(pc, trusted)}
+            return {"cmd": res["cmd"], "ops": self._ops(pc, trusted, ctl)}
 
     def report(self, body: dict, trusted: bool = True) -> dict:
         with self.farm._lock:
@@ -1924,10 +1940,12 @@ class Fleet:
                 self._op_result(pc, body)
             res = self.farm.report(body, decide=lambda x: self._decide(x, pc))
             self._save()
-            return {"cmd": res["cmd"], "ops": self._ops(pc, trusted)}
+            return {"cmd": res["cmd"], "ops": self._ops(pc, trusted, self.pm.seen(body, self._now()))}
 
     def _op_result(self, pc: int, body: dict) -> None:
         ok = bool(body.get("ok"))
+        if body.get("op") == "update":
+            return self.pm.result(pc, body, self._now())
         if body.get("op") == "proxy":
             login = str(body.get("login") or "")[:120]
             ent = self.f["roster"].get(login)
@@ -2104,7 +2122,7 @@ class Fleet:
                 return p["id"] if not prof or prof.get("proxyId") != p["id"] else None
         return None
 
-    def _ops(self, pc: int, trusted: bool = True) -> list:
+    def _ops(self, pc: int, trusted: bool = True, ctl: bool = False) -> list:
         if self.f["halt"]["on"]:
             return []
         now, ops = self._now(), []
@@ -2136,6 +2154,8 @@ class Fleet:
                 break
         if len(ops) < MAX_OPS:
             ops.extend(self._delete_ops(pc) or ((self._proxy_ops(pc) or self._create_ops(pc)) if trusted else []))
+        if ctl and len(ops) < MAX_OPS:                  # 기존 프로필 관리: only to a controller that knows the `update` op
+            ops.extend(self.pm.ops(now, MAX_OPS - len(ops)))
         return ops
 
     # -------- dashboard
@@ -2288,6 +2308,8 @@ class Fleet:
 
             if view == "attention":
                 out["attention"] = self._attention(now)
+            if view == "profiles":
+                out["pm"] = self.pm.view(now)
 
             if view in ("all", "part"):
                 if view == "part" and not any(p["pc"] == pc_sel for p in pcs):

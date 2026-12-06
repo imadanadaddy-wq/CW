@@ -195,6 +195,21 @@
   .cleanup button b { margin-left: 8px; font-variant-numeric: tabular-nums; }
   .c-bad { color: var(--bad); } .c-warn { color: var(--warn); } .c-dim { color: var(--muted); } .c-good { color: var(--good); } .c-acc { color: var(--accent-2); }
   .undo { display: flex; align-items: center; gap: 12px; background: var(--panel-2); border: 1px solid var(--accent); border-radius: 12px; padding: 8px 14px; margin-bottom: 14px; font-size: 13px; }
+  .pm-wrap { max-height: 58vh; overflow: auto; border: 1px solid var(--panel-2); border-radius: 10px; }
+  .pm-table { margin: 0; white-space: nowrap; } .pm-table thead th { position: sticky; top: 0; background: var(--panel); z-index: 1; color: var(--muted); font-weight: 600; }
+  .pm-table td, .pm-table th { vertical-align: middle; } .pm-table tr.sel td { background: rgba(139, 92, 246, .10); }
+  .pm-table input[type=checkbox], .pm-form input[type=checkbox], .pm-px input[type=checkbox] { width: auto; padding: 0; margin: 0; vertical-align: middle; cursor: pointer; }
+  .pm-table input.pm-in { width: 190px; padding: 2px 8px; border-radius: 6px; font: 12px/1.5 inherit; }
+  .pm-table .nm { max-width: 260px; overflow: hidden; text-overflow: ellipsis; display: inline-block; vertical-align: bottom; font-weight: 600; }
+  .pm-form { display: flex; flex-direction: column; gap: 4px; } .pm-form .fleet-add { margin: 4px 0; min-height: 30px; }
+  .pm-form .fleet-add > label.k { min-width: 108px; margin: 0; color: var(--text); font-size: 13px; cursor: pointer; }
+  .pm-form select, .pm-form input[type=text] { background: var(--panel-2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 4px 10px; font: 12px/1.4 inherit; width: auto; max-width: 320px; }
+  .pm-form input[type=text] { cursor: text; }
+  .pm-px { display: flex; flex-wrap: wrap; gap: 6px; max-height: 150px; overflow: auto; margin: 4px 0 4px 116px; }
+  .pm-px label { margin: 0; background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 2px 9px; font-size: 12px; color: var(--text); cursor: pointer; }
+  .pm-px label.off { opacity: .5; cursor: not-allowed; }
+  .pm-warn { border: 1px solid var(--warn); color: var(--warn); border-radius: 10px; padding: 8px 12px; font-size: 12px; line-height: 1.6; margin: 4px 0 4px 116px; }
+  .pm-err { color: var(--bad); font-size: 12px; line-height: 1.7; }
   .mk-row { display: grid; grid-template-columns: 110px 20px 80px 1fr; gap: 10px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); }
   .mk-n { width: 80px; text-align: center; font: 700 15px/1.4 inherit; padding: 4px 8px; border-radius: 8px; }
   .mk-sum { display: flex; gap: 16px; align-items: center; margin: 14px 0 6px; flex-wrap: wrap; }
@@ -300,6 +315,7 @@
       <button class="pc-chip sel" type="button" data-sub="accounts">계정 <span class="n" id="nav-accounts"></span></button>
       <button class="pc-chip" type="button" data-sub="proxies">프록시 <span class="n" id="nav-proxies"></span></button>
       <button class="pc-chip" type="button" data-sub="groups">그룹 <span class="n" id="nav-groups"></span></button>
+      <button class="pc-chip" type="button" data-sub="profiles">기존 프로필 <span class="n" id="nav-profiles"></span></button>
       <span class="fkv" id="manage-conn" style="margin-left:auto;align-self:center"></span>
     </div>
     <div id="undo-bar"></div>
@@ -397,6 +413,62 @@
         <div class="g-detail" id="group-detail" hidden></div>
       </div>
       <details class="panel" id="audit-box"><summary>변경 기록</summary><div class="farm-log" id="audit-log"></div></details>
+    </section>
+    <section id="sub-profiles" class="stack" hidden>
+      <div class="panel">
+        <div class="list-head"><b>기존 프로필 (Classic)</b><span class="fkv" id="pm-head"></span>
+          <input id="pm-filter" class="findin" type="search" autocomplete="off" placeholder="이름 · 프록시 · 설정 프로필로 찾기" style="margin-left:auto;max-width:280px"></div>
+        <div class="fkv" style="margin-bottom:8px">타워의 컨트롤러가 Violet 공식 Lua SDK로 읽어 온 목록이에요. 이메일·비밀번호는 Violet이 알려 주지 않아서 여기에도 없어요. 이름이 없는 프로필은 Violet이 보여 주는 가린 이메일로 보여요.</div>
+        <div id="pm-note"></div>
+        <div class="pm-wrap"><table class="fleet-table pm-table">
+          <thead><tr><th><input type="checkbox" id="pm-all" aria-label="보이는 프로필 모두 선택"></th><th>ID</th><th>이름</th><th>새 이름 (직접 입력)</th><th>프록시</th><th>설정 프로필</th><th>실행</th><th>결과</th></tr></thead>
+          <tbody id="pm-rows"></tbody>
+        </table></div>
+        <div class="fkv msg" id="pm-empty"></div>
+      </div>
+      <div class="panel pm-form" id="pm-form">
+        <div class="list-head"><b>선택한 프로필 바꾸기</b><span class="fkv" id="pm-sel"></span></div>
+        <div class="fleet-add">
+          <label class="k"><input type="checkbox" id="pm-do-name"> 이름</label>
+          <select id="pm-name-mode" aria-label="이름 방식"><option value="pattern">패턴으로 한 번에</option><option value="each">표의 '새 이름' 칸에 적은 대로</option></select>
+          <span id="pm-pattern-box" style="display:contents">
+            <input id="pm-pattern" type="text" value="A-{n}" maxlength="100" aria-label="이름 패턴" style="width:170px">
+            <label class="fkv" for="pm-start">시작 번호</label><input id="pm-start" type="number" min="0" value="1" style="width:80px">
+            <label class="fkv" for="pm-pad">자릿수</label><input id="pm-pad" type="number" min="0" max="9" value="0" style="width:64px" title="2면 01, 02 … 처럼 0을 채워요">
+            <span class="fkv">{n} 자리에 번호가 들어가요 (목록 순서대로)</span>
+          </span>
+        </div>
+        <div class="fleet-add">
+          <label class="k"><input type="checkbox" id="pm-do-proxy"> 프록시</label>
+          <select id="pm-proxy-mode" aria-label="프록시 방식"><option value="one">프록시 하나를 모두에게</option><option value="share">프로필 N개마다 다음 프록시</option><option value="none">프록시 떼기</option></select>
+          <select id="pm-proxy-one" aria-label="프록시"></select>
+          <span id="pm-share-box" hidden style="display:none"><label class="fkv" for="pm-per" style="display:inline">프로필</label> <input id="pm-per" type="number" min="1" max="10" value="3" style="width:60px"> <span class="fkv">개마다 아래에서 고른 프록시를 목록 순서대로 하나씩</span> <button type="button" id="pm-px-all">쓸 수 있는 것 모두</button> <button type="button" id="pm-px-none">모두 해제</button></span>
+        </div>
+        <div class="pm-px" id="pm-px" hidden></div>
+        <div class="pm-warn" id="pm-px-warn" hidden>주의: 한 프록시를 여러 프로필이 같이 쓰면, 그중 한 계정만 밴돼도 그 프록시가 7일 격리되고 같은 프록시를 쓰는 프로필(그룹)이 모두 멈춰요. 기준은 세션 1개(계정 3개)에 프록시 1개예요.<span id="pm-px-warn2"></span></div>
+        <div class="fleet-add">
+          <label class="k"><input type="checkbox" id="pm-do-set"> 설정 프로필</label>
+          <select id="pm-set" aria-label="설정 프로필"></select>
+        </div>
+        <div class="fleet-add">
+          <button id="pm-preview" type="button">미리보기</button>
+          <button id="pm-apply" class="go" type="button" disabled>적용</button>
+          <span class="fkv">켜져 있는 프로필은 건너뛰어요. Violet 한도(한 번에 5개, 그 뒤 초당 1개)에 맞춰 하나씩 나가요.</span>
+        </div>
+        <div class="fkv msg" id="pm-msg" role="status"></div>
+        <div id="pm-plan"></div>
+      </div>
+      <div class="panel">
+        <div class="list-head"><b>진행 · 결과</b><span class="fkv" id="pm-tally"></span></div>
+        <div class="cleanup">
+          <button type="button" id="pm-retry" disabled>건너뛴 · 실패한 것 다시 시도</button>
+          <button type="button" id="pm-undo" disabled>되돌리기</button>
+          <button type="button" id="pm-cancel" disabled>아직 안 나간 것 취소</button>
+          <button type="button" id="pm-clear" disabled>결과 지우기</button>
+        </div>
+        <div class="fkv msg" id="pm-job-msg" role="status"></div>
+        <div class="fkv">결과는 타워가 다음에 보내는 프로필 목록과 비교해서 정해요(완료 = 목록에 실제로 반영됨). 되돌리기는 이 서버가 켜져 있는 동안 바꾼 프로필을 처음 값으로 돌려놓는 요청을 보내요.</div>
+      </div>
     </section>
   </section>
 
@@ -560,7 +632,8 @@
   }));
   document.querySelectorAll("[data-sub]").forEach((chip) => chip.addEventListener("click", () => {
     document.querySelectorAll("[data-sub]").forEach((o) => o.classList.toggle("sel", o === chip));
-    ["accounts", "proxies", "groups"].forEach((k) => { $("sub-" + k).hidden = chip.dataset.sub !== k; });
+    ["accounts", "proxies", "groups", "profiles"].forEach((k) => { $("sub-" + k).hidden = chip.dataset.sub !== k; });
+    if (chip.dataset.sub === "profiles") fleetRefresh(true);
   }));
 
   // ================= Proxy check =================
@@ -1035,10 +1108,12 @@
     const view = activeView();
     const key = view === "part" ? "part:" + (partSel.pc || "") : view;
     try {
-      const jobs = [getState(key, "v=" + view + (view === "part" && partSel.pc ? "&pc=" + partSel.pc : ""))];
-      if (view === "manage" && groupSel.id != null) jobs.push(getState("group:" + groupSel.id, "v=group&id=" + groupSel.id));
-      const [res, detail] = await Promise.all(jobs);
+      const jobs = [getState(key, "v=" + view + (view === "part" && partSel.pc ? "&pc=" + partSel.pc : "")),
+        view === "manage" && groupSel.id != null ? getState("group:" + groupSel.id, "v=group&id=" + groupSel.id) : null,
+        pmOn() ? getState("profiles", "v=profiles") : null];
+      const [res, detail, pmRes] = await Promise.all(jobs);
       fleet.okAt = Date.now(); fleet.delay = POLL_MS;
+      if (pmRes && pmOn()) { pm.data = pmRes.state.pm; pmRender(); if (pmBusy()) fleet.delay = 2000; }
       setConn("● live · " + hms(fleet.okAt), false);
       if (activeView() === view) {
         if (res.changed || fleet.state !== res.state) { fleet.state = res.state; fleetRender(); }
@@ -1456,6 +1531,173 @@
   });
   $("acct-clean").addEventListener("click", (event) => { const b = event.target.closest("[data-clean]"); if (b) cleanup("accounts", b.dataset.clean); });
   $("proxy-clean").addEventListener("click", (event) => { const b = event.target.closest("[data-clean]"); if (b) cleanup("proxies", b.dataset.clean); });
+
+  // ---- 관리: 기존 프로필 (rename / proxy / settings profile of the Violet profiles that already exist) ----
+  const pm = { data: null, sel: new Set(), edit: {}, px: new Set(), plan: null, planKey: "" };
+  function pmOn() { return activeView() === "manage" && !$("sub-profiles").hidden; }
+  function pmBusy() { const t = (pm.data || {}).tally || {}; return !!(t.queued || t.sent || t.verify); }
+  const PM_ST = { queued: ["대기", "c-dim"], sent: ["보냄", "c-acc"], verify: ["확인 중", "c-acc"], done: ["완료", "c-good"], skipped: ["건너뜀", "c-warn"], failed: ["실패", "c-bad"] };
+  const pmErr = (code) => code ? ((pm.data && pm.data.errKo[code]) || "") : "";
+  function pmShown() {
+    const q = $("pm-filter").value.trim().toLowerCase(), rows = (pm.data && pm.data.rows) || [];
+    return q ? rows.filter((r) => [r.name, r.proxy, r.settings, r.group, r.id].some((v) => v != null && String(v).toLowerCase().includes(q))) : rows;
+  }
+  function pmJobCell(j) {
+    if (!j) return "";
+    const st = PM_ST[j.st] || [j.st, ""], sh = j.show || {};
+    const what = [sh.name != null ? "이름 → " + esc(sh.name) : "", sh.proxy != null ? "프록시 → " + esc(sh.proxy) : "", sh.settings != null ? "설정 → " + esc(sh.settings) : ""].filter(Boolean).join(" · ");
+    return '<span class="' + st[1] + '"><b>' + (j.undo ? "되돌리기 " : "") + st[0] + "</b></span>" + (j.err ? ' <span class="' + st[1] + '" title="' + esc(j.msg || "") + '">' + esc(j.err) + (pmErr(j.err) ? " · " + esc(pmErr(j.err)) : "") + "</span>" : "") + (what ? ' <span class="fkv">' + what + "</span>" : "");
+  }
+  function pmSyncLater() { pending.delete("pm-sync"); schedule("pm-sync", pmSync); }      // always after the rows were redrawn
+  function pmSync() {                        // checkboxes and typed names live outside the drawn HTML, so a redraw never eats them
+    document.querySelectorAll("#pm-rows tr").forEach((tr) => {
+      const id = Number(tr.dataset.id), on = pm.sel.has(id), box = tr.querySelector(".pm-cb"), inp = tr.querySelector(".pm-in");
+      if (box.checked !== on) box.checked = on;
+      tr.classList.toggle("sel", on);
+      if (inp !== document.activeElement && inp.value !== (pm.edit[id] || "")) inp.value = pm.edit[id] || "";
+    });
+    const shown = pmShown();
+    $("pm-all").checked = shown.length > 0 && shown.every((r) => pm.sel.has(r.id));
+    const n = pm.sel.size, run = ((pm.data && pm.data.rows) || []).filter((r) => pm.sel.has(r.id) && r.running).length;
+    $("pm-sel").textContent = n ? n + "개 선택" + (run ? " · 그중 켜져 있는 " + run + "개는 건너뛰어요" : "") : "위 표에서 바꿀 프로필을 골라요";
+  }
+  function pmRender() {
+    const d = pm.data;
+    if (!d) return;
+    const t = d.tower, ids = new Set(d.rows.map((r) => r.id));
+    pm.sel.forEach((id) => { if (!ids.has(id)) pm.sel.delete(id); });
+    put("nav-profiles", String(d.rows.length));
+    put("pm-head", "Classic 프로필 " + d.rows.length + "개 · 켜져 있음 " + d.rows.filter((r) => r.running).length + (t.other ? " · 다른 게임(GMS) 프로필 " + t.other + "개는 보여 주지 않아요" : ""));
+    const notes = [];
+    if (!t.list) notes.push("타워가 아직 프로필 목록을 보내지 않았어요. 타워 게임이 켜져 있고 farm_controller 스크립트(PC_ID 1 이상)가 돌고 있는지 확인해요.");
+    else if (t.noGame && !d.rows.length) notes.push("타워의 farm_controller.lua가 옛 버전이라 프로필의 게임 종류를 보내지 않아요. 저장소의 새 lua/farm_controller.lua로 바꿔 올려 주세요.");
+    if (t.list && t.old) notes.push("지금 보고 중인 컨트롤러가 옛 버전이라 변경 명령을 받지 못해요. 새 farm_controller.lua로 바꾸면 나가요.");
+    else if (t.list && !t.ctl) notes.push("지금 보고 중인 컨트롤러가 없어요. 변경 요청은 타워가 다시 보고할 때 나가요.");
+    if (t.cut) notes.push("Violet이 프로필 목록을 잘라 보냈어요(512개 초과). 이름이 겹치는지 확인할 수 없어 이름 바꾸기는 막혀 있어요.");
+    if (t.halt) notes.push("전체 정지 중이에요. 정지를 풀기 전에는 변경이 나가지 않아요.");
+    put("pm-note", notes.map((n) => '<div class="pm-warn" style="margin:0 0 8px">' + esc(n) + "</div>").join(""));
+    const shown = pmShown();
+    putKeyed("pm-rows", shown.map((r) => [r.id, '<tr data-id="' + r.id + '"><td><input type="checkbox" class="pm-cb" aria-label="선택"></td><td class="fkv">' + r.id + '</td>' +
+      '<td><span class="nm" title="' + esc(r.name) + '">' + esc(r.name) + "</span>" + (r.unnamed ? ' <span class="fkv">(이름 없음)</span>' : "") + (r.group ? ' <span class="pill-o" title="대시보드 그룹의 계정과 연결된 프로필이에요. 이름을 바꾸면 연결도 같이 따라가요.">그룹 ' + esc(r.group) + "</span>" : r.linked ? ' <span class="pill-o" title="대시보드에 등록된 계정과 연결된 프로필이에요.">연결됨</span>' : "") + "</td>" +
+      '<td><input class="pm-in" type="text" maxlength="100" autocomplete="off" spellcheck="false" aria-label="새 이름" placeholder="새 이름"></td>' +
+      "<td>" + (r.proxy ? esc(r.proxy) + (r.managed ? ' <span class="pill-o" title="Violet이 준 프록시예요. 받은 게임 계정의 프로필에만 달 수 있어요.">Violet 프록시</span>' : "") : '<span class="c-dim">없음</span>') + "</td>" +
+      "<td>" + (r.settings ? esc(r.settings) : '<span class="c-dim">지정 안 함</span>') + "</td>" +
+      "<td>" + (r.running ? '<span class="c-good">켜짐</span>' : '<span class="c-dim">꺼짐</span>') + "</td><td>" + pmJobCell(d.job[r.id]) + "</td></tr>"]));
+    put("pm-empty", shown.length ? "" : d.rows.length ? "찾는 프로필이 없어요." : t.list ? "타워가 보고한 Classic 프로필이 없어요." : "");
+    pmSyncLater();
+    // dropdowns: rebuilt only when the reported lists change
+    const ok = d.proxies.filter((x) => !x.managed && !x.blocked);
+    const one = $("pm-proxy-one"), pkey = JSON.stringify(d.proxies);
+    const pxText = (x) => (x.label || "#" + x.id) + (x.name && x.name !== x.label ? " (" + x.name + ")" : "") + " · 사용 " + x.used + (x.managed ? " · Violet 프록시(전용)" : x.blocked === "quarantine" ? " · 격리 중" : x.blocked ? " · 밴 표시" : "");
+    if (one.dataset.key !== pkey) {
+      const keep = one.value;
+      one.innerHTML = '<option value="">(프록시 선택)</option>' + d.proxies.map((x) => '<option value="' + x.id + '"' + (x.managed || x.blocked ? " disabled" : "") + ">" + esc(pxText(x)) + "</option>").join("");
+      one.dataset.key = pkey;
+      if (ok.some((x) => String(x.id) === keep)) one.value = keep;
+      pm.px.forEach((id) => { if (!ok.some((x) => x.id === id)) pm.px.delete(id); });
+    }
+    put("pm-px", d.proxies.length ? d.proxies.map((x) => '<label class="' + (x.managed || x.blocked ? "off" : "") + '" title="' + (x.managed ? "Violet 프록시는 받은 게임 계정의 프로필에만 달 수 있어요 (다른 프로필에 달면 Violet이 managed_proxy로 거부해요)" : x.blocked ? "밴으로 격리 중이거나 밴 표시된 프록시예요" : "") + '"><input type="checkbox" data-px="' + x.id + '"' + (pm.px.has(x.id) ? " checked" : "") + (x.managed || x.blocked ? " disabled" : "") + "> " + esc(pxText(x)) + "</label>").join("") : '<span class="fkv">타워가 보고한 프록시가 없어요. Violet 웹의 Proxies에 먼저 있어야 해요.</span>');
+    const set = $("pm-set"), skey = JSON.stringify(d.settings);
+    if (set.dataset.key !== skey) {
+      const keep = set.value;
+      set.innerHTML = '<option value="">(설정 프로필 선택)</option><option value="0">지정 안 함 (고정 해제)</option>' + d.settings.map((x) => '<option value="' + x.id + '">' + esc(x.name) + "</option>").join("");
+      set.dataset.key = skey;
+      if ([...set.options].some((o) => o.value === keep)) set.value = keep;
+    }
+    const c = d.tally || {}, parts = Object.keys(PM_ST).filter((k) => c[k]).map((k) => PM_ST[k][0] + " " + c[k]);
+    put("pm-tally", parts.length ? parts.join(" · ") : "아직 요청한 변경이 없어요");
+    $("pm-retry").disabled = !(c.skipped || c.failed); $("pm-cancel").disabled = !c.queued;
+    $("pm-clear").disabled = !(c.done || c.skipped || c.failed);
+    $("pm-undo").disabled = !d.undo; $("pm-undo").textContent = d.undo ? "되돌리기 (바꾸기 전 값으로 · " + d.undo + "개)" : "되돌리기";
+    pmFormRender();
+  }
+  function pmFormRender() {
+    const mode = $("pm-proxy-mode").value, share = $("pm-do-proxy").checked && mode === "share";
+    $("pm-pattern-box").style.display = $("pm-name-mode").value === "pattern" ? "contents" : "none";
+    $("pm-proxy-one").style.display = mode === "one" ? "" : "none";
+    $("pm-share-box").hidden = mode !== "share"; $("pm-share-box").style.display = mode === "share" ? "contents" : "none";
+    $("pm-px").hidden = !share;
+    $("pm-px-warn").hidden = !($("pm-do-proxy").checked && mode !== "none");
+    if (pm.plan && pm.planKey !== JSON.stringify(pmBody())) { pm.plan = null; put("pm-plan", ""); }
+    $("pm-apply").disabled = !(pm.plan && !pm.plan.errors.length && pm.plan.counts.change > 0);
+  }
+  function pmBody() {
+    const d = pm.data || { rows: [], proxies: [] }, ids = d.rows.filter((r) => pm.sel.has(r.id)).map((r) => r.id), body = { ids };
+    if ($("pm-do-name").checked) {
+      if ($("pm-name-mode").value === "pattern") body.name = { pattern: $("pm-pattern").value.trim(), start: Math.max(0, Math.floor(Number($("pm-start").value) || 0)), pad: Math.max(0, Math.min(9, Math.floor(Number($("pm-pad").value) || 0))) };
+      else { const each = {}; ids.forEach((id) => { const v = (pm.edit[id] || "").trim(); if (v) each[id] = v; }); body.name = { each }; }
+    }
+    if ($("pm-do-proxy").checked) {
+      const m = $("pm-proxy-mode").value;
+      body.proxy = m === "one" ? { mode: "one", id: $("pm-proxy-one").value === "" ? null : Number($("pm-proxy-one").value) }
+        : m === "share" ? { mode: "share", ids: d.proxies.filter((x) => pm.px.has(x.id)).map((x) => x.id), per: Math.max(1, Math.min(10, Math.floor(Number($("pm-per").value) || 3))) } : { mode: "none" };
+    }
+    if ($("pm-do-set").checked) body.settings = { id: $("pm-set").value === "" ? null : Number($("pm-set").value) };
+    return body;
+  }
+  function pmPlanRender() {
+    const p = pm.plan;
+    if (!p) { put("pm-plan", ""); return; }
+    const byId = {}; p.rows.forEach((r) => { byId[r.id] = r; });
+    const errs = p.errors.map((e) => "<div>" + (e.id != null && byId[e.id] ? "<b>" + esc(byId[e.id].name) + "</b>" + (byId[e.id].set.name != null ? " → " + esc(byId[e.id].set.name) : "") + ": " : "") + esc(e.text) + "</div>").join("");
+    const heavy = (p.heavy || []).map((h) => "<div>" + esc(h.proxy) + " 에 프로필 " + h.n + "개가 몰려요 (한 계정 밴이면 " + h.n + "개가 같이 멈춰요)</div>").join("");
+    const line = (r) => { const sh = r.show || {}, ch = [sh.name != null ? "이름 <b>" + esc(sh.name) + "</b>" : "", sh.proxy != null ? "프록시 <b>" + esc(sh.proxy) + "</b>" : "", sh.settings != null ? "설정 프로필 <b>" + esc(sh.settings) + "</b>" : ""].filter(Boolean).join(" · ");
+      const warn = (r.warn || []).map((w) => w === "relink" ? "대시보드 계정과의 연결도 새 이름으로 따라가요" : w === "group_proxy" ? pmErr("group_proxy") : w).join(" · ");
+      return "<tr><td>" + esc(r.name) + "</td><td>" + (ch ? "→ " + ch : '<span class="c-dim">바뀌는 것 없음</span>') + "</td><td>" + (r.skip ? '<span class="c-warn">건너뜀: ' + esc(r.skip) + " · " + esc(pmErr(r.skip)) + "</span>" : ch ? '<span class="c-good">적용</span>' : "") + (warn ? ' <span class="fkv">' + esc(warn) + "</span>" : "") + "</td></tr>"; };
+    put("pm-plan", '<div class="fkv" style="margin:8px 0"><b>미리보기</b> · 적용 ' + p.counts.change + " · 건너뜀 " + p.counts.skip + " · 그대로 " + p.counts.same + (p.gone ? " · 목록에서 사라진 것 " + p.gone : "") + "</div>" +
+      (errs ? '<div class="pm-err" id="pm-errors">' + errs + "<div>위 문제를 고치기 전에는 적용할 수 없어요.</div></div>" : "") + (heavy ? '<div class="pm-warn" style="margin:6px 0">' + heavy + "</div>" : "") +
+      '<div class="pm-wrap" style="max-height:38vh"><table class="fleet-table pm-table"><thead><tr><th>지금 이름</th><th>바뀌는 내용</th><th>처리</th></tr></thead><tbody>' + p.rows.map(line).join("") + "</tbody></table></div>");
+  }
+  async function pmPreview() {
+    const body = pmBody();
+    if (!body.ids.length) { $("pm-msg").textContent = "먼저 위 표에서 프로필을 골라요."; return null; }
+    try {
+      const r = await farmPost("/api/fleet/profiles", Object.assign({ action: "preview" }, body));
+      pm.plan = r; pm.planKey = JSON.stringify(body);
+      $("pm-msg").textContent = r.errors.length ? "고칠 것이 " + r.errors.length + "개 있어요." : r.counts.change ? "미리보기를 확인하고 적용을 눌러요." : "바뀌는 것이 없어요.";
+      pmPlanRender(); pmFormRender();
+      return r;
+    } catch (e) { $("pm-msg").textContent = e.message; return null; }
+  }
+  $("pm-preview").addEventListener("click", pmPreview);
+  $("pm-apply").addEventListener("click", async () => {
+    const p = pm.plan, body = pmBody();
+    if (!p || pm.planKey !== JSON.stringify(body)) return;
+    const heavy = (p.heavy || []).map((h) => "\n· " + h.proxy + " 에 프로필 " + h.n + "개").join("");
+    if (!confirm("프로필 " + p.counts.change + "개를 바꿀까요?" + (p.counts.skip ? "\n건너뛰는 프로필 " + p.counts.skip + "개 (켜져 있는 것 등)" : "") + (heavy ? "\n\n주의: 한 프록시에 프로필이 몰려요. 한 계정이 밴되면 같이 멈춰요." + heavy : "") + "\n\n타워가 Violet에 하나씩 요청해요. '되돌리기'로 처음 값으로 돌릴 수 있어요.")) return;
+    try {
+      const r = await fleetPost("/api/fleet/profiles", Object.assign({ action: "apply" }, body));
+      if (r.error) { pm.plan = r; pmPlanRender(); pmFormRender(); $("pm-msg").textContent = "적용하지 못했어요. 미리보기를 다시 확인해요."; return; }
+      $("pm-msg").textContent = "요청 " + r.queued + "개를 보냈어요" + (r.skipped ? " · 건너뜀 " + r.skipped + "개 (나중에 '다시 시도')" : "") + ". 결과는 위 표의 '결과' 칸에 나와요.";
+      pm.plan = null; put("pm-plan", ""); pm.edit = {}; pmFormRender(); pmSyncLater();
+    } catch (e) { $("pm-msg").textContent = e.message; }
+  });
+  async function pmJob(action, done, ask) {
+    if (ask && !confirm(ask)) return;
+    try { const r = await fleetPost("/api/fleet/profiles", { action }); $("pm-job-msg").textContent = r.error === "no_list" ? "타워의 프로필 목록이 지금 없어서 할 수 없어요. 타워가 다시 보고한 뒤에 눌러요." : r.error ? "하지 못했어요." : done(r); } catch (e) { $("pm-job-msg").textContent = e.message; }
+  }
+  $("pm-retry").addEventListener("click", () => pmJob("retry", (r) => "다시 요청 " + r.queued + "개" + (r.skipped ? " · 아직 건너뜀 " + r.skipped + "개 (켜져 있음 등)" : "")));
+  $("pm-undo").addEventListener("click", () => pmJob("undo", (r) => "되돌리기 요청 " + r.queued + "개" + (r.skipped ? " · 건너뜀 " + r.skipped + "개 (켜져 있음 등, '다시 시도'로 이어서)" : "") + (r.failed ? " · 실패 " + r.failed + "개" : ""), "이 서버가 켜져 있는 동안 바꾼 프로필을 바꾸기 전 이름 · 프록시 · 설정 프로필로 되돌릴까요?"));
+  $("pm-cancel").addEventListener("click", () => pmJob("cancel", (r) => "아직 안 나간 요청 " + r.cancelled + "개를 취소했어요."));
+  $("pm-clear").addEventListener("click", () => pmJob("clear", (r) => "결과 " + r.cleared + "개를 지웠어요."));
+  $("pm-rows").addEventListener("change", (event) => {
+    const tr = event.target.closest("tr"); if (!tr || !event.target.classList.contains("pm-cb")) return;
+    const id = Number(tr.dataset.id); if (event.target.checked) pm.sel.add(id); else pm.sel.delete(id);
+    pmSync(); pmFormRender();
+  });
+  $("pm-rows").addEventListener("input", (event) => {
+    const tr = event.target.closest("tr"); if (!tr || !event.target.classList.contains("pm-in")) return;
+    const id = Number(tr.dataset.id), v = event.target.value;
+    if (v) { pm.edit[id] = v; if (!pm.sel.has(id)) pm.sel.add(id); $("pm-do-name").checked = true; $("pm-name-mode").value = "each"; } else delete pm.edit[id];
+    pmSync(); pmFormRender();
+  });
+  $("pm-all").addEventListener("change", (event) => { pmShown().forEach((r) => { if (event.target.checked) pm.sel.add(r.id); else pm.sel.delete(r.id); }); pmSync(); pmFormRender(); });
+  $("pm-filter").addEventListener("input", () => { if (pm.data) pmRender(); });
+  $("pm-px").addEventListener("change", (event) => { const id = Number(event.target.dataset.px); if (!id && id !== 0) return; if (event.target.checked) pm.px.add(id); else pm.px.delete(id); pmFormRender(); });
+  $("pm-px-all").addEventListener("click", () => { ((pm.data || {}).proxies || []).forEach((x) => { if (!x.managed && !x.blocked) pm.px.add(x.id); }); if (pm.data) pmRender(); });
+  $("pm-px-none").addEventListener("click", () => { pm.px.clear(); if (pm.data) pmRender(); });
+  $("pm-form").addEventListener("input", pmFormRender);
+  $("pm-form").addEventListener("change", pmFormRender);
 
   // ---- 관리: 그룹 ----
   const SIZES = [10, 3, 1];
