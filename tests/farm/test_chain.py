@@ -490,6 +490,25 @@ class DailyHours(unittest.TestCase):
         fl.report({"pc": 1, "event": "heartbeat", "account": pid, "stage": "FIELD", "level": 3, "charName": "Abc"})
         self.assertLessEqual(a["dayMs"], played)                                    # (0 if that pause crossed 00:00 UTC)
 
+class Export(unittest.TestCase):
+    """Stored accounts leave the server only as "id:pw" lines, only with the separate EXPORT_KEY."""
+
+    def test_export_needs_the_separate_key(self):
+        _, fl, _ = make(accounts=6)
+        self.assertEqual(fl.secrets_export({"key": "x"}, None), {"error": "export_disabled"})       # no EXPORT_KEY configured
+        self.assertEqual(fl.secrets_export({"key": "nope"}, "k1")["error"], "bad_key")
+        out = fl.secrets_export({"key": "k1"}, "k1")
+        self.assertEqual(out["count"], 6)
+        self.assertEqual(out["text"].splitlines(), [f"acc{i}@mail.com:PW{i}" for i in range(6)])
+        self.assertIn("내보내기", fl.f["audit"][-1]["msg"])
+        self.assertNotIn("PW0", json.dumps(fl.f["audit"]))                                          # the audit trail never holds a password
+
+    def test_five_wrong_keys_lock_it(self):
+        _, fl, _ = make(accounts=6)
+        for _ in range(5):
+            self.assertEqual(fl.secrets_export({"key": "bad"}, "k1")["error"], "bad_key")
+        self.assertEqual(fl.secrets_export({"key": "k1"}, "k1")["error"], "locked")                 # even the right key is refused for now
+
 
 class Migration(unittest.TestCase):
     def test_accounts_saved_by_older_versions_get_the_new_keys(self):
