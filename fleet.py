@@ -76,6 +76,8 @@ BOOT_GRACE_MS = 5 * 60_000     # after a server start, games without a seat are 
 HOLD_MAX_MIN = 60             # 수동 시험: the longest the server may be told not to close games (it ends by itself)
 TRADETEST_CTL = 4              # controllers from this version on know the `tradetest` action; a tower of this version reports its position + role
 XFER_CTL = 5                   # controllers from this version on know the `dropxfer` action; they also report x / y, and a tower loots when told to
+XFER_MESO_CTL = 6              # ... and from this one on they can drop meso through the game's own "how many will you drop" window (core.game_ui)
+XFER_MESO_UNIT = 10_000        # meso per drop
 XFER_MAX_MS = 10 * 60_000      # a drop transfer ends by itself after this long
 XFER_MAX_ITEMS = 10            # item ids per transfer
 TRADETEST_MAX_MS = 90_000      # a trade-window test ends by itself after this long (the worker always cancels the trade at the end)
@@ -1607,7 +1609,11 @@ class Fleet:
                 return {"error": "bad items"}
             if n not in items:
                 items.append(n)
-        if not items or len(items) > XFER_MAX_ITEMS:
+        meso = body.get("meso") is True
+        keep = self._whole(body.get("keep") if body.get("keep") is not None else 0, 0, 9_999_999_999_999)
+        if keep is None:
+            return {"error": "bad keep"}
+        if (not items and not meso) or len(items) > XFER_MAX_ITEMS:
             return {"error": "bad items"}
         if self.f["halt"]["on"]:
             return {"error": "halt"}
@@ -1625,8 +1631,8 @@ class Fleet:
             return {"error": "not_same_map"}
         login = self._pc_login(aid) or a["name"]
         self._xfer = {"on": True, "t": now, "aid": aid, "login": login, "char": w["char"], "target": tw["char"], "items": items,
-                      "st": "sent", "why": "", "n": 0, "drops": 0, "end": None}
-        self._audit(f"드롭 이전 시작: {login} → {tw['char']} (아이템 {', '.join(str(i) for i in items)})")
+                      "meso": meso, "keep": keep, "m": 0, "dump": "", "st": "sent", "why": "", "n": 0, "drops": 0, "end": None}
+        self._audit(f"드롭 이전 시작: {login} → {tw['char']} (아이템 {', '.join(str(i) for i in items) or '-'}" + (f" · 메소 {XFER_MESO_UNIT}씩, {keep} 남김" if meso else "") + ")")
         return {"ok": True}
 
     def _xfer_cmd(self, aid: str, cmd: dict, body: dict, now: int):
@@ -1643,7 +1649,7 @@ class Fleet:
             ctl = int(body.get("ctl") or 0)
         except (TypeError, ValueError):
             ctl = 0
-        if ctl < XFER_CTL:
+        if ctl < (XFER_MESO_CTL if x["meso"] else XFER_CTL):
             x.update(on=False, st="old", end=now)
             return None
         tw = self._tower if self._tower and now - self._tower["t"] < ALIVE_MS else None
@@ -1651,7 +1657,7 @@ class Fleet:
             x["st"], x["why"] = "wait", "tower"                # the tower stopped reporting: nothing is dropped where nobody picks it up
             return None
         return {"action": "dropxfer", "id": x["t"], "items": x["items"], "x": tw["x"], "y": tw["y"], "ch": tw["ch"], "map": tw["map"],
-                "allow": self._own_chars(now)}
+                "meso": x["meso"], "unit": XFER_MESO_UNIT, "keep": x["keep"], "allow": self._own_chars(now)}
 
     def _note_xfer(self, aid: str, body: dict, now: int) -> None:
         x, r = self._xfer, body.get("xfer")
@@ -1659,17 +1665,19 @@ class Fleet:
             return
         x["st"] = re.sub(r"[^a-z_]", "", str(r.get("st") or ""))[:20] or x["st"]
         x["why"] = re.sub(r"[\x00-\x1f]", " ", str(r.get("why") or ""))[:60]
-        for key in ("n", "drops"):
-            v = self._whole(r.get(key), 0, 10 ** 9)
+        for key, src in (("n", "n"), ("drops", "drops"), ("m", "meso")):
+            v = self._whole(r.get(src), 0, 10 ** 13)
             if v is not None:
                 x[key] = v
+        if isinstance(r.get("dump"), str) and r["dump"]:            # what the game's windows look like (sent when the meso window was not found)
+            x["dump"] = re.sub(r"[\x00-\x09\x0b-\x1f]", " ", r["dump"])[:4000]
         if x["on"] and x["st"] in ("done", "failed"):
             x.update(on=False, end=now)
-            self._audit(f"드롭 이전 끝: {x['login']} · {x['st']}" + (f" ({x['why']})" if x["why"] else "") + f" · {x['n']}개 / {x['drops']}번")
+            self._audit(f"드롭 이전 끝: {x['login']} · {x['st']}" + (f" ({x['why']})" if x["why"] else "") + f" · 아이템 {x['n']}개 · 메소 {x['m']} / {x['drops']}번")
 
     def _xfer_view(self, now: int):
         x = self._xfer
-        return {k: x[k] for k in ("on", "login", "char", "target", "items", "st", "why", "n", "drops", "t", "end")} if x else None
+        return {k: x[k] for k in ("on", "login", "char", "target", "items", "meso", "keep", "m", "dump", "st", "why", "n", "drops", "t", "end")} if x else None
 
     def hold_set(self, body: dict) -> dict:
         """수동 시험: for some minutes no game is told to close for not_seated / off_shift / daily_cap (a game started by hand to
