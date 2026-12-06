@@ -501,6 +501,7 @@
           <input id="wl-add" class="findin" type="text" autocomplete="off" inputmode="numeric" placeholder="아이템 ID 추가 (쉼표로 여러 개)" style="max-width:280px">
           <button type="button" id="wl-add-btn">추가</button>
           <label class="fkv" title="워커나 타워의 가방에서 이름에 Scroll이 들어간 아이템이 보이면 이 목록에 저절로 들어와요"><input type="checkbox" id="wl-auto" style="width:auto"> 주문서(이름에 Scroll)는 자동으로 추가</label>
+          <label class="fkv">정렬 <select id="wl-sort"><option value="price">비싼 순 (시세)</option><option value="value">평가액 큰 순</option><option value="total">많이 가진 순</option><option value="name">이름 순</option></select></label>
           <span class="fkv" id="wl-msg" role="status"></span>
         </div>
         <div id="wl-items" style="max-height:56vh;overflow:auto;margin-top:8px"></div>
@@ -522,7 +523,8 @@
         <div class="farm-row">
           <input id="mkt-q" class="findin" type="search" autocomplete="off" spellcheck="false" placeholder="아이템 이름으로 찾기 (영문 이름)" style="max-width:320px">
           <label class="fkv">분류 <select id="mkt-cat"><option value="">전체</option></select></label>
-          <label class="fkv">정렬 <select id="mkt-sort"><option value="sold">많이 팔린 순</option><option value="pd">가격 높은 순</option><option value="pa">가격 낮은 순</option><option value="n">이름 순</option></select></label>
+          <label class="fkv">정렬 <select id="mkt-sort"><option value="pd">비싼 순</option><option value="sold">많이 팔린 순</option><option value="pa">싼 순</option><option value="n">이름 순</option></select></label>
+          <label class="fkv" title="몇 번 안 팔린 아이템은 장난 가격이 섞여 있어서 비싼 순으로 보면 맨 위를 차지해요"><input type="checkbox" id="mkt-thin" style="width:auto" checked> 거래 5건 미만 숨기기</label>
           <span class="fkv" id="mkt-count"></span>
         </div>
         <div id="mkt-list" style="max-height:66vh;overflow:auto;margin-top:8px"></div>
@@ -2169,11 +2171,22 @@
 
   // ================= 보유: meso + watched items of every reporting game, with prices =================
   const wlNum = (v) => (v == null ? "-" : Number(v).toLocaleString());
-  const wlKo = (n) => (n >= 1e8 ? (n / 1e8).toFixed(2) + "억" : n >= 1e4 ? Math.round(n / 1e4).toLocaleString() + "만" : "");
+  // meso amounts: 만 / 억 units with three significant digits (1만, 1.55만, 40만, 135만, 1.2억); below 1만 the plain number
+  function manText(v) {
+    const n = Number(v);
+    if (v == null || !isFinite(n)) return "-";
+    const a = Math.abs(n);
+    if (a < 10000) return n.toLocaleString();
+    const cut = (x) => { const ax = Math.abs(x), d = ax >= 100 ? 0 : ax >= 10 ? 1 : 2; return Number(x.toFixed(d)); };
+    if (a < 1e8) { const x = cut(n / 1e4); if (Math.abs(x) < 10000) return x.toLocaleString() + "만"; }
+    return cut(n / 1e8).toLocaleString() + "억";
+  }
+  // ... as a cell: the short form shown, the exact number on hover
+  const man = (v) => (v == null ? "-" : '<span title="' + Number(v).toLocaleString() + ' 메소">' + manText(v) + "</span>");
   function wealthRender() {
     const w = fleet.state && fleet.state.wealth;
     if (!w) return;
-    const card = (label, v, cls, sub) => '<div class="wl-card' + (cls ? " " + cls : "") + '"><span>' + label + "</span><b>" + wlNum(v) + "</b><span>" + (sub || wlKo(v) || "&nbsp;") + "</span></div>";
+    const card = (label, v, cls) => '<div class="wl-card' + (cls ? " " + cls : "") + '"><span>' + label + "</span><b>" + manText(v) + "</b><span>" + wlNum(v) + "</span></div>";
     put("wl-head", w.n ? "게임 " + w.n + "개 · 지금 켜져 있는 것 " + w.live + "개" : "");
     put("wl-sum", card("메소 합계", w.meso.total) + card("타워 메소", w.meso.tower) + card("워커 메소", w.meso.workers) + card("아이템 평가액", w.itemsValue) + card("메소 + 아이템", w.grand, "big"));
     put("wl-note", (w.n ? "" : "아직 보고한 게임이 없어요. 워커 · 타워 스크립트가 v0.5.0 이상이어야 메소와 가방을 보내요.<br>") +
@@ -2184,22 +2197,32 @@
     put("wl-items-head", w.items.length + "개 추적 · 보유 중 " + have + "개 · 이름을 아는 아이템 " + w.names + "개");
     put("wl-items", w.items.length ? '<table class="fleet-table"><thead><tr><th>이름</th><th>게임 안 이름</th><th>ID</th><th class="num">합계</th><th class="num">타워</th><th class="num">워커</th><th class="num" title="이 아이템을 가진 캐릭터 수">보유 캐릭</th>' +
       '<th class="num" title="실제로 팔린 가격의 중앙값 (메소)">시세</th><th class="num" title="팔린 가격의 가운데 절반 (25% ~ 75%)">보통 범위</th><th class="num">평가액</th><th></th></tr></thead><tbody>' +
-      w.items.map((i) => '<tr data-id="' + i.id + '"><td><b>' + (i.ko ? esc(i.ko) : '<span class="c-dim">(이름 없음)</span>') + "</b>" + (i.koAuto ? ' <span class="fkv" title="영문 이름을 정해진 낱말 표로 옮긴 표시용 이름이에요. 게임의 공식 한글 이름이 아니에요.">자동</span>' : "") +
+      wlSorted(w.items).map((i) => '<tr data-id="' + i.id + '"><td><b>' + (i.ko ? esc(i.ko) : '<span class="c-dim">(이름 없음)</span>') + "</b>" + (i.koAuto ? ' <span class="fkv" title="영문 이름을 정해진 낱말 표로 옮긴 표시용 이름이에요. 게임의 공식 한글 이름이 아니에요.">자동</span>' : "") +
         '<button type="button" class="wl-edit" data-act="ko" title="한글 이름 고치기">고치기</button></td><td class="fkv">' + esc(i.en || "-") + '</td><td class="fkv">' + i.id + '</td><td class="num"><b>' + wlNum(i.total) + '</b></td><td class="num">' + wlNum(i.tower) + '</td><td class="num">' + wlNum(i.workers) +
-        '</td><td class="num">' + i.holders + '</td><td class="num">' + (i.price ? wlNum(i.price.p) : '<span class="c-dim">없음</span>') + '</td><td class="num fkv">' + (i.price && i.price.p25 != null && i.price.p75 != null ? wlNum(i.price.p25) + " ~ " + wlNum(i.price.p75) : "-") +
-        '</td><td class="num">' + (i.value == null ? "-" : "<b>" + wlNum(i.value) + "</b>") + '</td><td><button type="button" class="wl-edit" data-act="unwatch" title="이 목록에서 빼요 (이름은 계속 기억해요)">제외</button></td></tr>').join("") + "</tbody></table>"
+        '</td><td class="num">' + i.holders + '</td><td class="num">' + (i.price ? "<b>" + man(i.price.p) + "</b>" : '<span class="c-dim">없음</span>') + '</td><td class="num fkv">' + (i.price && i.price.p25 != null && i.price.p75 != null ? man(i.price.p25) + " ~ " + man(i.price.p75) : "-") +
+        '</td><td class="num">' + (i.value == null ? "-" : "<b>" + man(i.value) + "</b>") + '</td><td><button type="button" class="wl-edit" data-act="unwatch" title="이 목록에서 빼요 (이름은 계속 기억해요)">제외</button></td></tr>').join("") + "</tbody></table>"
       : '<div class="fkv">추적하는 아이템이 없어요. 위 칸에 아이템 ID를 넣어 추가해 주세요.</div>');
     const nameOf = {};
     w.items.forEach((i) => { nameOf[i.id] = i.ko || i.en || String(i.id); });
     put("wl-chars-head", w.n + "개" + (w.n > w.chars.length ? " (앞 " + w.chars.length + "개 표시)" : ""));
     put("wl-chars", w.chars.length ? '<table class="fleet-table"><thead><tr><th>역할</th><th>계정</th><th>캐릭터</th><th class="num">메소</th><th>보유 아이템</th><th class="num">평가액</th><th>상태</th><th></th></tr></thead><tbody>' +
       w.chars.map((c) => { const list = Object.keys(c.items).map((k) => esc(nameOf[k] || k) + " ×" + wlNum(c.items[k]));
-        return '<tr data-aid="' + esc(c.aid) + '"><td>' + (c.role === "tower" ? '<b class="c-acc">타워</b>' : "워커") + "</td><td>" + esc(c.login) + "</td><td>" + esc(c.char || "-") + '</td><td class="num"><b>' + wlNum(c.meso) + "</b></td><td" + (list.length > 4 ? ' title="' + list.join(", ") + '"' : "") + ">" +
+        return '<tr data-aid="' + esc(c.aid) + '"><td>' + (c.role === "tower" ? '<b class="c-acc">타워</b>' : "워커") + "</td><td>" + esc(c.login) + "</td><td>" + esc(c.char || "-") + '</td><td class="num"><b>' + man(c.meso) + "</b></td><td" + (list.length > 4 ? ' title="' + list.join(", ") + '"' : "") + ">" +
           (c.inv ? (list.length ? list.slice(0, 4).join(", ") + (list.length > 4 ? ' <span class="fkv">외 ' + (list.length - 4) + "종</span>" : "") : '<span class="c-dim">없음</span>') : '<span class="c-dim">가방 정보 아직 없음</span>') +
-          '</td><td class="num">' + (c.value ? wlNum(c.value) : "-") + "</td><td>" + (c.live ? '<span class="c-good">켜짐</span>' : '<span class="c-dim">' + fmtDuration(c.age) + " 전</span>") +
+          '</td><td class="num">' + (c.value ? man(c.value) : "-") + "</td><td>" + (c.live ? '<span class="c-good">켜짐</span>' : '<span class="c-dim">' + fmtDuration(c.age) + " 전</span>") +
           '</td><td><button type="button" class="wl-edit" data-act="forget" title="이 게임의 기록을 지워요 (다시 보고하면 다시 생겨요)">지우기</button></td></tr>'; }).join("") + "</tbody></table>"
       : '<div class="fkv">아직 없어요.</div>');
   }
+  // 보유: the dearest item first by default (no price: last); the other orders on request
+  function wlSorted(items) {
+    const how = $("wl-sort").value, px = (i) => (i.price ? i.price.p : -1);
+    const by = { price: (a, b) => px(b) - px(a) || (b.value || 0) - (a.value || 0) || b.total - a.total,
+                 value: (a, b) => (b.value || 0) - (a.value || 0) || b.total - a.total || px(b) - px(a),
+                 total: (a, b) => b.total - a.total || px(b) - px(a),
+                 name: (a, b) => (a.ko || a.en).localeCompare(b.ko || b.en) }[how] || (() => 0);
+    return items.slice().sort((a, b) => by(a, b) || a.id - b.id);
+  }
+  $("wl-sort").addEventListener("change", wealthRender);
   async function wlCall(body, okText) {
     const msg = $("wl-msg");
     try {
@@ -2254,12 +2277,13 @@
     }
     const q = $("mkt-q").value.trim().toLowerCase(), cat = $("mkt-cat").value;
     const by = { sold: (a, b) => (b.sold || 0) - (a.sold || 0), pd: (a, b) => b.p - a.p, pa: (a, b) => a.p - b.p, n: (a, b) => a.n.localeCompare(b.n) }[$("mkt-sort").value];
-    const rows = d.items.filter((i) => (!cat || i.k === cat) && (!q || i.n.toLowerCase().includes(q))).sort(by);
+    const thin = $("mkt-thin").checked;
+    const rows = d.items.filter((i) => (!cat || i.k === cat) && (!q || i.n.toLowerCase().includes(q)) && (!thin || (i.sold || 0) >= 5)).sort(by);
     put("mkt-count", rows.length.toLocaleString() + "개" + (rows.length > 300 ? " (앞 300개만 표시 · 이름이나 분류로 좁혀 주세요)" : ""));
     put("mkt-list", rows.length ? '<table class="fleet-table" style="margin:0;white-space:nowrap"><thead><tr><th>아이템</th><th>분류</th><th title="실제로 팔린 가격의 중앙값 (메소)">가격</th><th title="팔린 가격의 가운데 절반 (25% ~ 75%)">보통 범위</th>' +
       '<th title="원본의 ask 값이에요. 뜻은 그 사이트에 설명이 없어요 (지금 올라온 매물의 보통 가격으로 보여요)">올라온 가격</th><th title="집계된 판매 횟수">팔린 수</th><th title="지금 올라와 있는 매물 수">매물</th><th title="지금 팔고 있는 사람 수">판매자</th><th>마지막 판매</th></tr></thead><tbody>' +
-      rows.slice(0, 300).map((i) => "<tr><td><b>" + esc(i.n) + "</b>" + (i.u ? ' <span class="fkv">' + esc(i.u) + "</span>" : "") + '</td><td class="fkv">' + esc(i.k || "-") + "</td><td><b>" + mktNum(i.p) + "</b></td><td>" +
-        (i.p25 != null && i.p75 != null ? mktNum(i.p25) + " ~ " + mktNum(i.p75) : "-") + "</td><td>" + mktNum(i.ask) + "</td><td>" + mktNum(i.sold) + "</td><td>" + mktNum(i.asks) + "</td><td>" + mktNum(i.sellers) +
+      rows.slice(0, 300).map((i) => "<tr><td><b>" + esc(i.n) + "</b>" + (i.u ? ' <span class="fkv">' + esc(i.u) + "</span>" : "") + '</td><td class="fkv">' + esc(i.k || "-") + "</td><td><b>" + man(i.p) + "</b></td><td>" +
+        (i.p25 != null && i.p75 != null ? man(i.p25) + " ~ " + man(i.p75) : "-") + "</td><td>" + man(i.ask) + "</td><td>" + mktNum(i.sold) + "</td><td>" + mktNum(i.asks) + "</td><td>" + mktNum(i.sellers) +
         '</td><td class="fkv">' + (i.last ? mktAgo(i.last) : "-") + "</td></tr>").join("") + "</tbody></table>"
       : '<div class="fkv">' + (d.count ? "찾는 아이템이 없어요." : d.enabled ? "아직 가격이 없어요. 서버가 켜지고 조금 뒤에 처음 가져와요." : "가격이 없어요.") + "</div>");
   }
@@ -2277,7 +2301,7 @@
     } catch (e) { put("mkt-src", "가격을 불러오지 못했어요: " + esc(e.message)); } finally { mkt.busy = false; }
   }
   document.querySelector('.tab[data-view="market"]').addEventListener("click", mktLoad);
-  ["mkt-q", "mkt-cat", "mkt-sort"].forEach((id) => ["input", "change"].forEach((ev) => $(id).addEventListener(ev, mktRender)));
+  ["mkt-q", "mkt-cat", "mkt-sort", "mkt-thin"].forEach((id) => ["input", "change"].forEach((ev) => $(id).addEventListener(ev, mktRender)));
   $("mkt-refresh").addEventListener("click", async () => {
     const msg = $("mkt-msg");
     try {
