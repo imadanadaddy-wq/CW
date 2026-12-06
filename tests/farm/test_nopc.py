@@ -183,5 +183,36 @@ class LaunchRoundRobin(unittest.TestCase):
         self.assertGreater(most, 1)
 
 
+
+class LaunchAnyProfile(unittest.TestCase):
+    def test_an_existing_profile_is_handed_to_the_agent_for_the_named_pc(self):
+        farm, fl, clock, profs = make()
+        fl.hello({"pc": 1, "role": "tower", "current": 999, "profiles": profs + [{"id": 500, "name": "타워", "running": False}], "proxies": [], "classes": ["Hero"], "stage": "LOGIN", "ctl": 4})
+        self.assertEqual(fl.force_set({"profiles": [500], "pc": 7}), {"error": "unknown pc"})
+        r = fl.force_set({"profiles": [500, 109, 424242], "pc": 2})
+        self.assertEqual((r["queued"], r["skipped"]), (2, ["424242"]))
+        got = fl._take_forced()
+        self.assertEqual([(x["pc"], x["profile"]) for x in got], [(2, "타워"), (2, "user9@mail.com")])
+        self.assertEqual(fl.force_set({"profiles": [500], "pc": 2})["queued"], 1)
+        self.assertEqual(fl.force_set({"profiles": [500], "pc": 2})["queued"], 0)      # already waiting for the agent
+        fl.f["halt"]["on"] = True
+        self.assertEqual(fl.force_set({"profiles": [500], "pc": 2}), {"error": "halt"})
+
+
+class HeldGameGathers(unittest.TestCase):
+    def test_a_game_kept_on_by_the_manual_hold_is_a_gather_target(self):
+        farm, fl, clock, _ = make()
+        fl.hello({"current": 109, "stage": "FIELD", "classes": ["Hero"], "ctl": 4, "role": "worker"})
+        hb = {"event": "heartbeat", "account": 109, "stage": "FIELD", "level": 30, "charName": "T", "ch": 3, "map": 100, "ctl": 4, "role": "worker"}
+        fl.gather_set({"action": "start", "channel": 5, "map": 200})
+        clock.t += 2 * 60_000
+        self.assertEqual(fl.report(dict(hb))["cmd"]["action"], "finish")              # no seat, no hold: closes as before
+        fl.hold_set({"minutes": 30})
+        cmd = fl.report(dict(hb))["cmd"]
+        self.assertEqual((cmd["action"], cmd["channel"], cmd["map"]), ("gather", 5, 200))
+        fl.gather_set({"action": "release"})
+        self.assertEqual(fl.report(dict(hb))["cmd"], {"action": "idle", "reason": "hold"})
+
+
 if __name__ == "__main__":
     unittest.main()

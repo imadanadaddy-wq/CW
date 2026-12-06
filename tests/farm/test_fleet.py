@@ -354,9 +354,18 @@ class Groups(unittest.TestCase):
         self.assertEqual(self.names(fl), ["1-1", "1-2", "2-1", "3-1"])
         self.assertIn("error", fl.group_action({"action": "release", "id": 999}))
         fl.group_action({"action": "clear"})
-        self.assertFalse(fl.f["groupMode"]); self.assertEqual(fl.f["groups"], [])
+        self.assertTrue(fl.f["groupMode"]); self.assertEqual(fl.f["groups"], [])
         self.assertTrue(all(e["proxy"] == "" for e in fl.f["roster"].values()))
-        self.assertEqual(sum(1 for s in fl.f["slots"].values() for m in s["members"] if m), 18)   # back to plain queue seating
+        self.assertEqual(sum(1 for s in fl.f["slots"].values() for m in s["members"] if m), 0)    # deleted groups leave EMPTY seats (no refill from the queue)
+        self.assertEqual(fl.web_launch(), [])
+        old = json.loads(json.dumps(farm.s))                                                     # a store saved by the old rule: mode off, seats refilled
+        old["fleet"]["groupMode"] = False; old["fleet"].pop("groupsUsed")
+        for sl in old["fleet"]["slots"].values():
+            sl["members"] = ["user0@mail.com", None, None]
+        farm2 = FarmStore(None, clock=farm._now); farm2.s = old
+        fl2 = Fleet(farm2)                                                                       # ... is recognised on load by its audit log
+        self.assertTrue(fl2.f["groupMode"])
+        self.assertEqual(sum(1 for s in fl2.f["slots"].values() for m in s["members"] if m), 0)
 
     def test_removed_sessions_reseat_waiting_groups(self):
         farm, fl = self.setup(accounts=12, proxies=4, sessions=2)
