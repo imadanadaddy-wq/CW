@@ -129,7 +129,7 @@ check("channel" in states and "moving" in states and states[-1] == "arrived", f"
 g.run(60)
 check(len(g.calls("rushes")) == 1 and len(g.calls("cc")) == 1 and g.W.switches == 0, "standing there for a minute: no more calls, the settings profile is not touched")
 hello = next(b for b in g.bodies() if "profiles" in b or "settingsList" in b)
-check(hello.get("ctl") == 4 and hello.get("role") == "worker", "the hello tells the server this controller knows `gather` + `tradetest` (ctl 4) and its role")
+check(hello.get("ctl") == 5 and hello.get("role") == "worker", "the hello tells the server this controller knows `gather` + `tradetest` (ctl 5) and its role")
 # a stale list entry (another map) gives no name
 g.W.map_listed = 5
 g.run(6)

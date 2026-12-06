@@ -23,6 +23,7 @@ POST /api/fleet/cleanup|mark|undo|layout   bulk delete (dry run first), ban mark
 POST /api/fleet/chain                ban chain / attention tab: unhold|hold a group, release_proxy, auto_delete, delete_now|delete_cancel (token)
 POST /api/fleet/profiles             existing Violet profiles (game "classic"): preview|apply|retry|undo|clear|cancel a rename / proxy / settings change (token)
 POST /api/fleet/gather               집결: start {channel, map, label} | start {follow: true} (follow the tower) | release - every worker game goes to one channel + map (token)
+POST /api/fleet/xfer                 드롭 이전: start {aid, items:[item ids]} | stop - the worker drops those items on the tower's spot, the tower picks them up (token)
 POST /api/fleet/hold                 수동 시험: {minutes 0..60} - for that long no game is told to close (not_seated / off_shift / daily_cap); 0 = off (token)
 POST /api/fleet/tradetest            거래창 시험: start {login, tab, pos, count, meso} | stop - does core.trade.put_item work on Classic? (the worker cancels the trade; token)
 POST /api/fleet/webhook              Discord webhook: set (write-only URL) | clear | test (token)
@@ -164,7 +165,7 @@ FARM_POST_ROUTES = {"/api/farm/hello", "/api/farm/report", "/api/farm/account", 
 FLEET_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/import", "/api/fleet/pc", "/api/fleet/roster", "/api/fleet/proxies",
                      "/api/fleet/group", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/undo", "/api/fleet/layout", "/api/fleet/web",
                      "/api/fleet/secrets", "/api/fleet/prov", "/api/fleet/halt", "/api/fleet/force", "/api/fleet/chain", "/api/fleet/webhook", "/api/fleet/secrets/export",
-                     "/api/fleet/profiles", "/api/fleet/gather", "/api/fleet/tradetest", "/api/fleet/hold"}
+                     "/api/fleet/profiles", "/api/fleet/gather", "/api/fleet/tradetest", "/api/fleet/hold", "/api/fleet/xfer"}
 AGENT_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/web", "/api/farm/hello", "/api/farm/report"}
 LIST_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/profiles", "/api/fleet/import", "/api/fleet/proxies", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/layout", "/api/fleet/web", "/api/fleet/secrets"}
 
@@ -372,6 +373,8 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                             return self._send(200, fleet.force_set(payload))
                         if path == "/api/fleet/gather":
                             return self._send(200, fleet.gather_set(payload))
+                        if path == "/api/fleet/xfer":
+                            return self._send(200, fleet.xfer_set(payload))
                         if path == "/api/fleet/hold":
                             return self._send(200, fleet.hold_set(payload))
                         if path == "/api/fleet/tradetest":

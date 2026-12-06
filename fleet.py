@@ -75,6 +75,9 @@ GATHER_CTL = 3                 # controllers from this version on know the `gath
 BOOT_GRACE_MS = 5 * 60_000     # after a server start, games without a seat are left alone this long (time to switch 수동 시험 back on)
 HOLD_MAX_MIN = 60             # 수동 시험: the longest the server may be told not to close games (it ends by itself)
 TRADETEST_CTL = 4              # controllers from this version on know the `tradetest` action; a tower of this version reports its position + role
+XFER_CTL = 5                   # controllers from this version on know the `dropxfer` action; they also report x / y, and a tower loots when told to
+XFER_MAX_MS = 10 * 60_000      # a drop transfer ends by itself after this long
+XFER_MAX_ITEMS = 10            # item ids per transfer
 TRADETEST_MAX_MS = 90_000      # a trade-window test ends by itself after this long (the worker always cancels the trade at the end)
 WHERE_KEEP_MS = 600_000
 PID_MAP_TTL_MS = 10_000        # a worker without a PC number is placed by its profile id; the id -> account map is rebuilt at most this often
@@ -237,6 +240,7 @@ class Fleet:
         self._pid_login = None           # (time, {profile id: login}): where a worker without a PC number is placed (memory only)
         self._tower = None               # {"t","pc","ch","map","mapName","char"}: where the tower game (ROLE = "tower") stands (memory only)
         self._hold_until = int(f.get("holdUntil") or 0)     # 수동 시험: until when no game is told to close (saved: a redeploy keeps it; ends by itself)
+        self._xfer = None                # 드롭 이전: one worker drops the named items at the tower's spot, the tower picks them up (memory only)
         self._tt = None                  # trade-window test (put_item / put_meso on Classic): one worker, one run (memory only)
         self.hook = None                 # notify.Notifier | None (Discord webhook); set by the server
         self.agent_token = False         # the server has a separate FARM_AGENT_TOKEN: ops that carry passwords go only to its holder
@@ -1545,7 +1549,7 @@ class Fleet:
         if ch is None or mp is None:
             return
         name, char = body.get("mapName"), body.get("charName")
-        self._tower = {"t": now, "pc": pc, "ch": ch, "map": mp,
+        self._tower = {"t": now, "pc": pc, "ch": ch, "map": mp, "x": self._coord(body.get("x")), "y": self._coord(body.get("y")),
                        "mapName": re.sub(r"[\x00-\x1f]", " ", name)[:60] if isinstance(name, str) and name else None,
                        "char": re.sub(r"[\x00-\x1f]", " ", char)[:64] if isinstance(char, str) and char else None}
         g = self.f["gather"]
@@ -1558,11 +1562,114 @@ class Fleet:
     # One worker next to the tower asks the tower for a trade, tries to put one item (and 1+ mesos) into the open window, reports what the API
     # answered and cancels the trade. The tower only auto-accepts that worker (core.trade.allowlist) and never accepts the offer: nothing is handed over.
     def _reply(self, out: dict, body: dict) -> dict:
-        """The tower also gets the character names it may auto-accept a trade invitation from (only the one being tested)."""
+        """The tower also gets the character names it may auto-accept a trade invitation from (only the one being tested), and
+        "loot" while a drop transfer runs (it picks up what lies at its feet)."""
         if body.get("role") == "tower":
-            tt = self._tt
+            tt, x = self._tt, self._xfer
             out["allow"] = [tt["char"]] if tt and tt["on"] and tt.get("char") else []
+            if x and (x["on"] or self._now() - (x["end"] or 0) < 20_000):      # (a little longer: the last drops are still on the ground)
+                out["loot"] = True
         return out
+
+    # -------- 드롭 이전: a worker stands on the tower's spot and drops the named items; the tower picks them up.
+    # Official SDK only: core.inventory.change_slot_position(tab, pos, 0, count) drops, core.input.loot() picks up, map:get_players()
+    # says who else is on the map. A dropped item can be taken by anyone, so nothing is dropped while a character that is not one of
+    # our own reporting games stands on the map.
+    @staticmethod
+    def _coord(v):
+        return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and -10_000_000 < v < 10_000_000 else None
+
+    def _own_chars(self, now: int) -> list:
+        """Character names of every game that reports to this server right now (workers + tower): the only ones allowed on the map."""
+        names = {w["char"] for w in self._where.values() if w.get("char") and now - w["t"] < ALIVE_MS}
+        if self._tower and self._tower.get("char") and now - self._tower["t"] < ALIVE_MS:
+            names.add(self._tower["char"])
+        return sorted(names)[:300]
+
+    def xfer_set(self, body: dict) -> dict:
+        now, x = self._now(), self._xfer
+        if body.get("action") == "stop":
+            if x and x["on"]:
+                x.update(on=False, st="stopped", end=now)
+                self._audit("드롭 이전 중단")
+            return {"ok": True}
+        if body.get("action") != "start":
+            return {"error": "unknown action"}
+        aid = str(body.get("aid"))
+        a = self.farm.s["accounts"].get(aid)
+        if not a:
+            return {"error": "no such account"}
+        raw = body.get("items") if isinstance(body.get("items"), list) else []
+        items = []
+        for v in raw[:XFER_MAX_ITEMS + 1]:
+            n = self._whole(v, 1, 99_999_999)
+            if n is None:
+                return {"error": "bad items"}
+            if n not in items:
+                items.append(n)
+        if not items or len(items) > XFER_MAX_ITEMS:
+            return {"error": "bad items"}
+        if self.f["halt"]["on"]:
+            return {"error": "halt"}
+        if x and x["on"] and now - x["t"] < XFER_MAX_MS:
+            return {"error": "busy"}
+        tw = self._tower if self._tower and now - self._tower["t"] < ALIVE_MS else None
+        if not tw or not tw.get("char"):
+            return {"error": "tower_unknown"}
+        if tw.get("x") is None or tw.get("y") is None:
+            return {"error": "tower_old"}                     # the tower script is older than CTL 5: it does not say where it stands
+        w = self._where.get(aid)
+        if not w or now - w["t"] >= ALIVE_MS or not w.get("char"):
+            return {"error": "worker_unknown"}
+        if (w["ch"], w["map"]) != (tw["ch"], tw["map"]):
+            return {"error": "not_same_map"}
+        login = self._pc_login(aid) or a["name"]
+        self._xfer = {"on": True, "t": now, "aid": aid, "login": login, "char": w["char"], "target": tw["char"], "items": items,
+                      "st": "sent", "why": "", "n": 0, "drops": 0, "end": None}
+        self._audit(f"드롭 이전 시작: {login} → {tw['char']} (아이템 {', '.join(str(i) for i in items)})")
+        return {"ok": True}
+
+    def _xfer_cmd(self, aid: str, cmd: dict, body: dict, now: int):
+        x = self._xfer
+        if not x or not x["on"] or x["aid"] != aid:
+            return None
+        if now - x["t"] > XFER_MAX_MS:
+            x.update(on=False, st="timeout", end=now)
+            return None
+        held = isinstance(cmd, dict) and cmd.get("action") == "idle" and cmd.get("reason") == "hold"
+        if not isinstance(cmd, dict) or (cmd.get("action") not in ("level", "rest", "gather") and not held) or (body.get("stage") or "") != "FIELD":
+            return None
+        try:
+            ctl = int(body.get("ctl") or 0)
+        except (TypeError, ValueError):
+            ctl = 0
+        if ctl < XFER_CTL:
+            x.update(on=False, st="old", end=now)
+            return None
+        tw = self._tower if self._tower and now - self._tower["t"] < ALIVE_MS else None
+        if not tw or tw.get("x") is None or tw.get("y") is None:
+            x["st"], x["why"] = "wait", "tower"                # the tower stopped reporting: nothing is dropped where nobody picks it up
+            return None
+        return {"action": "dropxfer", "id": x["t"], "items": x["items"], "x": tw["x"], "y": tw["y"], "ch": tw["ch"], "map": tw["map"],
+                "allow": self._own_chars(now)}
+
+    def _note_xfer(self, aid: str, body: dict, now: int) -> None:
+        x, r = self._xfer, body.get("xfer")
+        if not x or x["aid"] != aid or not isinstance(r, dict) or r.get("id") != x["t"]:
+            return
+        x["st"] = re.sub(r"[^a-z_]", "", str(r.get("st") or ""))[:20] or x["st"]
+        x["why"] = re.sub(r"[\x00-\x1f]", " ", str(r.get("why") or ""))[:60]
+        for key in ("n", "drops"):
+            v = self._whole(r.get(key), 0, 10 ** 9)
+            if v is not None:
+                x[key] = v
+        if x["on"] and x["st"] in ("done", "failed"):
+            x.update(on=False, end=now)
+            self._audit(f"드롭 이전 끝: {x['login']} · {x['st']}" + (f" ({x['why']})" if x["why"] else "") + f" · {x['n']}개 / {x['drops']}번")
+
+    def _xfer_view(self, now: int):
+        x = self._xfer
+        return {k: x[k] for k in ("on", "login", "char", "target", "items", "st", "why", "n", "drops", "t", "end")} if x else None
 
     def hold_set(self, body: dict) -> dict:
         """수동 시험: for some minutes no game is told to close for not_seated / off_shift / daily_cap (a game started by hand to
@@ -1678,6 +1785,9 @@ class Fleet:
         if test is not None:                             # the worker under a trade-window test stays where it is
             self._gst.pop(aid, None)
             return test
+        xf = self._xfer_cmd(aid, cmd, body, now)
+        if xf is not None:                               # 드롭 이전: the worker stands on the tower's spot and drops
+            return xf
         held = isinstance(cmd, dict) and cmd.get("action") == "idle" and cmd.get("reason") == "hold"    # 수동 시험: a game started by hand
         if not g["on"] or g.get("map") is None or a is None or not isinstance(cmd, dict) or (cmd.get("action") not in ("level", "rest") and not held):
             self._gst.pop(aid, None)
@@ -1745,7 +1855,7 @@ class Fleet:
         tower = ({"ch": tw["ch"], "map": tw["map"], "mapName": tw["mapName"], "char": tw["char"], "pc": tw["pc"], "age": now - tw["t"]}
                  if tw and now - tw["t"] < WHERE_KEEP_MS else None)
         return {"on": g["on"], "follow": bool(g.get("follow")), "channel": g["channel"], "map": g["map"], "label": g["label"], "t": g["t"], "chMax": GATHER_CH_MAX,
-                "arrived": arrived, "total": total, "n": len(rows), "workers": rows[:300], "tower": tower, "tradetest": self._tt_view(now), "hold": self._hold_left(now)}
+                "arrived": arrived, "total": total, "n": len(rows), "workers": rows[:300], "tower": tower, "tradetest": self._tt_view(now), "xfer": self._xfer_view(now), "hold": self._hold_left(now)}
 
     def _audit(self, msg: str) -> None:
         log = self.f["audit"]
@@ -2314,6 +2424,7 @@ class Fleet:
             if current is not None:
                 self._note_where(str(current), body, pc, self._now())
                 self._note_tt(str(current), body, self._now())
+                self._note_xfer(str(current), body, self._now())
             res = self.farm.hello(farm_body, decide=self._tower_cmd(body, lambda aid: self._gather_cmd(aid, self._decide(aid, pc), body)))
             if current is not None and str(current) in self.farm.s["accounts"]:
                 if pc:
@@ -2335,6 +2446,7 @@ class Fleet:
             if aid is not None:
                 self._note_where(aid, body, pc, self._now())
                 self._note_tt(aid, body, self._now())
+                self._note_xfer(aid, body, self._now())
             res = self.farm.report(body, decide=self._tower_cmd(body, lambda x: self._gather_cmd(x, self._decide(x, pc), body)))
             self._save()
             return self._reply({"cmd": res["cmd"], "ops": self._ops(pc, trusted, self.pm.seen(body, self._now())) if self._gets_ops(body) else []}, body)
