@@ -24,6 +24,7 @@ automatic in the dashboard, and the owner's own name always wins.
 from __future__ import annotations
 
 import re
+import time
 
 ALIVE_MS = 30_000
 KEEP_MS = 30 * 24 * 3600_000          # a game not seen for this long is dropped from the list
@@ -53,6 +54,8 @@ DEFAULT_NAMES = (                     # shown from the start, by the name the ga
 NAMES_V = 1                           # raised when DEFAULT_NAMES grows: the new names are added once (never one the owner took off)
 MAX_WANT = 200
 MAX_OPTS = 12                         # different option texts kept per item and game
+HIST_DAYS = 60                        # 그룹 수익: one entry per day (Korean day), kept this long
+DAY_OFFSET_MS = 9 * 3600_000          # the day turns at 00:00 KST
 KO_FIXED = {"pan lid": "냄비 뚜껑", "work gloves": "노가다 목장갑"}       # display names for the non-scroll defaults (marked automatic, like the scroll labels)
 
 # ---- Korean label for a scroll name ("<equipment> <stat> Scroll: <tier>")
@@ -104,6 +107,7 @@ class Holdings:
             it = fl.f["items"] = {"names": {str(i): {"en": n} for i, n in SEED.items()}, "watch": list(SEED), "auto": True, "last": {}}
         it.setdefault("names", {}); it.setdefault("watch", []); it.setdefault("auto", True); it.setdefault("last", {})
         it.setdefault("skip", [])         # ids the owner took off the list: auto never puts them back
+        it.setdefault("hist", [])         # 그룹 수익: [{d, meso, items, g: {group id: value}}], the last value seen each day
         it.setdefault("wantNames", [])    # items wanted by name (see the top of the file)
         it.setdefault("skipNames", [])    # names the owner took off (lowercase): a later default list does not bring them back
         if (it.get("namesV") or 0) < NAMES_V:
@@ -264,6 +268,45 @@ class Holdings:
             it["skipNames"].append(low)
         return bool(hit)
 
+    # -------- 그룹 수익: what each group (its accounts' meso + watched items at the market price) is worth, and how that moves per day
+    def _value(self, aid: str, price_of: dict):
+        r = self.it["last"].get(aid)
+        if not r:
+            return None
+        items = 0
+        for key, n in r["items"].items():
+            p = price_of.get(int(key))
+            items += n * p["p"] if p else 0
+        return (r["meso"] or 0), int(items)
+
+    def _groups(self, groups: list, now: int, price_of: dict):
+        hist = self.it["hist"]
+        day = time.strftime("%Y-%m-%d", time.gmtime((now + DAY_OFFSET_MS) / 1000))
+        rows, tot_m, tot_i = [], 0, 0
+        for gid, name, aids in groups:
+            vals = [v for v in (self._value(a, price_of) for a in aids) if v]
+            m, i = sum(v[0] for v in vals), sum(v[1] for v in vals)
+            tot_m += m; tot_i += i
+            rows.append({"id": gid, "name": name, "n": len(aids), "seen": len(vals), "meso": m, "items": i, "total": m + i})
+        if rows:
+            ent = hist[-1] if hist and hist[-1]["d"] == day else None
+            if ent is None:
+                ent = {"d": day}
+                hist.append(ent)
+                del hist[:-HIST_DAYS]
+                self.fl._save()
+            ent.update(meso=tot_m, items=tot_i, g={str(r["id"]): r["total"] for r in rows})
+        past = {h["d"]: h for h in hist}
+
+        def ago(days):
+            return past.get(time.strftime("%Y-%m-%d", time.gmtime((now + DAY_OFFSET_MS) / 1000 - days * 86400)))
+        y, w = ago(1), ago(7)
+        for r in rows:
+            r["d1"] = r["total"] - y["g"][str(r["id"])] if y and str(r["id"]) in y.get("g", {}) else None
+            r["d7"] = r["total"] - w["g"][str(r["id"])] if w and str(r["id"]) in w.get("g", {}) else None
+        rows.sort(key=lambda r: -r["total"])
+        return rows, [{"d": h["d"], "meso": h.get("meso", 0), "items": h.get("items", 0)} for h in hist[-30:]]
+
     # -------- for the dashboard
     def _prices(self) -> dict:
         mk = getattr(self.fl, "market", None)
@@ -273,7 +316,8 @@ class Holdings:
             self._px = (mk.s["fetchedAt"], {row["n"].lower(): row for row in mk.s["items"]})
         return self._px[1]
 
-    def view(self, now: int) -> dict:
+    def view(self, now: int, groups=None) -> dict:
+        """groups: [(group id, name, [game ids of its accounts])] from the fleet, for 그룹 수익."""
         it, px = self.it, self._prices()
         for aid in [a for a, r in it["last"].items() if now - r["t"] > KEEP_MS]:
             del it["last"][aid]
@@ -322,8 +366,9 @@ class Holdings:
                           "holders": 0, "value": 0 if p else None, "opts": [], "pending": True,
                           "price": {k: p[k] for k in ("p", "p25", "p75", "ask", "sold") if k in p} if p else None})
         items.sort(key=lambda r: (-(r["value"] or 0), -r["total"], r["en"]))
+        out_groups, hist = self._groups(groups or [], now, price_of)
         mk = getattr(self.fl, "market", None)
-        return {"meso": {"tower": meso["tower"], "workers": meso["workers"], "total": meso["tower"] + meso["workers"]},
+        return {"groups": out_groups, "hist": hist, "meso": {"tower": meso["tower"], "workers": meso["workers"], "total": meso["tower"] + meso["workers"]},
                 "itemsValue": items_value, "grand": meso["tower"] + meso["workers"] + items_value, "items": items, "chars": chars[:600],
                 "live": sum(1 for c in chars if c["live"]), "n": len(chars), "auto": bool(it["auto"]), "names": len(it["names"]),
                 "priceAt": mk.s["fetchedAt"] if mk is not None else None, "priceSource": "maplestory-classic.com" if mk is not None else None}

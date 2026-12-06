@@ -393,7 +393,8 @@
   .farm-set #farm-settings { max-width: none; }
   .farm-set .f { margin-bottom: 9px; } .farm-set .f label { color: var(--text); font-size: 13px; }
   .jobs { display: flex; flex-direction: column; gap: 7px; margin: 8px 0 4px; }
-  .job { display: grid; grid-template-columns: 96px minmax(0, 1fr); align-items: center; gap: 10px; }
+  .jobs { flex-direction: row; flex-wrap: wrap; gap: 8px 22px; }
+  .job { display: flex; align-items: center; }
   .job .jobon { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--text); font-size: 13px; cursor: pointer; }
   .job.off b { color: var(--muted); text-decoration: line-through; }
   #app .job select { width: 100%; max-width: 260px; }
@@ -419,14 +420,36 @@
     .prog .keys { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   }
   @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
+
+  /* logo triple-click toast, account search, 그룹 수익, 일괄 이전 */
+  .brand { position: relative; }
+  .mark { cursor: pointer; user-select: none; }
+  .toast { position: absolute; left: 4px; top: 46px; z-index: 5; padding: 4px 10px; border-radius: 8px; background: var(--accent); color: #fff; font-size: 12px; font-weight: 600;
+    opacity: 0; transform: translateY(-4px); transition: opacity .15s, transform .15s; pointer-events: none; }
+  .toast.on { opacity: 1; transform: none; }
+  .look { position: relative; }
+  #app .look input { width: 230px; }
+  .look-pop { position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; width: min(560px, 92vw); max-height: 70vh; overflow: auto; background: var(--panel);
+    border: 1px solid var(--line); border-radius: 14px; padding: 6px; box-shadow: 0 18px 40px rgba(0, 0, 0, .5); }
+  .look-pop > .fkv { padding: 8px 10px; }
+  .look-row { padding: 9px 10px; border-radius: 10px; display: flex; flex-direction: column; gap: 4px; }
+  .look-row + .look-row { border-top: 1px solid var(--hair); }
+  .look-row:hover { background: rgba(255, 255, 255, .03); }
+  .gv-chart svg { width: 100%; height: auto; max-height: 220px; display: block; }
+  .gv-chart text { fill: var(--muted); font-size: 11px; }
+  #sub-groupv td.num, #sub-groupv th.num { text-align: right; } #sub-groupv table { margin: 0; white-space: nowrap; }
+  .xb { border: 1px solid var(--hair); border-radius: 12px; padding: 10px 12px; margin: 8px 0; }
+  .xb-res { line-height: 1.8; max-height: 140px; overflow: auto; }
+  @media (max-width: 1000px) { #app .look input { width: 150px; } }
 </style>
 </head>
 <body>
 <div class="app" id="app">
   <aside class="side">
     <div class="brand">
-      <img class="mark" src="/logo.png" alt="" draggable="false">
+      <img class="mark" id="mark" src="/logo.png" alt="" draggable="false">
       <div><b>Hyeong dash</b><small>Violet · Classic World</small></div>
+      <span class="toast" id="toast" role="status"></span>
     </div>
     <nav class="tabs" role="tablist" aria-label="화면">
       <button class="tab" role="tab" aria-selected="true" data-view="main"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg><span>MAIN</span></button>
@@ -445,7 +468,7 @@
       <div class="top-title"><h1 id="page-title">MAIN</h1><p id="page-sub"></p></div>
       <div class="top-right">
         <input id="token" class="tokenin" type="password" autocomplete="off" placeholder="토큰" aria-label="토큰">
-        <button class="tokenbtn" id="copy-token" type="button">토큰 복사</button>
+        <div class="look"><input id="look-q" type="search" autocomplete="off" spellcheck="false" placeholder="계정 검색" aria-label="계정 검색"><div class="look-pop" id="look-pop" hidden></div></div>
         <img class="me" src="/hyeong.png" alt="Hyeong" title="Hyeong" draggable="false">
       </div>
     </header>
@@ -728,6 +751,7 @@
   <section class="view" id="view-meso" role="tabpanel" hidden>
     <div class="subnav" role="tablist">
       <button class="sub sel" type="button" data-sub="wealth">보유</button>
+      <button class="sub" type="button" data-sub="groupv">그룹 수익</button>
       <button class="sub" type="button" data-sub="market">시세</button>
       <button class="sub" type="button" data-sub="move">이전 <span class="n" id="nav-move"></span></button>
     </div>
@@ -754,6 +778,17 @@
         <div id="wl-chars" style="max-height:56vh;overflow:auto"></div>
       </div>
     </div>
+    </section>
+    <section id="sub-groupv" class="stack" hidden>
+      <div class="panel">
+        <div class="list-head"><img class="px" src="/meso.png" alt=""><b>그룹 수익</b><span class="hint" tabindex="0" title="그룹마다 계정들의 메소 + 추적 아이템(시세 기준)을 더한 값이에요. 하루에 한 번(한국 시간 0시 기준) 그날 마지막 값이 기록되고, 어제 · 7일 전과 비교해요.">?</span><span class="fkv" id="gv-head"></span></div>
+        <div class="gv-chart" id="gv-chart"></div>
+      </div>
+      <div class="panel">
+        <div class="farm-row"><input id="gv-q" class="findin" type="search" autocomplete="off" placeholder="그룹 번호로 찾기 (예: 3-)" style="max-width:240px">
+          <label class="fkv">정렬 <select id="gv-sort"><option value="total">합계 큰 순</option><option value="d1">어제보다 많이 는 순</option><option value="d7">7일 동안 많이 는 순</option><option value="low">합계 작은 순</option><option value="name">번호 순</option></select></label></div>
+        <div id="gv-list" style="max-height:64vh;overflow:auto;margin-top:8px"></div>
+      </div>
     </section>
     <section id="sub-market" class="stack" hidden>
     <div class="stack">
@@ -795,9 +830,11 @@
         <label class="fkv">워커 <select id="xf-aid"><option value="">(같은 맵의 워커 없음)</option></select></label>
         <label class="fkv" title="버릴 아이템의 ID. 여러 개면 쉼표로 나눠요 (최대 10개)">아이템 ID <input type="text" id="xf-items" class="findin" placeholder="예: 4000000, 4000016" style="width:240px" inputmode="numeric" autocomplete="off"></label>
         <button type="button" class="go" id="xf-start" disabled>이전 시작</button>
+        <button type="button" id="xf-batch" title="타워와 같은 맵에 있는 워커 전부가 한 명씩 차례로, 보유 목록의 아이템을 버려요">일괄 이전</button>
         <button type="button" id="xf-stop">중단</button>
         <span class="fkv" id="xf-msg"></span>
       </div>
+      <div id="xf-batch-st"></div>
       <div id="xf-result"></div>
     </div>
     </section>
@@ -885,7 +922,7 @@
   // moved to another screen is still drawn from the view it always came from (집결 · 드롭 이전 · 진행 · 설정 come with "main").
   const FEED = { main: { "": "main" }, sched: { timeline: "part", pcs: "part", progress: "main", settings: "main" },
     profile: { accounts: "manage", proxies: "manage", groups: "manage", profiles: "manage", attention: "attention", proxy: "manage" },
-    meso: { wealth: "wealth", market: "wealth", move: "main" } };
+    meso: { wealth: "wealth", groupv: "wealth", market: "wealth", move: "main" } };
   const TITLE = { main: "MAIN", sched: "스케줄", profile: "PROFILE", meso: "MESO" };
   const nav = { top: "main", sub: { main: "", sched: "timeline", profile: "accounts", meso: "wealth" } };
   const tabs = Array.from(document.querySelectorAll(".tab"));
@@ -921,12 +958,13 @@
   $("token").addEventListener("input", () => {
     try { localStorage.setItem("proxycheck-token", $("token").value); } catch (error) {}
   });
-  $("copy-token").addEventListener("click", async () => {
-    const value = $("token").value.trim();
-    if (!value) { $("copy-token").textContent = "토큰 없음"; return; }
-    try { await navigator.clipboard.writeText(value); $("copy-token").textContent = "복사됨"; }
-    catch (error) { $("copy-token").textContent = "복사 실패"; }
-    setTimeout(() => { $("copy-token").textContent = "토큰 복사"; }, 1500);
+  // the logo, clicked three times, copies the token (no button for it)
+  $("mark").addEventListener("click", async (event) => {
+    if (event.detail !== 3) return;
+    const value = $("token").value.trim(), t = $("toast");
+    if (!value) t.textContent = "토큰 없음";
+    else { try { await navigator.clipboard.writeText(value); t.textContent = "토큰 복사됨"; } catch (error) { t.textContent = "복사 실패"; } }
+    t.classList.add("on"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("on"), 1400);
   });
 
   // Never show proxy credentials in the table: keep only host:port.
@@ -1427,7 +1465,7 @@
     else if (st.view === "part") partRender();
     else if (st.view === "manage") manageRender();
     else if (st.view === "attention") attentionRender();
-    else if (st.view === "wealth") wealthRender();
+    else if (st.view === "wealth") { wealthRender(); gvRender(); }
   }
 
   // ---- MAIN: overview ----
@@ -1565,13 +1603,17 @@
       $("xf-aid").innerHTML = same.length ? same.map((w) => '<option value="' + esc(w.aid) + '">' + esc(w.login) + " · " + esc(w.char) + "</option>").join("") : '<option value="">(같은 맵의 워커 없음)</option>';
       if (same.some((w) => w.aid === cur)) $("xf-aid").value = cur;
     }
-    const busy = !!(x && x.on);
-    $("xf-start").disabled = busy || !same.length || !tw;
+    const bt = x && x.batch, busy = !!(x && x.on) || !!(bt && bt.on);
+    $("xf-start").disabled = $("xf-batch").disabled = busy || !same.length || !tw;
     $("xf-stop").disabled = !busy;
+    put("xf-batch-st", bt ? '<div class="xb"><div class="farm-row"><b>일괄 이전</b>' + (bt.on ? '<span class="st good"><i></i>진행 중</span>' : '<span class="st idle"><i></i>끝</span>') +
+      '<span class="fkv">' + bt.done + " / " + bt.total + "명 · 아이템 " + bt.items + "종 · 옮긴 수 <b>" + bt.moved + "</b>개 · " + hms(bt.t) + " 시작" + (bt.end ? " · " + hms(bt.end) + " 끝" : "") + "</span></div>" +
+      '<div class="seg-bar" style="margin:8px 0"><div style="flex:' + bt.done + ';background:var(--accent)"></div><div style="flex:' + Math.max(0, bt.total - bt.done) + ';background:var(--line)"></div></div>' +
+      (bt.res.length ? '<div class="fkv xb-res">' + bt.res.slice().reverse().map((r) => esc(r.login) + " <b class=\"" + (r.st === "done" ? "c-good" : "c-bad") + "\">" + (XF_ST[r.st] || (r.st === "skipped" ? "건너뜀" : esc(r.st))) + "</b>" + (r.n ? " " + r.n + "개" : "") + (r.why ? " (" + esc(XF_WHY[String(r.why).split(":")[0]] || r.why) + ")" : "")).join(" · ") + "</div>" : "") + "</div>" : "");
     put("xf-head", busy ? '<span class="c-good">진행 중</span>' : "");
     if (!x) { put("xf-result", '<div class="fkv">아직 이전한 적이 없어요.</div>'); return; }
     const why = x.why ? (XF_WHY[x.why.split(":")[0]] || x.why) + (x.why.indexOf(":") > 0 ? " (" + esc(x.why.split(":").slice(1).join(":")) + ")" : "") : "";
-    put("xf-result", '<div class="fkv"><b>' + esc(x.login) + "</b> · " + esc(x.char) + " → " + esc(x.target) + " · 아이템 " + esc(x.items.join(", ")) + ' · <b class="' + (x.st === "done" ? "c-good" : x.st === "failed" || x.st === "timeout" || x.st === "old" ? "c-bad" : "c-acc") + '">' + (XF_ST[x.st] || esc(x.st)) + "</b>" + (why ? " · " + why : "") + " · 버린 수 <b>" + x.n + "</b>개 (" + x.drops + "번) · " + hms(x.t) + " 시작" + (x.end ? " · " + hms(x.end) + " 끝" : "") + "</div>");
+    put("xf-result", '<div class="fkv"><b>' + esc(x.login) + "</b> · " + esc(x.char) + " → " + esc(x.target) + " · 아이템 " + (x.nItems > x.items.length ? x.nItems + "종" : esc(x.items.join(", "))) + ' · <b class="' + (x.st === "done" ? "c-good" : x.st === "failed" || x.st === "timeout" || x.st === "old" ? "c-bad" : "c-acc") + '">' + (XF_ST[x.st] || esc(x.st)) + "</b>" + (why ? " · " + why : "") + " · 버린 수 <b>" + x.n + "</b>개 (" + x.drops + "번) · " + hms(x.t) + " 시작" + (x.end ? " · " + hms(x.end) + " 끝" : "") + "</div>");
   }
   $("xf-start").addEventListener("click", async () => {
     const msg = $("xf-msg"), aid = $("xf-aid").value, opt = $("xf-aid").selectedOptions[0];
@@ -1583,6 +1625,16 @@
       const r = await fleetPost("/api/fleet/xfer", { action: "start", aid, items });
       const E = { halt: "전체 정지 중이라 시작할 수 없어요.", busy: "이미 이전 중이에요.", tower_unknown: "타워 위치를 못 받았어요.", tower_old: "타워 스크립트가 예전 것이에요.", worker_unknown: "워커 위치를 못 받았어요.", not_same_map: "워커와 타워가 같은 맵에 있지 않아요.", "no such account": "그 게임을 못 찾았어요.", "bad items": "아이템 ID를 확인해 주세요 (1~10개)." };
       msg.textContent = r.error ? (E[r.error] || r.error) : "이전을 시작했어요.";
+    } catch (e) { msg.textContent = e.message; }
+    setTimeout(() => { msg.textContent = ""; }, 6000);
+  });
+  $("xf-batch").addEventListener("click", async () => {
+    const msg = $("xf-msg"), w = (fleet.state && fleet.state.gather) || {}, n = (w.workers || []).filter((x) => w.tower && x.ch === w.tower.ch && x.map === w.tower.map && x.char && x.char !== w.tower.char).length;
+    if (!confirm("타워와 같은 맵의 워커 " + n + "명이 한 명씩 차례로, 보유 목록의 아이템을 가방에서 전부 바닥에 버리고 타워가 주워요.\n맵에 다른 사람이 있으면 기다려요. 시작할까요?")) return;
+    try {
+      const r = await fleetPost("/api/fleet/xfer", { action: "batch" });
+      const E = { halt: "전체 정지 중이라 시작할 수 없어요.", busy: "이미 이전 중이에요.", tower_unknown: "타워 위치를 못 받았어요.", tower_old: "타워 스크립트가 예전 것이에요.", no_workers: "타워 맵에 있는 워커가 없어요.", "bad items": "보유 목록이 비어 있어요." };
+      msg.textContent = r.error ? (E[r.error] || r.error) : "일괄 이전을 시작했어요 (" + r.workers + "명).";
     } catch (e) { msg.textContent = e.message; }
     setTimeout(() => { msg.textContent = ""; }, 6000);
   });
@@ -1624,16 +1676,14 @@
     const st = fleet.state.settings, classes = fleet.state.classes, profs = fleet.state.settingsProfiles || [];
     const sel = (value, current) => (value === current ? " selected" : "");
     const num = (id, label, value, extra) => '<div class="f"><label for="' + id + '">' + label + '</label><input id="' + id + '" type="number" value="' + value + '"' + (extra || "") + "></div>";
-    const jobs = classes.map((c) => { const cur = (st.profileMap || {})[c] || "", off = st.excluded.includes(c);
-      const opts = ['<option value="">이름이 같은 프로필 (' + esc(c) + ")</option>"].concat(profs.map((p) => '<option value="' + esc(p) + '"' + sel(p, cur) + ">" + esc(p) + "</option>"));
-      if (cur && !profs.includes(cur)) opts.push('<option value="' + esc(cur) + '" selected>' + esc(cur) + " (타워 목록에 없음)</option>");
-      return '<div class="job' + (off ? " off" : "") + '" data-class="' + esc(c) + '"><label class="jobon"><input type="checkbox" class="fs-on"' + (off ? "" : " checked") + "><b>" + esc(c) + '</b></label><select class="fs-prof" aria-label="' + esc(c) + ' 설정 프로필">' + opts.join("") + "</select></div>"; }).join("");
+    const jobs = classes.map((c) => { const off = st.excluded.includes(c);
+      return '<div class="job' + (off ? " off" : "") + '" data-class="' + esc(c) + '"><label class="jobon"><input type="checkbox" class="fs-on"' + (off ? "" : " checked") + "><b>" + esc(c) + '</b></label></div>'; }).join("");
     const fixed = ['<option value="">-</option>'].concat(classes.map((c) => "<option" + sel(c, st.fixedClass) + ">" + esc(c) + "</option>")).join("");
     put("farm-settings", '<div class="set-grid">' +
       '<div><h3>직업</h3>' +
       '<div class="f"><label for="fs-mode">고르는 방식</label><select id="fs-mode"><option value="random"' + sel("random", st.classMode) + '>랜덤</option><option value="fixed"' + sel("fixed", st.classMode) + ">고정</option></select></div>" +
       '<div class="f"><label for="fs-fixed">고정 직업</label><select id="fs-fixed">' + fixed + "</select></div>" +
-      '<div class="fkv" title="체크한 직업만 랜덤에 들어가요. 오른쪽은 그 직업을 플레이할 Violet 설정 프로필이에요.">랜덤에 넣을 직업과 그 설정 프로필</div><div class="jobs" id="fs-classes">' + jobs + "</div></div>" +
+      '<div class="fkv" title="체크한 직업만 랜덤에 들어가요. 서버는 직업만 고르고, 그 직업 이름의 설정 프로필이 알아서 플레이해요.">랜덤에 넣을 직업</div><div class="jobs" id="fs-classes">' + jobs + "</div></div>" +
       "<div><h3>레벨 · 횟수</h3>" +
       num("fs-target", "첫 캐릭터 목표 레벨", st.targetLevel) + num("fs-wait", "WAIT → READY (시간)", st.waitHours) + num("fs-run", "21런 목표 레벨", st.runTarget) +
       num("fs-runs", "계정당 21런 횟수 (슬롯 2 · 3)", st.runsPerAccount, ' min="1" max="10"') + num("fs-fails", "연속 실패 한도", st.maxFails) +
@@ -1650,14 +1700,13 @@
   }));
   $("farm-settings").addEventListener("click", async (event) => {
     if (!event.target.closest("#fs-save")) return;
-    const excluded = [], profileMap = {};
+    const excluded = [];
     document.querySelectorAll("#fs-classes .job").forEach((j) => {
       if (!j.querySelector(".fs-on").checked) excluded.push(j.dataset.class);
-      if (j.querySelector(".fs-prof").value) profileMap[j.dataset.class] = j.querySelector(".fs-prof").value;
     });
     try {
       await farmPost("/api/farm/settings", {
-        classMode: $("fs-mode").value, fixedClass: $("fs-fixed").value, excluded, profileMap,
+        classMode: $("fs-mode").value, fixedClass: $("fs-fixed").value, excluded,
         targetLevel: $("fs-target").value, waitHours: $("fs-wait").value, runTarget: $("fs-run").value, runsPerAccount: $("fs-runs").value,
         tailMinMinutes: $("fs-tmin").value, tailMaxMinutes: $("fs-tmax").value, waitDayMinMinutes: $("fs-wmin").value,
         waitDayMaxMinutes: $("fs-wmax").value, readyDayHours: $("fs-rday").value,
@@ -2350,6 +2399,57 @@
           '</td><td><button type="button" class="wl-edit" data-act="forget" title="이 게임의 기록을 지워요 (다시 보고하면 다시 생겨요)">지우기</button></td></tr>'; }).join("") + "</tbody></table>"
       : '<div class="fkv">아직 없어요.</div>');
   }
+  // ---- MESO › 그룹 수익: each group's meso + items (market price), per day ----
+  const signed = (v) => (v == null ? '<span class="c-dim">-</span>' : v === 0 ? "0" : '<span class="' + (v > 0 ? "c-good" : "c-bad") + '">' + (v > 0 ? "+" : "−") + manText(Math.abs(v)) + "</span>");
+  function gvRender() {
+    const w = fleet.state && fleet.state.wealth;
+    if (!w || !w.groups) return;
+    const gs = w.groups, h = w.hist || [], sum = gs.reduce((a, g) => a + g.total, 0), d1 = gs.reduce((a, g) => a + (g.d1 || 0), 0);
+    put("gv-head", gs.length ? "그룹 " + gs.length + "개 · 합계 <b>" + manText(sum) + "</b> · 어제보다 " + signed(gs.some((g) => g.d1 != null) ? d1 : null) : "그룹이 없어요");
+    if (h.length) {
+      const W = 900, H = 170, top = Math.max(1, ...h.map((d) => d.meso + d.items)), bw = W / Math.max(h.length, 30);
+      const bars = h.map((d, i) => { const x = i * bw + bw * .18, ww = bw * .64, hm = (d.meso / top) * (H - 26), hi = (d.items / top) * (H - 26);
+        return '<g><title>' + d.d + " · 메소 " + manText(d.meso) + " · 아이템 " + manText(d.items) + '</title><rect x="' + x + '" y="' + (H - 18 - hm) + '" width="' + ww + '" height="' + hm + '" rx="2" fill="#f0c24b"/>' +
+          '<rect x="' + x + '" y="' + (H - 18 - hm - hi) + '" width="' + ww + '" height="' + hi + '" rx="2" fill="#8a42da"/>' +
+          (i === h.length - 1 || i % 5 === 0 ? '<text x="' + (x + ww / 2) + '" y="' + (H - 4) + '" text-anchor="middle">' + d.d.slice(5) + "</text>" : "") + "</g>"; }).join("");
+      put("gv-chart", '<svg viewBox="0 0 ' + W + " " + H + '" role="img" aria-label="하루별 메소와 아이템 합계">' + bars + "</svg>" +
+        '<div class="legend"><span><span class="lg-dot" style="background:#f0c24b"></span>메소</span><span><span class="lg-dot" style="background:#8a42da"></span>아이템 (시세)</span><span>최고 ' + manText(top) + "</span></div>");
+    } else put("gv-chart", '<div class="fkv">하루 기록이 아직 없어요. 오늘부터 쌓여요.</div>');
+    const q = $("gv-q").value.trim(), how = $("gv-sort").value, key = { d1: (g) => g.d1 ?? -Infinity, d7: (g) => g.d7 ?? -Infinity };
+    const rows = gs.filter((g) => !q || g.name.startsWith(q)).sort(how === "low" ? (a, b) => a.total - b.total : how === "name" ? (a, b) => a.id - b.id : key[how] ? (a, b) => key[how](b) - key[how](a) : (a, b) => b.total - a.total);
+    put("gv-list", rows.length ? '<table class="fleet-table"><thead><tr><th>그룹</th><th class="num" title="메소를 보고한 계정 / 그룹의 계정">계정</th><th class="num">메소</th><th class="num">아이템</th><th class="num">합계</th><th class="num">어제보다</th><th class="num">7일 동안</th></tr></thead><tbody>' +
+      rows.map((g) => "<tr><td><b>" + esc(g.name) + '</b></td><td class="num' + (g.seen < g.n ? " c-dim" : "") + '">' + g.seen + " / " + g.n + '</td><td class="num">' + man(g.meso) + '</td><td class="num">' + man(g.items) + '</td><td class="num"><b>' + man(g.total) + '</b></td><td class="num">' + signed(g.d1) + '</td><td class="num">' + signed(g.d7) + "</td></tr>").join("") + "</tbody></table>"
+      : '<div class="fkv">' + (gs.length ? "맞는 그룹이 없어요." : "PROFILE › 그룹에서 그룹을 만들면 여기 나와요.") + "</div>");
+  }
+  ["gv-q", "gv-sort"].forEach((id) => ["input", "change"].forEach((ev) => $(id).addEventListener(ev, gvRender)));
+
+  // ---- 계정 검색 (top bar): everything known about an account in one line ----
+  const LOOK_ST = { NEW: "NEW", WAIT: "WAIT", ON: "READY", ERROR: "오류", BANNED: "밴" };
+  let lookT = 0, lookSeq = 0;
+  async function lookRun() {
+    const q = $("look-q").value.trim(), pop = $("look-pop"), seq = ++lookSeq;
+    if (q.length < 2) { pop.hidden = true; return; }
+    try {
+      const r = await fetch("/api/fleet/lookup?q=" + encodeURIComponent(q), { headers: farmHeaders(), cache: "no-store" });
+      const d = await r.json();
+      if (seq !== lookSeq) return;
+      pop.innerHTML = r.status === 401 ? '<div class="fkv">토큰이 필요해요</div>' : !d.rows || !d.rows.length ? '<div class="fkv">맞는 계정이 없어요</div>' :
+        d.rows.map((a) => '<div class="look-row"><div class="farm-row"><b>' + esc(a.login) + "</b>" +
+          (a.bad ? '<span class="st bad"><i></i>밴/오류</span>' : a.state ? '<span class="st ' + (a.age != null && a.age < 60000 ? "good" : "idle") + '"><i></i>' + (LOOK_ST[a.state] || esc(a.state)) + (a.activity === "leveling" ? " · 레벨링" : "") + "</span>" : '<span class="st idle"><i></i>연결 안 됨</span>') +
+          '<span class="fkv" style="margin-left:auto">' + (a.group ? "그룹 " + esc(a.group) : "그룹 없음") + (a.seat ? " · 자리 " + esc(a.seat) : "") + "</span></div>" +
+          '<div class="fkv">' + [a.char ? esc(a.char) + (a.level ? " Lv " + a.level : "") : null, a.job ? esc(a.job) : null, a.runs ? "21런 " + a.runs + "회" : null,
+            a.meso != null ? "메소 " + manText(a.meso) : null, a.items ? "아이템 " + manText(a.items) : null,
+            a.age != null ? "마지막 신호 " + (a.age < 60000 ? "방금" : fmtDuration(a.age) + " 전") : "신호 없음",
+            a.state === "WAIT" && a.waitUntil ? "READY까지 " + fmtDuration(Math.max(0, a.waitUntil - fleetNow())) : null, a.note ? '<span class="c-warn">' + esc(a.note) + "</span>" : null].filter(Boolean).join(" · ") + "</div></div>").join("") +
+        (d.total > d.rows.length ? '<div class="fkv">외 ' + (d.total - d.rows.length) + "개 · 더 길게 입력해 주세요</div>" : "");
+      pop.hidden = false;
+    } catch (e) { pop.innerHTML = '<div class="fkv">' + esc(e.message) + "</div>"; pop.hidden = false; }
+  }
+  $("look-q").addEventListener("input", () => { clearTimeout(lookT); lookT = setTimeout(lookRun, 250); });
+  $("look-q").addEventListener("focus", () => { if ($("look-pop").innerHTML && $("look-q").value.trim().length >= 2) $("look-pop").hidden = false; });
+  $("look-q").addEventListener("keydown", (e) => { if (e.key === "Escape") { $("look-pop").hidden = true; $("look-q").blur(); } });
+  document.addEventListener("click", (e) => { if (!e.target.closest(".look")) $("look-pop").hidden = true; });
+
   // 보유: the dearest item first by default (no price: last); the other orders on request
   function wlSorted(items) {
     const how = $("wl-sort").value, px = (i) => (i.price ? i.price.p : -1);

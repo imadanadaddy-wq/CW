@@ -79,7 +79,7 @@ NAMES_CTL = 8                  # ... and from this one they also count the items
 HOLD_MAX_MIN = 60             # 수동 시험: the longest the server may be told not to close games (it ends by itself)
 XFER_CTL = 5                   # controllers from this version on know the `dropxfer` action; they also report x / y, and a tower loots when told to
 XFER_MAX_MS = 10 * 60_000      # a drop transfer ends by itself after this long
-XFER_MAX_ITEMS = 10            # item ids per transfer
+XFER_MAX_ITEMS = 60            # item ids per transfer (일괄 이전 takes the watched items of 보유 현황)
 WHERE_KEEP_MS = 600_000
 PID_MAP_TTL_MS = 10_000        # a worker without a PC number is placed by its profile id; the id -> account map is rebuilt at most this often
 PROXY_RE = re.compile(r"^[A-Za-z0-9.\-]{1,100}:\d{1,5}$")
@@ -241,6 +241,7 @@ class Fleet:
         self._pid_login = None           # (time, {profile id: login}): where a worker without a PC number is placed (memory only)
         self._tower = None               # {"t","pc","ch","map","mapName","char"}: where the tower game (ROLE = "tower") stands (memory only)
         self._hold_until = int(f.get("holdUntil") or 0)     # 수동 시험: until when no game is told to close (saved: a redeploy keeps it; ends by itself)
+        self._xq = None                  # 일괄 이전: the workers on the tower's map, one after the other (memory only)
         self._xfer = None                # 드롭 이전: one worker drops the named items at the tower's spot, the tower picks them up (memory only)
         self.hook = None                 # notify.Notifier | None (Discord webhook); set by the server
         self.agent_token = False         # the server has a separate FARM_AGENT_TOKEN: ops that carry passwords go only to its holder
@@ -872,6 +873,36 @@ class Fleet:
                 names = [p for p in self.f["proxyPool"] if needle in p.lower()]
                 rows = [{"name": p, "group": where.get(p), "bad": p in self.f["proxyBad"], "linked": p in violet} for p in names[:30]]
             return {"ok": True, "total": len(names), "rows": rows}
+
+    def lookup(self, q: str) -> dict:
+        """계정 검색: one line per matching account with everything the dashboard knows about it (up to 12)."""
+        needle = str(q or "").strip().lower()
+        if len(needle) < 2:
+            return {"error": "bad search"}
+        with self.farm._lock:
+            now = self._now()
+            gname = {a: self._gname(g) for g in self.f["groups"] for a in g["accounts"]}
+            hit = [x for x in self.f["order"] if x in self.f["roster"] and needle in x.lower()]
+            px = self.hold._prices()
+            rows = []
+            for login in hit[:12]:
+                ent = self.f["roster"][login]
+                aid = str(ent["profileId"]) if ent.get("profileId") is not None else None
+                a = self.farm.s["accounts"].get(aid) if aid else None
+                rec = self.hold.it["last"].get(aid) if aid else None
+                items = 0
+                for key, n in ((rec or {}).get("items") or {}).items():
+                    en = ((self.hold.it["names"].get(key) or {}).get("en") or "").lower()
+                    items += n * px[en]["p"] if en in px else 0
+                slot, _ = self._find_member(login)
+                rows.append({"login": login, "group": gname.get(login), "seat": f"{slot['pc']}-{slot['n']}" if slot else None,
+                             "bad": self._acct_bad(login), "linked": ent.get("match") == "ok",
+                             "state": a["state"] if a else None, "activity": a["activity"] if a else None, "job": a["class"] if a else None,
+                             "char": (a or {}).get("charName") or (rec or {}).get("char") or None, "level": (a or {}).get("level"), "runs": (a or {}).get("runs"),
+                             "waitUntil": (a or {}).get("waitUntil"), "note": (a or {}).get("note") or "",
+                             "age": now - a["lastSeen"] if a and a.get("lastSeen") else None,
+                             "meso": rec["meso"] if rec else None, "items": int(items) if rec else None})
+            return {"ok": True, "total": len(hit), "rows": rows}
 
     def mark(self, body: dict) -> dict:
         """{"target": "accounts"|"proxies", "items": [...], "bad": bool}: mark as banned/errored by hand (or take the mark off).
@@ -1612,48 +1643,108 @@ class Fleet:
             names.add(self._tower["char"])
         return sorted(names)[:300]
 
-    def xfer_set(self, body: dict) -> dict:
-        now, x = self._now(), self._xfer
-        if body.get("action") == "stop":
-            if x and x["on"]:
-                x.update(on=False, st="stopped", end=now)
-                self._audit("드롭 이전 중단")
-            return {"ok": True}
-        if body.get("action") != "start":
-            return {"error": "unknown action"}
-        aid = str(body.get("aid"))
-        a = self.farm.s["accounts"].get(aid)
-        if not a:
-            return {"error": "no such account"}
-        raw = body.get("items") if isinstance(body.get("items"), list) else []
+    def _tower_spot(self, now: int):
+        tw = self._tower if self._tower and now - self._tower["t"] < ALIVE_MS else None
+        if not tw or not tw.get("char"):
+            return None, "tower_unknown"
+        if tw.get("x") is None or tw.get("y") is None:
+            return None, "tower_old"                          # the tower script is older than CTL 5: it does not say where it stands
+        return tw, None
+
+    def _on_tower_map(self, aid: str, tw: dict, now: int):
+        w = self._where.get(aid)
+        if not w or now - w["t"] >= ALIVE_MS or not w.get("char"):
+            return None, "worker_unknown"
+        if (w["ch"], w["map"]) != (tw["ch"], tw["map"]):
+            return None, "not_same_map"
+        return w, None
+
+    def _xfer_items(self, raw) -> list | None:
         items = []
-        for v in raw[:XFER_MAX_ITEMS + 1]:
+        for v in (raw if isinstance(raw, list) else [])[:XFER_MAX_ITEMS + 1]:
             n = self._whole(v, 1, 99_999_999)
             if n is None:
-                return {"error": "bad items"}
+                return None
             if n not in items:
                 items.append(n)
-        if not items or len(items) > XFER_MAX_ITEMS:
+        return items if 0 < len(items) <= XFER_MAX_ITEMS else None
+
+    def _xfer_start(self, aid: str, items: list, tw: dict, w: dict, now: int) -> None:
+        login = self._pc_login(aid) or self.farm.s["accounts"][aid]["name"]
+        self._xfer = {"on": True, "t": now, "aid": aid, "login": login, "char": w["char"], "target": tw["char"], "items": items,
+                      "st": "sent", "why": "", "n": 0, "drops": 0, "end": None}
+        self._audit(f"드롭 이전 시작: {login} → {tw['char']} (아이템 {len(items)}종)")
+
+    def _xfer_ended(self, now: int) -> None:
+        """A single transfer is over: in a batch, note it and start the next worker still on the tower's map."""
+        q, x = self._xq, self._xfer
+        if not q or not q["on"]:
+            return
+        if x and x["aid"] == q.get("cur"):
+            q["res"].append({"login": x["login"], "st": x["st"], "why": x["why"], "n": x["n"]})
+            q["cur"] = None
+        tw, why = self._tower_spot(now)
+        while q["i"] < len(q["aids"]):
+            aid = q["aids"][q["i"]]
+            q["i"] += 1
+            w, why2 = self._on_tower_map(aid, tw, now) if tw else (None, why)
+            if w is None:
+                q["res"].append({"login": self._pc_login(aid) or aid, "st": "skipped", "why": why2, "n": 0})
+                continue
+            q["cur"] = aid
+            self._xfer_start(aid, q["items"], tw, w, now)
+            return
+        q.update(on=False, end=now)
+        self._audit(f"일괄 이전 끝: {len(q['res'])}명 · 아이템 {sum(r['n'] for r in q['res'])}개")
+
+    def _xfer_tick(self, now: int) -> None:
+        x = self._xfer
+        if x and x["on"] and now - x["t"] > XFER_MAX_MS:     # a worker that stopped reporting ends here too
+            x.update(on=False, st="timeout", end=now)
+            self._xfer_ended(now)
+
+    def xfer_set(self, body: dict) -> dict:
+        now, x, act = self._now(), self._xfer, body.get("action")
+        if act == "stop":
+            if self._xq and self._xq["on"]:
+                self._xq.update(on=False, end=now)
+            if x and x["on"]:
+                x.update(on=False, st="stopped", end=now)
+            self._audit("드롭 이전 중단")
+            return {"ok": True}
+        if act not in ("start", "batch"):
+            return {"error": "unknown action"}
+        if act == "start":
+            aid = str(body.get("aid"))
+            if aid not in self.farm.s["accounts"]:
+                return {"error": "no such account"}
+            items = self._xfer_items(body.get("items"))
+        else:
+            items = self._xfer_items(body["items"]) if body.get("items") else self._xfer_items(self.hold.it["watch"][:XFER_MAX_ITEMS])
+        if items is None:
             return {"error": "bad items"}
         if self.f["halt"]["on"]:
             return {"error": "halt"}
-        if x and x["on"] and now - x["t"] < XFER_MAX_MS:
+        if (x and x["on"] and now - x["t"] < XFER_MAX_MS) or (self._xq and self._xq["on"]):
             return {"error": "busy"}
-        tw = self._tower if self._tower and now - self._tower["t"] < ALIVE_MS else None
-        if not tw or not tw.get("char"):
-            return {"error": "tower_unknown"}
-        if tw.get("x") is None or tw.get("y") is None:
-            return {"error": "tower_old"}                     # the tower script is older than CTL 5: it does not say where it stands
-        w = self._where.get(aid)
-        if not w or now - w["t"] >= ALIVE_MS or not w.get("char"):
-            return {"error": "worker_unknown"}
-        if (w["ch"], w["map"]) != (tw["ch"], tw["map"]):
-            return {"error": "not_same_map"}
-        login = self._pc_login(aid) or a["name"]
-        self._xfer = {"on": True, "t": now, "aid": aid, "login": login, "char": w["char"], "target": tw["char"], "items": items,
-                      "st": "sent", "why": "", "n": 0, "drops": 0, "end": None}
-        self._audit(f"드롭 이전 시작: {login} → {tw['char']} (아이템 {', '.join(str(i) for i in items)})")
-        return {"ok": True}
+        tw, why = self._tower_spot(now)
+        if not tw:
+            return {"error": why}
+        if act == "start":
+            w, why = self._on_tower_map(aid, tw, now)
+            if not w:
+                return {"error": why}
+            self._xq = None
+            self._xfer_start(aid, items, tw, w, now)
+            return {"ok": True}
+        aids = sorted((a for a in self._where if a in self.farm.s["accounts"] and self._on_tower_map(a, tw, now)[0]
+                       and self._where[a]["char"] != tw["char"]), key=lambda a: (len(a), a))
+        if not aids:
+            return {"error": "no_workers"}
+        self._xq = {"on": True, "t": now, "aids": aids, "i": 0, "cur": None, "items": items, "res": [], "end": None}
+        self._audit(f"일괄 이전 시작: 워커 {len(aids)}명 → {tw['char']} (아이템 {len(items)}종)")
+        self._xfer_ended(now)
+        return {"ok": True, "workers": len(aids)}
 
     def _xfer_cmd(self, aid: str, cmd: dict, body: dict, now: int):
         x = self._xfer
@@ -1661,6 +1752,7 @@ class Fleet:
             return None
         if now - x["t"] > XFER_MAX_MS:
             x.update(on=False, st="timeout", end=now)
+            self._xfer_ended(now)
             return None
         held = isinstance(cmd, dict) and cmd.get("action") == "idle" and cmd.get("reason") == "hold"
         if not isinstance(cmd, dict) or (cmd.get("action") not in ("level", "rest", "gather") and not held) or (body.get("stage") or "") != "FIELD":
@@ -1671,6 +1763,7 @@ class Fleet:
             ctl = 0
         if ctl < XFER_CTL:
             x.update(on=False, st="old", end=now)
+            self._xfer_ended(now)
             return None
         tw = self._tower if self._tower and now - self._tower["t"] < ALIVE_MS else None
         if not tw or tw.get("x") is None or tw.get("y") is None:
@@ -1691,10 +1784,19 @@ class Fleet:
         if x["on"] and x["st"] in ("done", "failed"):
             x.update(on=False, end=now)
             self._audit(f"드롭 이전 끝: {x['login']} · {x['st']}" + (f" ({x['why']})" if x["why"] else "") + f" · 아이템 {x['n']}개 / {x['drops']}번")
+            self._xfer_ended(now)
 
     def _xfer_view(self, now: int):
-        x = self._xfer
-        return {k: x[k] for k in ("on", "login", "char", "target", "items", "st", "why", "n", "drops", "t", "end")} if x else None
+        self._xfer_tick(now)
+        x, q = self._xfer, self._xq
+        out = {k: x[k] for k in ("on", "login", "char", "target", "items", "st", "why", "n", "drops", "t", "end")} if x else None
+        if q and out is not None:
+            out = dict(out, items=x["items"][:12], nItems=len(x["items"]))
+        if q:
+            out = dict(out or {}, batch={"on": q["on"], "total": len(q["aids"]), "done": len(q["res"]), "items": len(q["items"]),
+                                         "res": q["res"][-40:], "t": q["t"], "end": q["end"],
+                                         "moved": sum(r["n"] for r in q["res"])})
+        return out
 
     def hold_set(self, body: dict) -> dict:
         """수동 시험: for some minutes no game is told to close for not_seated / off_shift / daily_cap (a game started by hand to
@@ -2775,7 +2877,10 @@ class Fleet:
             if view == "profiles":
                 out["pm"] = self.pm.view(now)
             if view == "wealth":
-                out["wealth"] = self.hold.view(now)
+                pid = {lg: str(e["profileId"]) for lg, e in self.f["roster"].items() if e.get("profileId") is not None}
+                groups = [(g["id"], self._gname(g), [pid[a] for a in g["accounts"] if a in pid])
+                          for g in sorted(self.f["groups"], key=lambda g: (g["bundle"], g["n"]))]
+                out["wealth"] = self.hold.view(now, groups)
 
             if view in ("all", "part"):
                 if view == "part" and not any(p["pc"] == pc_sel for p in pcs):
