@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Tower",
-    version = "0.4.1",
+    version = "0.4.2",
     author = "VXNQR",
     description = "Control tower: reads / edits Violet profiles for the dashboard, reports its position. It never follows close / switch / level commands.",
     load = true,
@@ -41,7 +41,7 @@ local GATHER_RUSH_TRIES = 3                               -- rushes asked before
 -- Command `dropxfer` (dashboard: 드롭 이전): walk to the tower's spot and drop the named items (core.inventory.change_slot_position to
 -- slot 0) until none is left; the tower picks them up (core.input.loot). Nothing is dropped while map:get_players() shows a character
 -- that is not one of the dashboard's own games. Meso (when asked): the game's own windows are operated like a player does, with core.game_ui
--- (key I opens the item inventory, the meso button, the amount typed with key taps into the "How many will you drop?" box, Enter). No packet is built or sent by this script.
+-- (key I opens the item inventory, the meso button, the amount typed into the "How many will you drop?" box, its OK button). No packet is built or sent by this script.
 -- cancel the trade. Nothing is accepted and nothing is handed over. The tower only auto-accepts that one character (core.trade.allowlist).
 local FLEET = PC_ID ~= 0
 local PC_SEND = PC_ID >= 1 and PC_ID or nil               -- the number the server is told (nil: it works the PC out itself)
@@ -902,7 +902,8 @@ end
 -- ---- meso: there is no SDK function that drops meso, so the game's own windows are used (core.game_ui), like a player would.
 -- As few calls as possible, one per pass, and until the first drop went through each step is ANNOUNCED first (console line + the
 -- step name in the report) and carried out some seconds later: if the game closes on a call, the last step named is the one.
-local XF_SLOW_MS, XF_FAST_MS = 6000, 500
+local XF_SLOW_MS, XF_FAST_MS = 6000, 250
+local XF_SLOW_STEP = { type_ctl = true, type_set = true, ok = true }   -- the steps not yet seen working in a real game: only these are announced first
 
 local function xf_call(obj, name, ...)                   -- obj:name(...) that never raises; nil when it cannot be called
     local f = obj and obj[name]
@@ -957,7 +958,7 @@ local function xf_meso(x, cmd, player, t)
     if m.phase ~= "wait" and left <= 0 then return xf_end(x, "done") end
     if t < m.next_at then return end
     local gap = m.ok_once and XF_FAST_MS or XF_SLOW_MS
-    if not m.ok_once and m.announced ~= m.phase then      -- say it first, do it one gap later
+    if not m.ok_once and XF_SLOW_STEP[m.phase] and m.announced ~= m.phase then      -- say it first, do it one gap later
         m.announced = m.phase
         x.step = m.phase
         m.next_at = t + gap
@@ -1012,36 +1013,49 @@ local function xf_meso(x, cmd, player, t)
         m.focus_info = tostring(kind) .. (h ~= nil and h == m.f0 and " (same as before)" or "")
         if f and kind == "edit" and h ~= nil and h ~= m.f0 and xf_call(f, "is_read_only") ~= true then
             m.edit = f
-            return go("type")
+            m.amount = tostring(math.min(unit, left))
+            return go(m.method == "set" and "type_set" or "type_ctl")
         end
         m.focus_tries = m.focus_tries + 1                -- never typed into a box that already had the keyboard, or into nothing
         if m.focus_tries >= 3 then return xf_fail_dump(x, "no_meso_prompt") end
         return
-    elseif m.phase == "type" then                        -- typed like a player (core.input.press_key): Backspace until the box is empty, then the digits
-        if not m.keys then
-            m.amount = tostring(math.min(unit, left))
-            m.keys, m.key_i = {}, 0
-            for _ = 1, 12 do m.keys[#m.keys + 1] = 0x08 end
-            for i = 1, #m.amount do m.keys[#m.keys + 1] = 0x30 + tonumber(string.sub(m.amount, i, i)) end
-        end
-        m.key_i = m.key_i + 1
-        m.next_at = t + 150                              -- one key per pass
-        if m.key_i <= #m.keys then
-            pcall(core.input.press_key, m.keys[m.key_i])
-            return
-        end
-        m.keys = nil
+    elseif m.phase == "type_ctl" then                    -- keys sent to the box itself (control:press_key): works without the game window in front
+        for _ = 1, 12 do xf_call(m.edit, "press_key", 0x08) end                   -- Backspace until it is empty
+        for i = 1, #m.amount do xf_call(m.edit, "press_key", 0x30 + tonumber(string.sub(m.amount, i, i))) end
+        m.typed = "ctl"
+        return go("check")
+    elseif m.phase == "type_set" then                    -- the other way: the box's text is set as a whole (control:set_text)
+        xf_call(m.edit, "set_text", m.amount)
+        m.typed = "set"
         return go("check")
     elseif m.phase == "check" then                       -- the box must show exactly the amount, or nothing is confirmed
         local text = string.gsub(tostring(xf_call(m.edit, "get_text") or ""), "[,%s]", "")
-        m.focus_info = tostring(m.focus_info) .. " text='" .. string.sub(text, 1, 16) .. "' wanted " .. tostring(m.amount)
-        if text ~= m.amount then
-            pcall(core.input.press_key, 0x1B)            -- Esc: close the prompt
-            return xf_fail_dump(x, "meso_prompt")
+        m.focus_info = tostring(m.focus_info) .. " · " .. tostring(m.typed) .. ": text='" .. string.sub(text, 1, 16) .. "' wanted " .. tostring(m.amount)
+        if text == m.amount then
+            m.method = m.typed                            -- this way works: used from now on
+            return go("ok")
         end
-        return go("enter")
-    elseif m.phase == "enter" then
-        pcall(core.input.press_key, 0x0D)                -- Enter = OK
+        if m.typed == "ctl" and not m.set_tried then
+            m.set_tried = true
+            return go("type_set")
+        end
+        local w = xf_call(m.edit, "get_window")           -- close the prompt: its right-hand button is CANCEL
+        local right, rx = nil, nil
+        for _, c in ipairs(w and xf_call(w, "find_controls", { type = "button" }) or {}) do
+            local p = xf_call(c, "get_position")
+            if type(p) == "table" and type(p.x) == "number" and (rx == nil or p.x > rx) then right, rx = c, p.x end
+        end
+        if right then xf_call(right, "click") end
+        return xf_fail_dump(x, "meso_prompt")
+    elseif m.phase == "ok" then                          -- OK: the prompt's button named OK, else its left-hand button, else Enter in the box
+        local w = xf_call(m.edit, "get_window")
+        local pick, px = nil, nil
+        for _, c in ipairs(w and xf_call(w, "find_controls", { type = "button" }) or {}) do
+            local p, label = xf_call(c, "get_position"), string.lower(tostring(xf_call(c, "get_text") or ""))
+            if label == "ok" then pick, px = c, -1e9 end
+            if type(p) == "table" and type(p.x) == "number" and (px == nil or p.x < px) then pick, px = c, p.x end
+        end
+        if pick then xf_call(pick, "click") else xf_call(m.edit, "press_key", 0x0D) end
         m.before, m.sent_at, m.edit = bal, t, nil
         m.next_at = t + XF_FAST_MS
         return go("wait")

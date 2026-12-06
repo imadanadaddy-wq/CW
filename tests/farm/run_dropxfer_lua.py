@@ -141,10 +141,23 @@ local chat = win({ handle = 1, kind = "ui_window", ui = 3, res = "UI/StatusBar.i
 local coin = ctl({ type = "button", id = 7, pos = { x = 305, y = 455 } })
 coin.click = function()
   local e = ctl({ type = "edit", id = 1, pos = { x = 0, y = 0 }, text = "50" })     -- (a default amount is already in the box)
-  e.set_text = function(_, v) W.set_text_used = true; e.text = v end
-  e.press_key = function(_, k) if k == 0x0D then local n = tonumber(e.text); if not W.refuse_meso then W.meso = W.meso - n end
-    W.meso_drops[#W.meso_drops + 1] = { n = n, players = #W.players }; W.prompt = nil end end
-  W.prompt = win({ handle = 100 + #W.meso_drops, kind = "dialog", res = "", size = { width = 260, height = 110 }, pos = { x = 180, y = 100 }, controls = { e } })
+  local function confirm()
+    local n = tonumber(e.text)
+    if not W.refuse_meso then W.meso = W.meso - n end
+    W.meso_drops[#W.meso_drops + 1] = { n = n, players = #W.players }; W.prompt = nil
+  end
+  e.set_text = function(_, v) W.set_text_used = true; if W.mode_ui ~= "nothing_types" then e.text = v end end
+  e.press_key = function(_, k)
+    W.ctl_keys = (W.ctl_keys or 0) + 1
+    if W.mode_ui == "set_only" or W.mode_ui == "nothing_types" then return end
+    if k == 0x08 then e.text = string.sub(e.text, 1, -2) elseif k >= 0x30 and k <= 0x39 then e.text = e.text .. string.char(k) elseif k == 0x0D then confirm() end
+  end
+  local okb = ctl({ type = "button", id = 1, pos = { x = 150, y = 80 }, text = "OK" })
+  okb.click = confirm
+  local cancel = ctl({ type = "button", id = 2, pos = { x = 200, y = 80 }, text = "CANCEL" })
+  cancel.click = function() W.cancelled = (W.cancelled or 0) + 1; W.prompt = nil end
+  W.prompt = win({ handle = 100 + #W.meso_drops, kind = "ui_window", ui = -1, size = { width = 209, height = 114 }, pos = { x = 832, y = 540 }, controls = { e, okb, cancel } })
+  e.get_window = function() return W.prompt end
 end
 local close = ctl({ type = "button", id = 2, pos = { x = 470, y = 205 } })
 close.click = function() W.wrong_click = true end
@@ -156,39 +169,34 @@ core.game_ui = { get_windows = function() local out = { chat } if W.inv_open the
     if W.inv_open and f.kind == "ui_window" and f.resource == "Item" then return inv end return nil end,
   get_focused_control = function() if W.prompt then return W.prompt.controls[1] end if W.chat_focus then return chat_edit end return nil end }
 core.input.press_key = function(k)
-  if k == 0x49 and not W.prompt then W.keyp[#W.keyp + 1] = k; W.inv_open = not W.inv_open; return end
-  local e = W.prompt and W.prompt.controls[1]
-  if not e then if W.chat_focus then W.chat_typed[#W.chat_typed + 1] = k end return end      -- no prompt: the keys would go to the chat box
-  if k == 0x08 then e.text = string.sub(e.text, 1, -2)
-  elseif k >= 0x30 and k <= 0x39 then e.text = e.text .. string.char(k)
-  elseif k == 0x1B then W.prompt = nil
-  elseif k == 0x0D then e.press_key(e, 0x0D) end
+  if k == 0x49 then W.keyp[#W.keyp + 1] = k; W.inv_open = not W.inv_open; return end
+  W.chat_typed[#W.chat_typed + 1] = k                    -- any other key tap would go to whatever has the keyboard
 end
 """
 MESO = dict(CMD, meso=True, unit=10000, keep=0)
 g = game(cmd=MESO)
 g.lua.execute(UI)
-g.run(20)
+g.run(11)
 x = [b["xfer"] for b in g.beats() if "xfer" in b][-1]
-check(len(g.W.meso_drops) == 0 and x.get("step") in ("inv", "key", "focus0", "button"), f"meso: before the first drop every step is announced and done seconds later (after 20 s still at '{x.get('step')}')")
-check(any("next step = key" in str(m) for m in g.logs()), "meso: each step is named in the console before it is carried out")
-g.run(100)
+check(len(g.W.meso_drops) == 0 and x.get("step") == "type_ctl", f"meso: the steps not seen working yet are announced before they run (after 11 s at '{x.get('step')}')")
+check(any("next step = type_ctl" in str(m) for m in g.logs()), "meso: such a step is named in the console before it is carried out")
+g.run(40)
 md = [dict(d) for d in g.W.meso_drops.values()]
 x = [b["xfer"] for b in g.beats() if "xfer" in b][-1]
 check(len(dropped(g)) == 2 and [d["n"] for d in md] == [10000, 10000, 10000, 4000], f"meso: after the items, 10,000 at a time and the rest last ({[d['n'] for d in md]})")
 check(list(g.W.keyp.values()) == [0x49], "meso: key I opens the item inventory once")
-check(not g.W.set_text_used, "meso: the amount is typed with key taps (no control:set_text)")
+check(not g.W.set_text_used and g.W.ctl_keys > 0, "meso: the amount goes into the box itself (control:press_key), no key tap to the game window")
 check(not list(g.W.chat_typed.values()) and not g.W.wrong_click, "meso: nothing is typed into the chat box, no other button is clicked")
 check((x["st"], x["meso"], x["n"]) == ("done", 34000, 150), f"meso: reports done with what left the purse ({x['st']}, {x.get('meso')})")
 
 g = game(cmd=dict(MESO, items=[], keep=5000))
 g.lua.execute(UI)
-g.run(110)
+g.run(40)
 check([dict(d)["n"] for d in g.W.meso_drops.values()] == [10000, 10000, 9000] and g.W.meso == 5000, "meso only, with an amount to keep: stops at it")
 
 g = game(cmd=dict(MESO, items=[]))
 g.lua.execute(UI)
-g.run(75)
+g.run(19)
 n = len(g.W.meso_drops)
 g.lua.execute('W.players[#W.players + 1] = { id = 9, name = "Stranger", position = { x = 0, y = 0 } }')
 g.run(15)
@@ -197,7 +205,7 @@ check(0 < n < 4 and len(g.W.meso_drops) == n, "meso: someone walks in: no furthe
 g = game(cmd=dict(MESO, items=[]))
 g.lua.execute(UI)
 g.lua.execute("W.refuse_meso = true")
-g.run(260)
+g.run(120)
 x = [b["xfer"] for b in g.beats() if "xfer" in b][-1]
 check((x["st"], x["why"]) == ("failed", "meso_refused") and "UIWindow.img/Item" in (x.get("dump") or ""), "meso: the purse does not shrink: gives up and sends what the windows look like")
 
@@ -210,10 +218,22 @@ check((x["st"], x["why"]) == ("failed", "no_inventory") and not list(g.W.chat_ty
 
 g = game(cmd=dict(MESO, items=[]))
 g.lua.execute(UI)
-g.lua.execute("W.chat_focus = true; coin.click = function() end" if False else "W.chat_focus = true")
-g.lua.execute("for _, w in ipairs(core.game_ui.get_windows()) do end")
+g.lua.execute('W.mode_ui = "set_only"')
+g.run(60)
+check(g.W.meso == 0 and g.W.set_text_used, "meso: keys do not reach the box, set_text does: that way is used (and kept)")
+
+g = game(cmd=dict(MESO, items=[]))
+g.lua.execute(UI)
+g.lua.execute('W.mode_ui = "nothing_types"')
+g.run(60)
+x = [b["xfer"] for b in g.beats() if "xfer" in b][-1]
+check((x["st"], x["why"]) == ("failed", "meso_prompt") and g.W.cancelled == 1 and g.W.meso == 34000 and "wanted 10000" in x["dump"], "meso: the box takes neither: CANCEL is clicked, nothing is dropped, the reason is shown")
+
+g = game(cmd=dict(MESO, items=[]))
+g.lua.execute(UI)
+g.lua.execute("W.chat_focus = true")
 g.lua.execute("local gw = core.game_ui.find_window; core.game_ui.find_window = function(f) local w = gw(f); if w then w.find_controls = function() return {} end; w.click_at = function() end end; return w end")
-g.run(90)
+g.run(60)
 x = [b["xfer"] for b in g.beats() if "xfer" in b][-1]
 check((x["st"], x["why"]) == ("failed", "no_meso_prompt") and not list(g.W.chat_typed.values()), "meso: the amount box does not open while the chat box has the keyboard: nothing is typed into the chat")
 raise SystemExit(0 if ns["ok_all"] else 1)
