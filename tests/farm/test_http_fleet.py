@@ -134,5 +134,75 @@ class Http(unittest.TestCase):
         self.assertNotIn("SECRET", json.dumps(saved))
 
 
+class AgentToken(unittest.TestCase):
+    """FARM_AGENT_TOKEN: the dashboard token (the one the logo unlock hands out) cannot fetch ops that carry stored passwords."""
+    PORT, AGENT = 8797, "tok-agent"
+
+    @classmethod
+    def setUpClass(cls):
+        env = dict(os.environ, PROXYCHECK_HOST="127.0.0.1", PROXYCHECK_PORT=str(cls.PORT), PROXYCHECK_TOKEN=TOKEN, PROXYCHECK_DATA_DIR=tempfile.mkdtemp(),
+                   FARM_AGENT_TOKEN=cls.AGENT)
+        env.pop("PORT", None); env.pop("FARM_UNLOCK_PATTERN", None); env.pop("DISCORD_WEBHOOK_URL", None)
+        cls.srv = subprocess.Popen([sys.executable, "server.py"], cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(80):
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{cls.PORT}/api/health", timeout=1); break
+            except Exception:
+                time.sleep(.1)
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.srv.poll() is None:
+            cls.srv.send_signal(signal.SIGTERM); cls.srv.wait(5)
+
+    def call(self, path, body=None, token=TOKEN):
+        h = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+        req = urllib.request.Request(f"http://127.0.0.1:{self.PORT}{path}", data=json.dumps(body).encode() if body is not None else None, headers=h)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read() or b"{}")
+
+    def test_password_ops_only_for_the_controller_token_and_that_token_opens_nothing_else(self):
+        self.call("/api/fleet/pc", {"pc": 1, "sessions": 1})
+        st, r = self.call("/api/fleet/secrets", {"accounts": [{"id": f"a{i}", "pw": f"SECRETPW{i}"} for i in range(3)], "proxies": [{"ip": "5.5.5.5", "port": "80", "user": "u", "pw": "PXSECRET"}]})
+        self.assertEqual((st, r.get("stored")), (200, 3))
+        self.assertTrue(self.call("/api/fleet/group", {"action": "create", "b1": 1})[1]["ok"])
+        self.assertTrue(self.call("/api/fleet/prov", {"action": "start", "pc": 1, "count": 1, "type": "socks5"})[1]["ok"])
+        hello = {"pc": 1, "profiles": [], "proxies": [], "classes": ["Hero"], "stage": "LOGIN"}
+        for _ in range(3):
+            st, r = self.call("/api/fleet/hello", hello)                       # dashboard token: a command, but never a password
+            self.assertEqual(st, 200)
+            self.assertNotIn("SECRETPW", json.dumps(r)); self.assertNotIn("PXSECRET", json.dumps(r))
+            self.assertEqual(r["ops"], [])
+        st, r = self.call("/api/fleet/hello", hello, token=self.AGENT)
+        self.assertEqual(st, 200)
+        self.assertEqual([o["op"] for o in r["ops"]], ["create"])
+        self.assertTrue(r["ops"][0]["password"].startswith("SECRETPW"))
+        for path, body in (("/api/fleet/state?v=main", None), ("/api/fleet/export", None), ("/api/fleet/secrets", {"accounts": []}), ("/api/fleet/halt", {"action": "halt"}),
+                           ("/api/fleet/webhook", {"action": "test"}), ("/api/farm/state", None), ("/api/app", None)):
+            self.assertEqual(self.call(path, body, token=self.AGENT)[0], 401, path)
+        self.assertEqual(self.call("/api/fleet/web", {"ask": True}, token=self.AGENT)[0], 200)
+        self.assertEqual(self.call("/api/fleet/hello", hello, token="wrong")[0], 401)
+        self.assertTrue(self.call("/api/fleet/state?v=manage")[1]["prov"]["agentToken"])
+
+
+def _attention_view_chain_and_webhook_routes(self):
+    st, _, body = call("/api/fleet/state?v=attention")
+    self.assertEqual(st, 200)
+    att = json.loads(gzip.decompress(body) if body[:2] == b"\x1f\x8b" else body)["attention"]
+    self.assertEqual(set(att), {"groups", "quarantine", "deletes", "autoDelete", "freeProxies", "webhook"})
+    self.assertEqual(call("/api/fleet/chain", {"action": "nope"})[0], 200)
+    self.assertIn(b"unknown action", call("/api/fleet/chain", {"action": "nope"})[2])
+    st, _, body = call("/api/fleet/webhook", {"action": "set", "url": "https://example.com/x"})
+    self.assertIn(b"not a Discord webhook URL", body)
+    self.assertEqual(call("/api/fleet/chain", {"action": "unhold", "id": 1}, token="wrong")[0], 401)
+    self.assertEqual(call("/api/fleet/webhook", {"action": "test"}, token="wrong")[0], 401)
+
+
+Http.test_5b_attention_view_chain_and_webhook_routes = _attention_view_chain_and_webhook_routes      # numbered: before the SIGTERM test ends the server
+
+
 if __name__ == "__main__":
     unittest.main()

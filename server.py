@@ -20,6 +20,8 @@ GET  /api/fleet/export               group layout as JSON: account ids and proxy
 POST /api/fleet/import|pc|roster     dashboard: import account ids (no passwords), PC session counts (token)
 POST /api/fleet/proxies|group        proxy host:port list; groups: create / release / fill / replace_proxy ... (token)
 POST /api/fleet/cleanup|mark|undo|layout   bulk delete (dry run first), ban marks, one-step undo, layout import (token)
+POST /api/fleet/chain                ban chain / attention tab: unhold|hold a group, release_proxy, auto_delete, delete_now|delete_cancel (token)
+POST /api/fleet/webhook              Discord webhook: set (write-only URL) | clear | test (token)
 POST /api/farm/hello|report          Violet controller (lua/farm_controller.lua) reports, gets the next command (token)
 POST /api/farm/account|settings      farm dashboard actions (token)
 
@@ -43,6 +45,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from farm import FarmStore
 from fleet import Fleet
 from secrets_store import SecretStore
+from notify import Notifier
 from proxycheck import Config, ProxyChecker, load_env_file, validate_public_ip
 
 MAX_TARGETS = 50
@@ -156,14 +159,15 @@ class HeaderStore:
 FARM_POST_ROUTES = {"/api/farm/hello", "/api/farm/report", "/api/farm/account", "/api/farm/settings"}
 FLEET_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/import", "/api/fleet/pc", "/api/fleet/roster", "/api/fleet/proxies",
                      "/api/fleet/group", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/undo", "/api/fleet/layout", "/api/fleet/web",
-                     "/api/fleet/secrets", "/api/fleet/prov", "/api/fleet/halt", "/api/fleet/force"}
+                     "/api/fleet/secrets", "/api/fleet/prov", "/api/fleet/halt", "/api/fleet/force", "/api/fleet/chain", "/api/fleet/webhook"}
+AGENT_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/web", "/api/farm/hello", "/api/farm/report"}
 LIST_POST_ROUTES = {"/api/fleet/import", "/api/fleet/proxies", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/layout", "/api/fleet/web", "/api/fleet/secrets"}
 
 
 def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | None, page: bytes,
                  setup_script: bytes | None, headers_store: HeaderStore, farm: FarmStore | None = None,
                  unlock: Unlocker | None = None, shell: bytes | None = None, logo: bytes | None = None,
-                 fleet: Fleet | None = None):
+                 fleet: Fleet | None = None, agent_token: str | None = None):
     class Handler(BaseHTTPRequestHandler):
         timeout = REQUEST_TIMEOUT_S
 
@@ -194,6 +198,13 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 return True
             supplied = self.headers.get("Authorization", "")
             return hmac.compare_digest(supplied.encode("utf-8"), f"Bearer {token}".encode("utf-8"))
+
+        def _is_agent(self) -> bool:
+            """The caller holds FARM_AGENT_TOKEN (controllers and the browser agent). That token opens nothing but AGENT_ROUTES."""
+            if agent_token is None:
+                return False
+            supplied = self.headers.get("Authorization", "")
+            return hmac.compare_digest(supplied.encode("utf-8"), f"Bearer {agent_token}".encode("utf-8"))
 
         def _send_state(self, etag: str, body: bytes, packed: bytes | None) -> None:
             """A dashboard view: 304 when the browser already has it, gzip when it accepts it."""
@@ -255,7 +266,8 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                                         {"Content-Disposition": 'attachment; filename="setup.cmd"'})
             if parsed.path == "/api/health":
                 pst = farm.persist if farm is not None else {}
-                return self._send(200, {"ok": True, "saved": not pst.get("writeError"), "loaded": bool(pst.get("loaded"))})
+                return self._send(200, {"ok": True, "saved": not pst.get("writeError"), "loaded": bool(pst.get("loaded")),
+                                        "loadError": bool(pst.get("loadError"))})
             # Column names are plain labels, not secret, so reading them needs no token;
             # the page loads them before the user has entered one.
             if parsed.path == "/api/headers":
@@ -277,7 +289,7 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 except ValueError:
                     gid = None
                 view = (q.get("v") or ["main"])[0]
-                if view not in ("main", "part", "manage", "group", "all"):
+                if view not in ("main", "part", "manage", "group", "attention", "all"):
                     return self._send(400, {"error": "unknown view"})
                 return self._send_state(*fleet.state_response(view, pc_sel, gid))
             if parsed.path == "/api/fleet/find" and fleet is not None:
@@ -319,8 +331,10 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
             if (path not in ("/api/proxy-check", "/api/headers") and not (farm is not None and path in FARM_POST_ROUTES)
                     and not (fleet is not None and path in FLEET_POST_ROUTES)):
                 return self._send(404, {"error": "not_found"})
-            if not self._authorized():
+            agent = path in AGENT_ROUTES and self._is_agent()
+            if not agent and not self._authorized():
                 return self._send(401, {"error": "unauthorized"})
+            trusted = agent or agent_token is None      # with a separate controller token, password-carrying ops go to its holder only
             payload = self._read_json_body(MAX_LIST_POST_BYTES if path in LIST_POST_ROUTES else MAX_POST_BYTES)
             if payload is None:
                 return
@@ -329,9 +343,9 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                     return self._send(400, {"error": "body must be a JSON object"})
                 try:
                     if path == "/api/fleet/hello":
-                        return self._send(200, fleet.hello(payload))
+                        return self._send(200, fleet.hello(payload, trusted))
                     if path == "/api/fleet/report":
-                        return self._send(200, fleet.report(payload))
+                        return self._send(200, fleet.report(payload, trusted))
                     with farm._lock:
                         fleet.touch()
                         if path == "/api/fleet/cleanup":
@@ -340,6 +354,10 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                             return self._send(200, fleet.mark(payload))
                         if path == "/api/fleet/secrets":
                             return self._send(200, fleet.secrets_import(payload))
+                        if path == "/api/fleet/chain":
+                            return self._send(200, fleet.chain_action(payload))
+                        if path == "/api/fleet/webhook":
+                            return self._send(200, fleet.hook_action(payload))
                         if path == "/api/fleet/force":
                             return self._send(200, fleet.force_set(payload))
                         if path == "/api/fleet/halt":
@@ -455,12 +473,20 @@ def main() -> None:
     print(f"secrets: ready={store.ready} accounts={len(store.data['accounts'])} proxies={len(store.data['proxies'])}"
           + (f" error={store.error}" if store.error else ""), flush=True)
     fleet = Fleet(farm, store)
+    # Optional second token for the Lua controllers and the browser agent. Without it they use PROXYCHECK_TOKEN (as before). With it,
+    # the dashboard token (which the logo unlock hands out) can no longer fetch the create / proxy ops that carry stored passwords.
+    agent_token = os.environ.get("FARM_AGENT_TOKEN", "").strip() or None
+    if agent_token is not None and (token is None or hmac.compare_digest(agent_token.encode(), token.encode())):
+        sys.exit("FARM_AGENT_TOKEN must differ from PROXYCHECK_TOKEN (and needs PROXYCHECK_TOKEN to be set).")
+    fleet.agent_token = agent_token is not None
+    fleet.hook = Notifier(store, os.environ.get("DISCORD_WEBHOOK_URL", ""))
+    print(f"discord webhook: set={fleet.hook.status()['set']}", flush=True)
     print(f"state: loaded={farm.persist['loaded']} saved={not farm.persist['writeError']} "
           f"accounts={len(farm.s['accounts'])} proxies={len(farm.s['proxies'])} "
           f"roster={len(fleet.f.get('roster', []) or [])} groups={len(fleet.f.get('groups', {}) or {})}", flush=True)
     server = ThreadingHTTPServer((host, port),
                                  make_handler(checker, allow_origin, token, page, setup_script, headers_store, farm,
-                                              unlock, shell, logo, fleet))
+                                              unlock, shell, logo, fleet, agent_token))
     print(f"proxycheck listening on http://{host}:{port}", flush=True)
 
     def stop(signum, frame):       # a redeploy sends SIGTERM: leave the loop so the last changes are written

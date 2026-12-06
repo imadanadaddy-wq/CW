@@ -27,7 +27,7 @@ def py_post(url, body, auth):
 lua = LuaRuntime(unpack_returned_tuples=True)
 lua.execute("""
 function setup(src)
-  W = { clock = 0, logs = {}, profs = { {id=100,name="tower"} }, proxies = {}, pending = {}, created = {}, cproxies = {}, updates = {}, nid = 200, terminated = false }
+  W = { clock = 0, logs = {}, profs = { {id=100,name="tower"} }, proxies = {}, pending = {}, created = {}, cproxies = {}, updates = {}, deleted = {}, nid = 200, terminated = false }
   local core = { stage = { LOGIN = 1, FIELD = 2 } }
   function core.get_update_time() return W.clock end
   function core.log(m) W.logs[#W.logs+1] = m end
@@ -43,7 +43,8 @@ function setup(src)
     get_current = function() return { id = 100, name = "tower" } end,
     list = function() local o = {} for _, p in ipairs(W.profs) do o[#o+1] = { id=p.id, name=p.name, running = p.id == 100, proxy_id = p.proxy_id } end return o end,
     proxies = function() return W.proxies end,
-    get = function(id) for _, p in ipairs(W.profs) do if p.id == id then return { id = id, running = id == 100, proxy_id = p.proxy_id } end end return { id = id, running = id == 100 } end,
+    get = function(id) for _, p in ipairs(W.profs) do if p.id == id then return { id = id, name = p.name, running = id == 100 or p.running == true, proxy_id = p.proxy_id } end end if W.strict then return nil end return { id = id, running = id == 100 } end,
+    delete = function(id) W.deleted[#W.deleted+1] = id; W.nid = W.nid + 1; W.pending[#W.pending+1] = { rid = W.nid, kind = "delete", id = id }; return W.nid end,
     update = function(id, ch) W.updates[#W.updates+1] = { id = id, proxy_id = ch.proxy_id }; W.nid = W.nid + 1; W.pending[#W.pending+1] = { rid = W.nid, kind = "update", id = id, proxy_id = ch.proxy_id }; return W.nid end,
     create_proxy = function(o) W.cproxies[#W.cproxies+1] = o; W.nid = W.nid + 1; W.pending[#W.pending+1] = { rid = W.nid, kind = "proxy", o = o }; return W.nid end,
     create = function(o) W.created[#W.created+1] = o; W.nid = W.nid + 1; W.pending[#W.pending+1] = { rid = W.nid, kind = "profile", o = o }; return W.nid end,
@@ -61,6 +62,9 @@ function step(post)
       local id = 50 + #W.proxies
       W.proxies[#W.proxies+1] = { id = id, name = p.o.name, ip = p.o.ip, port = p.o.port }
       W.env.on_game_profile_result(p.rid, { ok = true, proxy_id = id })
+    elseif p.kind == "delete" then
+      for i, x in ipairs(W.profs) do if x.id == p.id then table.remove(W.profs, i) break end end
+      W.env.on_game_profile_result(p.rid, { ok = true })
     elseif p.kind == "update" then
       for _, x in ipairs(W.profs) do if x.id == p.id then x.proxy_id = p.proxy_id end end
       W.env.on_game_profile_result(p.rid, { ok = true })
@@ -110,4 +114,40 @@ check(not any(e.get("proxyFix") for e in fl.f["roster"].values()), "nothing left
 logs = " ".join(str(W.logs[i]) for i in range(1, len(W.logs) + 1))
 check("pp2" not in logs and "PW0" not in logs, "no password in the controller log after the proxy change")
 check("pp2" not in json.dumps(farm.s) and "PW0" not in json.dumps(farm.s), "no password in the saved state")
+
+# ---- ban chain: the site shows a PERMA ban on one profile -> (after the admin's "delete now") the tower deletes exactly that profile
+W.strict = True
+said = []
+class Hook:
+    def send(self, text): said.append(text); return True
+    def status(self): return {"set": True}
+fl.hook = Hook()
+names = {l: fl.f["roster"][l]["profName"] for l in ("new0", "new1", "new2")}
+cards = [{"name": names["new0"], "banned": True, "ban": "Reported suspension Perma ban Reported: today"},
+         {"name": names["new1"], "banned": True, "ban": "Reported suspension Temp ban until tomorrow Reported: today"},
+         {"name": names["new2"], "banned": False}]
+r = fl.web_sync({"computers": [{"name": "1", "online": True}], "profiles": cards, "complete": True})
+check(r["marked"] == 2 and fl._group_state(fl.f["groups"][0]) == "hold", "perma + temp ban on the site: group held")
+check(set(fl.f["delQ"]) == {"new0"}, f"only the perma-banned profile waits for deletion ({sorted(fl.f['delQ'])})")
+for _ in range(300):
+    T[0] += 600; step(py_post)
+check(len(W.deleted) == 0, "nothing is deleted while auto delete is off and nobody pressed 'delete now'")
+pid0 = fl.f["roster"]["new0"]["profileId"]
+for p_i in range(1, len(W.profs) + 1):
+    if W.profs[p_i].id == pid0: W.profs[p_i].running = True
+check(fl.chain_action({"action": "delete_now", "login": "new0"}).get("ok"), "admin presses 'delete now'")
+for _ in range(400):
+    T[0] += 600; step(py_post)
+check(len(W.deleted) == 0, "a profile whose game is running is never deleted")
+for p_i in range(1, len(W.profs) + 1):
+    if W.profs[p_i].id == pid0: W.profs[p_i].running = False
+for _ in range(700):
+    T[0] += 600; step(py_post)
+deleted = [W.deleted[i] for i in range(1, len(W.deleted) + 1)]
+check(deleted == [pid0], f"exactly the perma-banned profile was deleted, once ({deleted} vs {pid0})")
+check("new0" not in fl.f["roster"] and "new1" in fl.f["roster"] and "new2" in fl.f["roster"], "its account left the roster; the temp-banned and the clean one stay")
+check(fl.f["delQ"] == {} and fl._group_state(fl.f["groups"][0]) == "hold", "queue empty, group still held for the admin")
+text = "\n".join(said)
+check("new0" not in text and "PW0" not in text and "pp2" not in text and "tok" not in text.split(), "webhook text: no full login, no password, no token")
+check("영구" in text and "기간" in text and "삭제 완료" in text, "webhook text names perma / temp and the finished deletion")
 sys.exit(1 if fails else 0)

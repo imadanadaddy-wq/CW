@@ -11,6 +11,7 @@ for _ in range(50):
 def line(i): return f"user{i}@mail.com:PwAcc{i}"
 LINES = "\n".join(line(i) for i in range(7))
 SECRETS = ("PwAcc", "proxyuser", "proxypass")
+HOOK = "https://discord.com/api/webhooks/123456789012345678/" + "z" * 64      # shaped like a webhook; nothing is ever sent to it here
 def api(path, body=None):
     req = urllib.request.Request(BASE + path, data=json.dumps(body).encode() if body is not None else None, headers={"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"})
     return json.loads(urllib.request.urlopen(req, timeout=5).read())
@@ -28,7 +29,7 @@ try:
         pg.on("dialog", lambda d: (dialogs.append(d.message), d.accept()))
         pg.add_init_script(f"localStorage.setItem('proxycheck-token','{TOKEN}')")
         pg.goto(BASE + "/")
-        check([t.inner_text() for t in pg.locator(".tab").all()] == ["MAIN", "PART", "관리", "프록시 검사"], "tabs are MAIN / PART / 관리 / 프록시 검사")
+        check([t.inner_text() for t in pg.locator(".tab").all()] == ["MAIN", "PART", "관리", "주의", "프록시 검사"], "tabs are MAIN / PART / 관리 / 주의 / 프록시 검사")
         check(pg.locator("#view-main").is_visible(), "MAIN opens first")
         pg.wait_for_selector("#main-alerts .guide"); check("처음이면" in pg.inner_text("#main-alerts"), "MAIN: empty state shows the setup steps")
 
@@ -84,7 +85,32 @@ try:
         pg.wait_for_selector(".gc.dead", state="detached")
         check("가동" in pg.inner_text("#group-detail"), "프록시 교체: the group runs again with the new proxy")
         # account ban -> drop, delete banned, fill
-        pg.click('#group-detail [data-act="ban"][data-login="user1@mail.com"]'); pg.wait_for_selector("#group-detail:has-text('밴으로 빠짐')")
+        # account ban -> ban chain: the group is held (attention tab), its proxy quarantined for 7 days
+        dialogs.clear(); pg.click('#group-detail [data-act="ban"][data-login="user1@mail.com"]'); pg.wait_for_selector("#group-detail:has-text('주의 (멈춤')")
+        check(len(dialogs) == 1 and "7일 격리" in dialogs[0], "계정 밴: the confirm says what will happen (held, proxy quarantined)")
+        pg.wait_for_selector("#nav-attention:text-is('1')"); check(True, "주의 tab shows how many groups are held")
+        pg.click('#group-detail [data-act="to_attention"]'); pg.wait_for_selector("#att-groups .att-g")
+        a = pg.inner_text("#att-groups")
+        check("그룹 1-1" in a and "user1@mail.com" in a and "밴 아님 · 주의" in a and "격리" in a, "주의: the held group lists its accounts (banned / not banned) and the quarantined proxy")
+        held = api("/api/fleet/state?v=attention")["attention"]["groups"][0]["proxy"]
+        check(held in pg.inner_text("#att-quar") and "남음" in pg.inner_text("#att-quar"), "주의: the group's proxy is listed in the 7-day quarantine")
+        st = api("/api/fleet/state?v=manage")
+        check(st["proxies"]["quarantine"] == 1 and st["proxies"]["free"] == 1, "격리 프록시 is not offered as unused")
+        shot(pg, "attention")
+        pg.click('#att-groups [data-att="unhold"]'); pg.wait_for_selector("#att-msg:has-text('아직 못 돌아요')", timeout=6000)
+        check(api("/api/fleet/state?v=attention")["attention"]["groups"] == [], "주의 › 재개: the hold is lifted (a banned account still keeps the group out)")
+        pg.click('#att-quar [data-att="release"]'); pg.wait_for_selector("#att-quar:has-text('격리 중인 프록시가 없어요')", timeout=6000)
+        check(True, "주의 › 격리 해제: the admin can end the quarantine early")
+        pg.fill("#att-hook", "https://example.com/not-discord"); pg.click("#att-hook-save"); pg.wait_for_selector("#att-hook-msg:has-text('하지 못했어요')", timeout=6000)
+        check(True, "웹훅: anything but a Discord webhook URL is refused")
+        pg.fill("#att-hook", HOOK); pg.click("#att-hook-save"); pg.wait_for_selector("#att-hook-msg:has-text('저장했어요')", timeout=6000)
+        pg.wait_for_selector("#att-hook-state:has-text('설정됨')")
+        check(pg.input_value("#att-hook") == "" and "webhooks" not in pg.inner_text("#view-attention"), "웹훅: saved, field emptied, the address is not shown again")
+        hook_back = "".join(json.dumps(api(f"/api/fleet/state?v={v}")) for v in ("main", "manage", "attention", "all")) + json.dumps(api("/api/fleet/export")) + json.dumps(api("/api/farm/state"))
+        check(api("/api/fleet/state?v=attention")["attention"]["webhook"]["set"] is True and "z" * 30 not in hook_back and "webhooks/" not in hook_back, "웹훅: state says 'set' only, the address never comes back out")
+        pg.click("#att-hook-clear"); pg.wait_for_selector("#att-hook-state:has-text('설정 안 됨')", timeout=6000)      # (so nothing below is ever sent anywhere)
+        check(api("/api/fleet/state?v=attention")["attention"]["webhook"]["set"] is False, "웹훅: 삭제 removes it")
+        pg.click('button[data-view="manage"]'); pg.wait_for_selector("#group-detail:has-text('밴으로 빠짐')")
         shot(pg, "manage-groups-banned")
         pg.click('#group-detail [data-act="delete_bad"]'); pg.wait_for_selector("#group-detail:has-text('계정 부족')")
         check("user1@mail.com" not in pg.inner_text("#group-detail"), "밴 계정 삭제: the banned account is gone")
@@ -182,9 +208,13 @@ try:
         check(len(sent) > 15 and all(x not in outside for x in SECRETS), "passwords / OG email / proxy login are sent only to /api/fleet/secrets")
         check(secret_posts and any("PwAcc" in b for b in secret_posts), "the pasted records reached the secrets endpoint")
         back = ""
-        for v in ("main", "part", "manage"):
+        for v in ("main", "part", "manage", "attention", "all"):
             back += json.dumps(api(f"/api/fleet/state?v={v}"))
+        back += json.dumps(api("/api/fleet/export")) + json.dumps(api("/api/farm/state"))
         check(not any(x in back for x in ("PwAcc", "proxyuser", "proxypass")), "no password ever comes back out of any state view")
+        hook_posts = [b for u, b in sent if "z" * 30 in b]
+        check(len(hook_posts) == 1 and all(u.endswith("/api/fleet/webhook") for u, b in sent if "z" * 30 in b) and "z" * 30 not in back and not any("z" * 30 in u for u in urls),
+              "the webhook address was sent once, to /api/fleet/webhook only, never in a URL")
         check('"id":"user0@mail.com"' in "".join(b for u, b in sent).replace(" ", "") and "9.9.9.1:8080" in outside, "account ids and proxy IP:PORT were sent")
         check(not errs, f"js errors: {errs}")
         b.close()

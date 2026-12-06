@@ -30,7 +30,7 @@ class SecretStore:
     def __init__(self, path: str, secret: str | None):
         self.path = path
         self._lock = threading.Lock()
-        self.data = {"accounts": {}, "proxies": {}}
+        self.data = {"accounts": {}, "proxies": {}, "misc": {}}     # misc: other secrets (the Discord webhook URL)
         self.error: str | None = None          # fatal: no key, no library, or a file that cannot be decrypted (never overwritten)
         self.write_error: str | None = None    # the last write failed (full / read-only volume); cleared by the next good write
         self._fernet = None
@@ -59,6 +59,8 @@ class SecretStore:
         try:
             data = json.loads(self._fernet.decrypt(raw))
             if isinstance(data.get("accounts"), dict) and isinstance(data.get("proxies"), dict):
+                if not isinstance(data.get("misc"), dict):
+                    data["misc"] = {}          # a file written before `misc` existed
                 self.data = data
         except (InvalidToken, ValueError):
             self.error = "secrets file cannot be decrypted (key changed?)"   # never overwrite it in this state
@@ -109,6 +111,20 @@ class SecretStore:
             for l in labels or []:
                 self.data["proxies"].pop(l, None)
             self._save()
+
+    def set_misc(self, key: str, value: str | None) -> bool:
+        """Another secret kept encrypted (the Discord webhook URL). None removes it."""
+        if not self.ready:
+            return False
+        with self._lock:
+            if value is None:
+                self.data["misc"].pop(key, None)
+            else:
+                self.data["misc"][key] = str(value)[:400]
+            return self._save()
+
+    def get_misc(self, key: str) -> str | None:
+        return self.data["misc"].get(key)
 
     # ---- read (server-internal only)
     def account_credentials(self, login: str) -> dict | None:

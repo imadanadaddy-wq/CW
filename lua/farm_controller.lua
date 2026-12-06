@@ -18,6 +18,8 @@ local RETRY_MS      = 10000
 -- Data sent to your own CW dashboard (user-approved workflow): account id/name, run state, level, char name,
 -- class/profile/proxy NAMES. Fleet mode (PC_ID >= 1) also sends the game profile list (id, name, running, proxy id) and the
 -- proxy list (id, name, host, port). Never e-mail, password, proxy login or session id: Violet never exposes them. (The server may send passwords DOWN in a `create` / `proxy` op; they go only to core.game_profiles.create / create_proxy.)
+-- A `delete` op (the site shows a PERMA ban on that profile) is carried out with core.game_profiles.delete, only when the profile of
+-- that id still has the name the server named and no game runs from it.
 local FLEET = PC_ID >= 1
 local API   = FLEET and "/api/fleet" or "/api/farm"
 
@@ -210,6 +212,17 @@ local function queue_op(op)
         end
         return
     end
+    if op.op == "delete" then          -- the site shows a PERMA ban on this profile: the dashboard asks to delete it (never a running one)
+        if type(op.login) ~= "string" or type(op.profile) ~= "number" or type(op.name) ~= "string" then return end
+        if st.op_cur and st.op_cur.op == "delete" and st.op_cur.profile == op.profile then return end
+        for _, q in ipairs(st.ops) do
+            if q.op == "delete" and q.profile == op.profile then return end
+        end
+        if #st.ops < 20 then
+            st.ops[#st.ops + 1] = { op = "delete", login = op.login, profile = op.profile, name = op.name }
+        end
+        return
+    end
     if op.op ~= "launch" or not op.profile then return end
     if st.op_cur and st.op_cur.profile == op.profile then return end
     for _, q in ipairs(st.ops) do
@@ -348,6 +361,14 @@ local function finish_op(ok, err, msg)
                                       error = (not ok) and tostring(err) or nil, message = (not ok) and text or nil }
         return
     end
+    if o and o.op == "delete" then
+        local text = msg and tostring(msg):sub(1, 200) or nil
+        if ok then log("deleted profile " .. tostring(o.name) .. " id=" .. tostring(o.profile))
+        else log_once("op", "delete of profile " .. tostring(o.name) .. " failed: " .. tostring(err), 5000) end
+        st.outbox[#st.outbox + 1] = { event = "op_result", op = "delete", login = o.login, profile = o.profile, ok = ok and true or false,
+                                      error = (not ok) and tostring(err) or nil, message = (not ok) and text or nil }
+        return
+    end
     if o and ok then log("launch ok: profile " .. tostring(o.profile)) end
     if o and not ok then
         -- result.message is Violet's user-safe text (for a banned profile it may carry the reason); keep it short
@@ -371,6 +392,7 @@ function on_game_profile_result(request_id, result)
             end
             return
         end
+        if o.op == "delete" then return finish_op(true) end
         if o.op == "proxy" then
             if o.stage == "mkproxy" then
                 o.stage, o.req, o.proxy_id = "setproxy", nil, result.proxy_id      -- proxy exists now, put it on the profile
@@ -674,6 +696,18 @@ local function run_ops()
             if not req then return finish_op(false, why) end
             o.stage, o.req = "updating", req
         end
+        return
+    end
+    if o.op == "delete" then
+        if o.stage ~= "start" then return end
+        if core.game_profiles.list() == nil then return finish_op(false, "busy") end   -- no list yet: "missing" would mean nothing
+        local prof = core.game_profiles.get(o.profile)
+        if not prof then return finish_op(false, "not_found") end                 -- already gone (the server treats this as done)
+        if not same_name(prof.name, o.name) then return finish_op(false, "name_mismatch") end   -- the id now belongs to another profile: hands off
+        if prof.running or prof.is_current then return finish_op(false, "running") end
+        local req, why = core.game_profiles.delete(o.profile)
+        if not req then return finish_op(false, why) end
+        o.stage, o.req = "deleting", req
         return
     end
     if o.stage ~= "start" then return end
