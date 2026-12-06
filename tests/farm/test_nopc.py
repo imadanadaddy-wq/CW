@@ -145,5 +145,31 @@ class ManualHold(unittest.TestCase):
         self.assertEqual(fl.hello(w)["cmd"]["action"], "finish")
 
 
+
+class LaunchRoundRobin(unittest.TestCase):
+    def test_one_click_per_pc_per_report_and_the_first_pc_moves_on(self):
+        import fleet as F
+        farm, fl, clock, _ = make()
+        fl.set_pc({"pc": 1, "sessions": 6})                        # PC 1 has many seats, PC 2 one: PC 1 must not take every click
+        fl._launch_ready = lambda *a: True
+        clock.t += 5 * 60_000
+        seen, firsts = [], set()
+        for _ in range(40):
+            for k in fl.f["pcs"]:
+                fl.f["pcs"][k]["web"] = clock.t
+            got = fl.web_launch()
+            per = {}
+            for g in got:
+                per[g["pc"]] = per.get(g["pc"], 0) + 1
+            self.assertLessEqual(max(per.values(), default=0), F.WEB_LAUNCH_PER_PC)
+            self.assertLessEqual(len(got), F.WEB_LAUNCH_MAX)
+            if len(per) > 1:
+                firsts.add(got[0]["pc"])
+            seen += got
+            clock.t += 30 * 60_000
+        self.assertEqual({g["pc"] for g in seen}, {1, 2})
+        self.assertEqual(firsts, {1, 2})
+
+
 if __name__ == "__main__":
     unittest.main()
