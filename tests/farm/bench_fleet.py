@@ -96,8 +96,8 @@ def browser():
         pg.goto(BASE + "/")
         cdp = pg.context.new_cdp_session(pg)
         cdp.send("Performance.enable")
-        for view in ("main", "part", "manage"):
-            pg.click(f'button[data-view="{view}"]')
+        for view, tab in (("main", "main"), ("part", "sched"), ("manage", "profile")):      # the server view each screen's first inner tab reads
+            pg.click(f'button[data-view="{tab}"]')
             pg.wait_for_timeout(2500)
             m0 = {m["name"]: m["value"] for m in cdp.send("Performance.getMetrics")["metrics"]}
             got.clear()
