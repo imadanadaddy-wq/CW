@@ -1022,4 +1022,15 @@ end
 
 function on_unload(reason)
     st.cmd, st.g = nil, nil
+    -- Why the script stops, in the console and (best effort, no answer is awaited) in the dashboard's event log. "disabled" after a
+    -- settings profile switch means: the profile that was activated has this script switched off (scripts are on/off per settings profile).
+    local ok, ap = pcall(core.profiles.get_active)
+    local pname = ok and type(ap) == "table" and ap.name or nil
+    log("script stops: " .. tostring(reason) .. (pname and (" (active settings profile: " .. tostring(pname) .. ")") or ""))
+    if reason == "reload" or not st.account then return end
+    pcall(function()
+        core.http.post(SERVER .. API .. "/report", json.encode({ event = "unload", reason = tostring(reason), profile = pname, account = st.account.id,
+            pc = FLEET and PC_SEND or nil, ctl = FLEET and CTL or nil, role = FLEET and ROLE or nil }),
+            "application/json", { ["Authorization"] = "Bearer " .. TOKEN }, function() end)
+    end)
 end
