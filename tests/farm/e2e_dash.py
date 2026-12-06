@@ -106,6 +106,10 @@ try:
         pg.fill("#att-hook", HOOK); pg.click("#att-hook-save"); pg.wait_for_selector("#att-hook-msg:has-text('저장했어요')", timeout=6000)
         pg.wait_for_selector("#att-hook-state:has-text('설정됨')")
         check(pg.input_value("#att-hook") == "" and "webhooks" not in pg.inner_text("#view-attention"), "웹훅: saved, field emptied, the address is not shown again")
+        hook_back = "".join(json.dumps(api(f"/api/fleet/state?v={v}")) for v in ("main", "manage", "attention", "all")) + json.dumps(api("/api/fleet/export")) + json.dumps(api("/api/farm/state"))
+        check(api("/api/fleet/state?v=attention")["attention"]["webhook"]["set"] is True and "z" * 30 not in hook_back and "webhooks/" not in hook_back, "웹훅: state says 'set' only, the address never comes back out")
+        pg.click("#att-hook-clear"); pg.wait_for_selector("#att-hook-state:has-text('설정 안 됨')", timeout=6000)      # (so nothing below is ever sent anywhere)
+        check(api("/api/fleet/state?v=attention")["attention"]["webhook"]["set"] is False, "웹훅: 삭제 removes it")
         pg.click('button[data-view="manage"]'); pg.wait_for_selector("#group-detail:has-text('밴으로 빠짐')")
         shot(pg, "manage-groups-banned")
         pg.click('#group-detail [data-act="delete_bad"]'); pg.wait_for_selector("#group-detail:has-text('계정 부족')")
@@ -209,10 +213,8 @@ try:
         back += json.dumps(api("/api/fleet/export")) + json.dumps(api("/api/farm/state"))
         check(not any(x in back for x in ("PwAcc", "proxyuser", "proxypass")), "no password ever comes back out of any state view")
         hook_posts = [b for u, b in sent if "z" * 30 in b]
-        check(len(hook_posts) == 1 and all(u.endswith("/api/fleet/webhook") for u, b in sent if "z" * 30 in b) and "z" * 30 not in back and "webhooks/" not in back and not any("z" * 30 in u for u in urls),
-              "the webhook address went to /api/fleet/webhook once and never comes back out")
-        check(api("/api/fleet/state?v=attention")["attention"]["webhook"]["set"] is True, "웹훅: state says 'set' only")
-        api("/api/fleet/webhook", {"action": "clear"})
+        check(len(hook_posts) == 1 and all(u.endswith("/api/fleet/webhook") for u, b in sent if "z" * 30 in b) and "z" * 30 not in back and not any("z" * 30 in u for u in urls),
+              "the webhook address was sent once, to /api/fleet/webhook only, never in a URL")
         check('"id":"user0@mail.com"' in "".join(b for u, b in sent).replace(" ", "") and "9.9.9.1:8080" in outside, "account ids and proxy IP:PORT were sent")
         check(not errs, f"js errors: {errs}")
         b.close()
