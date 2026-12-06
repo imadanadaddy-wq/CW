@@ -201,6 +201,7 @@ class Fleet:
         f.setdefault("audit", [])        # {"t","msg"}: what was changed from the dashboard
         f.setdefault("undo", None)       # one snapshot taken before the last destructive action
         f.setdefault("groupMode", False)
+        f.setdefault("groupsUsed", bool(f["groups"]) or any(str(e.get("msg") or "").startswith(("그룹", "묶음")) for e in f.get("audit") or []))
         f.setdefault("roster", {})       # login -> {"login", "proxy", "profileId", "match"}
         f.setdefault("order", [])
         f.setdefault("slots", {})        # "1-1" -> {"pc": 1, "n": 1, "offset": ms, "members": [login|None] * 3}
@@ -250,6 +251,9 @@ class Fleet:
         self._by_pc = {}                 # pc -> its slots in order
         self._seat = None                # login -> (slot, idx)
         self._loc = {}                   # slot key -> (computed at, valid until, locate() result)
+        if f["groupsUsed"] and not f["groupMode"]:      # state saved while "last group deleted" still meant "fill the seats from the queue"
+            f["groupMode"] = True
+            self.assign()
         self.pm = ProfileManager(self)   # 기존 프로필 관리: rename / proxy / settings profile of existing profiles (memory only)
         if first_chain:                  # state written before the ban chain existed: apply the rule to the bans already known
             old = [x for g in f["groups"] for x in g["accounts"] if (f["roster"].get(x) or {}).get("badSrc") == "web"]
@@ -590,9 +594,18 @@ class Fleet:
                 self.f["roster"][login]["proxy"] = ""
         self.f["groups"].remove(g)
 
-    def _after_groups(self) -> None:
-        if not self.f["groups"]:
+    def _mode(self) -> None:
+        """Group mode stays on once groups were ever made: with the last group deleted the seats are EMPTY (before, the seats were
+        silently filled again from the account queue, so deleted groups seemed to stay). A store that never had groups keeps the queue."""
+        if not self.f["roster"] and not self.f["groups"]:
+            self.f["groupsUsed"] = False                # every account deleted: a fresh start
+        if self.f["groups"] or self.f.get("groupsUsed"):
+            self.f["groupMode"] = True
+        else:
             self.f["groupMode"] = False
+
+    def _after_groups(self) -> None:
+        self._mode()
         self.assign()
         self._save()
 
@@ -629,7 +642,7 @@ class Fleet:
                 self._set_group_proxy(g, proxies[k])
                 gid += 1; k += 1
             bundle += 1
-        self.f["groupMode"] = True
+        self.f["groupMode"] = self.f["groupsUsed"] = True
         self._audit(f"그룹 만들기: 묶음 {len(want)}개 · 세션 {sessions}개")
         self._after_groups()
         return {"ok": True, "created": sessions, "bundles": len(want)}
@@ -1342,6 +1355,31 @@ class Fleet:
             return {"error": "halt"}
         now, queued, skipped, running = self._now(), 0, [], []
         run = self._web_run(now)
+        if isinstance(body.get("profiles"), list):      # 관리 > 기존 프로필: any Violet profile, on the PC the dashboard names
+            pc = self._whole(body.get("pc"), 1, 999)
+            if pc is None or str(pc) not in self.f["pcs"]:
+                return {"error": "unknown pc"}
+            by_id = {p["id"]: p for p in self.f["profiles"]}
+            linked = {e["profileId"]: login for login, e in self.f["roster"].items() if e.get("profileId") is not None}
+            for raw in body["profiles"][:30]:
+                p = by_id.get(self._whole(raw, 0, 10 ** 12))
+                if not p or not p.get("name"):
+                    skipped.append(str(raw))
+                    continue
+                login = linked.get(p["id"])
+                name, key = (self._card_name(login) if login else p["name"]), login or f"#{p['id']}"
+                if name in run or p.get("running"):
+                    running.append(name)
+                    continue
+                if any(x["login"] == key for x in self.f["forceLaunch"]):
+                    continue
+                self.f["forceLaunch"].append({"pc": pc, "profile": name, "login": key, "t": now})
+                self.f["issued"]["w:" + key] = {"t": now}
+                queued += 1
+            if queued:
+                self._audit(f"기존 프로필 켜기: {queued}개 → PC {pc}")
+            self._save()
+            return {"ok": True, "queued": queued, "skipped": skipped, "running": running}
         logins = body.get("logins") if isinstance(body.get("logins"), list) else []
         for login in [str(x) for x in logins][:30]:
             ent = self.f["roster"].get(login)
@@ -1627,7 +1665,8 @@ class Fleet:
         if test is not None:                             # the worker under a trade-window test stays where it is
             self._gst.pop(aid, None)
             return test
-        if not g["on"] or g.get("map") is None or a is None or not isinstance(cmd, dict) or cmd.get("action") not in ("level", "rest"):
+        held = isinstance(cmd, dict) and cmd.get("action") == "idle" and cmd.get("reason") == "hold"    # 수동 시험: a game started by hand
+        if not g["on"] or g.get("map") is None or a is None or not isinstance(cmd, dict) or (cmd.get("action") not in ("level", "rest") and not held):
             self._gst.pop(aid, None)
             return cmd
 
@@ -1787,7 +1826,8 @@ class Fleet:
         self.f["groups"] = groups
         for g in groups:
             self._set_group_proxy(g, g["proxy"])
-        self.f["groupMode"] = bool(groups)
+        self.f["groupsUsed"] = bool(groups) or bool(self.f.get("groupsUsed"))
+        self._mode()
         for slot in self.f["slots"].values():
             slot["group"], slot["members"] = None, [None] * PER_SLOT
         self._audit(f"배치 가져오기: 계정 {len(accounts)} · 프록시 {len(pool)} · 그룹 {len(groups)}")
@@ -1850,8 +1890,7 @@ class Fleet:
                 self._drop_accounts(gone)
                 removed = len(gone)
         self._match()
-        if not self.f["groups"]:
-            self.f["groupMode"] = False
+        self._mode()
         self.assign()
         self.farm._log("info", f"import: {added} added, {updated} updated, {removed} removed")
         if added or removed:
@@ -2110,8 +2149,7 @@ class Fleet:
             self._snapshot("계정 삭제 1개")
             self._drop_accounts([login])
             self._audit(f"계정 삭제: {login}")
-            if not self.f["groups"]:
-                self.f["groupMode"] = False
+            self._mode()
         elif body.get("action") == "set_proxy":
             if self.f["groupMode"] and any(login in g["accounts"] for g in self.f["groups"]):
                 return {"error": "proxy comes from the group"}

@@ -499,7 +499,7 @@ def main() -> None:
     print(f"discord webhook: set={fleet.hook.status()['set']}", flush=True)
     print(f"state: loaded={farm.persist['loaded']} saved={not farm.persist['writeError']} "
           f"accounts={len(farm.s['accounts'])} proxies={len(farm.s['proxies'])} "
-          f"roster={len(fleet.f.get('roster', []) or [])} groups={len(fleet.f.get('groups', {}) or {})}", flush=True)
+          f"roster={len(fleet.f.get('roster', []) or [])} groups={len(fleet.f.get('groups', {}) or {})} groupMode={fleet.f.get('groupMode')} seated={sum(1 for sl in fleet.f.get('slots', {}).values() for m in sl['members'] if m)}", flush=True)
     server = ThreadingHTTPServer((host, port),
                                  make_handler(checker, allow_origin, token, page, setup_script, headers_store, farm,
                                               unlock, shell, logo, fleet, agent_token))
