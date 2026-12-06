@@ -202,13 +202,109 @@ try:
         check(api("/api/fleet/state?v=manage")["autoRefill"] is False, "그룹: 자동 보충 can be switched off again")
         pg.click('button[data-view="main"]')
 
+        # ---- 관리 › 기존 프로필: the Violet profiles that already exist (rename / proxy / settings profile through the tower) ----
+        VP = [{"id": 100 + i, "name": f"user{i}@mail.com", "running": False, "game": "classic"} for i in range(7)] + \
+             [{"id": 301 + i, "name": f"legacy {i + 1}", "running": i == 3, "game": "classic", "proxyId": 71 if i == 0 else None, "settingsId": 7 if i == 0 else None} for i in range(4)] + \
+             [{"id": 305, "name": "le***@mail.com", "running": False, "game": "classic"}, {"id": 400, "name": "gms profile", "running": False, "game": "gms"}]
+        VX = [{"id": 71, "name": "px one", "ip": "7.7.7.1", "port": 1080}, {"id": 72, "name": "px two", "ip": "7.7.7.2", "port": 1080}, {"id": 79, "name": "violet px", "ip": "7.7.7.9", "port": 1080, "managed": True}]
+        VS = [{"id": 7, "name": "Classic base"}, {"id": 8, "name": "Hero"}]
+        def tower(report=None):               # the tower's controller: a hello with the current lists, or one report; returns the `update` ops it got
+            body = report or {"pc": 1, "current": 100, "profiles": VP, "proxies": VX, "settingsList": VS, "settingsProfiles": [x["name"] for x in VS], "classes": ["Hero"], "stage": "FIELD"}
+            return [o for o in api("/api/fleet/" + ("report" if report else "hello"), dict(body, ctl=2))["ops"] if o["op"] == "update"]
+        def tower_run(fail=None):             # carry out every pending op like Violet would, answer, then send the fresh list
+            done = []
+            for _ in range(12):
+                ops = tower({"pc": 1, "event": "heartbeat", "account": 100})
+                for o in ops:
+                    pr = next(x for x in VP if x["id"] == o["profile"]); err = (fail or {}).get(o["profile"])
+                    if not err:
+                        if "name" in o: pr["name"] = o["name"] or o.get("after") or pr["name"]
+                        if "proxyId" in o: pr["proxyId"] = o["proxyId"] or None
+                        if "settingsId" in o: pr["settingsId"] = o["settingsId"] or None
+                    tower({"pc": 1, "event": "op_result", "op": "update", "id": o["id"], "profile": o["profile"], "ok": not err, "error": err, "account": 100})
+                    done.append(o)
+                if not ops and done: break
+                time.sleep(1.2)
+            time.sleep(3.2); tower()
+            return done
+        tower()
+        pg.click('button[data-view="manage"]'); pg.click('button[data-sub="profiles"]'); pg.wait_for_selector("#pm-rows tr")
+        check(pg.locator("#sub-profiles").is_visible() and pg.locator("#sub-groups").is_hidden(), "기존 프로필: its own sub-panel under 관리")
+        check(pg.locator("#pm-rows tr").count() == 12 and "gms profile" not in pg.inner_text("#pm-rows") and "GMS" in pg.inner_text("#pm-head"), "기존 프로필: every Classic profile is listed, the GMS one is not")
+        row = lambda pid: pg.locator(f'#pm-rows tr[data-id="{pid}"]')
+        check("7.7.7.1:1080" in row(301).inner_text() and "Classic base" in row(301).inner_text() and "켜짐" in row(304).inner_text() and "이름 없음" in row(305).inner_text() and "없음" in row(302).inner_text(),
+              "기존 프로필: name (masked e-mail when unnamed), proxy host:port, settings profile, running")
+        check("그룹 " in row(102).inner_text() and pg.locator("#pm-form input[type=password]").count() == 0 and "비밀번호는 Violet이 알려 주지 않아서" in pg.inner_text("#sub-profiles"), "기존 프로필: group members are marked; no password field anywhere")
+        check(pg.locator("#pm-apply").is_disabled(), "기존 프로필: nothing can be applied before a preview")
+        for pid in (301, 302, 303, 304): row(pid).locator(".pm-cb").check()
+        pg.wait_for_selector("#pm-sel:has-text('4개 선택')"); check("켜져 있는 1개" in pg.inner_text("#pm-sel"), "기존 프로필: the selection says how many of it are running")
+        pg.check("#pm-do-name"); pg.fill("#pm-pattern", "fixed"); pg.click("#pm-preview"); pg.wait_for_selector("#pm-errors")
+        check("{n}" in pg.inner_text("#pm-errors") and pg.locator("#pm-apply").is_disabled(), "이름 패턴: without {n} several profiles would get one name -> refused, apply stays off")
+        pg.fill("#pm-pattern", "user0@mail.com {n}"); pg.fill("#pm-pattern", "legacy {n}"); pg.fill("#pm-start", "2"); pg.click("#pm-preview"); pg.wait_for_selector("#pm-errors")
+        check("이미 쓰는 이름" in pg.inner_text("#pm-errors"), "이름: a name another profile already uses is refused in the preview")
+        pg.fill("#pm-pattern", "CW-{n}"); pg.fill("#pm-start", "1"); pg.fill("#pm-pad", "2")
+        pg.check("#pm-do-proxy"); pg.wait_for_selector("#pm-px-warn:visible")
+        check("7일 격리" in pg.inner_text("#pm-px-warn") and "모두 멈춰요" in pg.inner_text("#pm-px-warn"), "프록시: the one-ban-stops-all warning is shown")
+        check(pg.locator('#pm-proxy-one option[value="79"]').is_disabled() and "Violet 프록시" in pg.locator('#pm-proxy-one option[value="79"]').inner_text(), "프록시: a managed (Violet) proxy is marked and cannot be chosen")
+        pg.select_option("#pm-proxy-mode", "share"); pg.wait_for_selector("#pm-px label"); pg.fill("#pm-per", "3")
+        check(pg.locator('#pm-px input[data-px="79"]').is_disabled() and pg.locator("#pm-px label").count() == 3, "프록시 나눠 쓰기: lists the tower's proxies, the managed one is off")
+        pg.locator('#pm-px input[data-px="71"]').check(); pg.click("#pm-preview"); pg.wait_for_selector("#pm-errors:has-text('프록시가 모자라요')")
+        check(True, "프록시 나눠 쓰기: too few proxies for the selection is refused with the numbers")
+        pg.locator('#pm-px input[data-px="72"]').check()
+        pg.check("#pm-do-set"); pg.select_option("#pm-set", "8")
+        pg.click("#pm-preview"); pg.wait_for_selector("#pm-plan:has-text('적용 3')")
+        plan = pg.inner_text("#pm-plan")
+        check("건너뜀 1" in plan and "CW-01" in plan and "CW-03" in plan and "7.7.7.2:1080" in plan and "Hero" in plan and "running" in plan and pg.locator("#pm-errors").count() == 0,
+              "미리보기: names CW-01.., the proxy per 3, the settings profile, and the running profile as skipped")
+        check(pg.locator("#pm-apply").is_enabled(), "미리보기 뒤에만 적용 버튼이 켜져요")
+        pg.fill("#pm-start", "5"); check(pg.locator("#pm-apply").is_disabled(), "the form changed after the preview: apply is off again")
+        pg.fill("#pm-start", "1"); pg.click("#pm-preview"); pg.wait_for_selector("#pm-apply:not([disabled])")
+        dialogs.clear(); pg.click("#pm-apply"); pg.wait_for_selector("#pm-msg:has-text('요청 3개')", timeout=6000)
+        check(len(dialogs) == 1 and "프로필 3개" in dialogs[0] and "건너뛰는 프로필 1개" in dialogs[0], "적용: the confirm names the counts")
+        pg.wait_for_selector("#pm-rows:has-text('대기')"); check("건너뜀" in row(304).inner_text() and "running" in row(304).inner_text(), "적용: queued rows wait, the running profile shows 'skipped: running'")
+        ops = tower_run()
+        check(sorted((o["profile"], o.get("name"), o.get("proxyId"), o.get("settingsId")) for o in ops) == [(301, "CW-01", None, 8), (302, "CW-02", 71, 8), (303, "CW-03", 71, 8)],
+              f"타워가 받은 op: only the changed fields, by profile id ({len(ops)})")
+        pg.wait_for_selector('#pm-rows tr[data-id="303"]:has-text("완료")', timeout=15000)
+        check("CW-02" in row(302).inner_text() and "7.7.7.1:1080" in row(302).inner_text() and "Hero" in row(302).inner_text() and "완료 3" in pg.inner_text("#pm-tally"), "결과: rows turn 'done' once the tower's next list shows the change")
+        shot(pg, "manage-profiles")
+        # the running game closes -> retry
+        VP[10]["running"] = False; tower(); pg.wait_for_selector('#pm-rows tr[data-id="304"]:has-text("꺼짐")', timeout=15000)
+        pg.click("#pm-retry"); pg.wait_for_selector("#pm-job-msg:has-text('다시 요청 1개')", timeout=6000)
+        ops = tower_run({304: "managed_proxy"})
+        pg.wait_for_selector('#pm-rows tr[data-id="304"]:has-text("managed_proxy")', timeout=15000)
+        check(ops[0].get("name") == "CW-04" and ops[0].get("proxyId") == 72 and "Violet 프록시는" in row(304).inner_text() and "실패" in row(304).inner_text(), "다시 시도: the skipped profile keeps its planned values; Violet's error code is shown with an explanation")
+        # per-row edit of a group member's profile: the dashboard link follows the new name
+        pg.click("#pm-clear"); pg.wait_for_selector("#pm-job-msg:has-text('지웠어요')", timeout=6000)
+        pg.uncheck("#pm-all") if pg.locator("#pm-all").is_checked() else None
+        for pid in (301, 302, 303, 304): row(pid).locator(".pm-cb").uncheck()
+        pg.uncheck("#pm-do-proxy"); pg.uncheck("#pm-do-set")
+        row(103).locator(".pm-in").fill("Main 3")
+        check(row(103).locator(".pm-cb").is_checked() and pg.input_value("#pm-name-mode") == "each" and "1개 선택" in pg.inner_text("#pm-sel"), "직접 입력: typing a new name selects the row and switches to per-row names")
+        pg.click("#pm-preview"); pg.wait_for_selector("#pm-plan:has-text('연결도 새 이름으로')")
+        pg.click("#pm-apply"); pg.wait_for_selector("#pm-msg:has-text('요청 1개')", timeout=6000)
+        tower_run(); pg.wait_for_selector('#pm-rows tr[data-id="103"]:has-text("완료")', timeout=15000)
+        ex = api("/api/fleet/export")
+        gst = api("/api/fleet/state?v=manage")
+        check("Main 3" in row(103).inner_text() and "user3@mail.com" in ex["accounts"] and gst["accounts"]["linked"] >= 6, "그룹 계정의 프로필 이름을 바꿔도 계정 연결(Violet 프로필 연결 수)은 그대로")
+        # undo
+        check(pg.locator("#pm-undo").is_enabled() and "4개" in pg.inner_text("#pm-undo"), "되돌리기: counts the profiles changed in this session")
+        dialogs.clear(); pg.click("#pm-undo"); pg.wait_for_selector("#pm-job-msg:has-text('되돌리기 요청 4개')", timeout=6000)
+        tower_run(); pg.wait_for_selector('#pm-rows tr[data-id="103"]:has-text("user3@mail.com")', timeout=15000)
+        pg.wait_for_selector('#pm-rows tr[data-id="301"]:has-text("legacy 1")', timeout=15000)
+        check(len(dialogs) == 1 and [x["name"] for x in VP[7:10]] == ["legacy 1", "legacy 2", "legacy 3"] and VP[7].get("proxyId") == 71 and VP[8].get("proxyId") is None and VP[7].get("settingsId") == 7 and VP[3]["name"] == "user3@mail.com",
+              "되돌리기: old names, proxies and settings profiles are back in (the fake) Violet")
+        pm_back = json.dumps(api("/api/fleet/state?v=profiles"))
+        check(not any(x in pm_back for x in SECRETS) and '"email"' not in pm_back and '"password"' not in pm_back, "기존 프로필 view: no password / e-mail field in it")
+        pg.click('button[data-sub="accounts"]'); pg.click('button[data-view="main"]')
+
         # option B: passwords go to the server ONLY through POST /api/fleet/secrets; nowhere else, never in a URL, never back out
         outside = "".join(b for u, b in sent if not u.endswith("/api/fleet/secrets")) + "".join(urls)
         secret_posts = [b for u, b in sent if u.endswith("/api/fleet/secrets")]
         check(len(sent) > 15 and all(x not in outside for x in SECRETS), "passwords / OG email / proxy login are sent only to /api/fleet/secrets")
         check(secret_posts and any("PwAcc" in b for b in secret_posts), "the pasted records reached the secrets endpoint")
         back = ""
-        for v in ("main", "part", "manage", "attention", "all"):
+        for v in ("main", "part", "manage", "attention", "profiles", "all"):
             back += json.dumps(api(f"/api/fleet/state?v={v}"))
         back += json.dumps(api("/api/fleet/export")) + json.dumps(api("/api/farm/state"))
         check(not any(x in back for x in ("PwAcc", "proxyuser", "proxypass")), "no password ever comes back out of any state view")
