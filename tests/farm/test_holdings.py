@@ -117,6 +117,35 @@ class Asking(unittest.TestCase):
         self.assertTrue(fl.report(dict(TOWER, meso=1)).get("wantInv"))
 
 
+class LeanReport(unittest.TestCase):
+    def test_the_reply_names_the_ids_to_count_besides_the_scrolls(self):
+        farm, fl, clock = setup()
+        clock.t += 61_000
+        r = fl.hello({"current": 100, "stage": "FIELD", "classes": ["Hero"], "ctl": 7, "role": "worker"})
+        self.assertEqual(r["invIds"], [])                                              # the list is all scrolls: a controller sends those by itself
+        fl.report(hb(100, meso=1, inv=[]))
+        self.assertNotIn("invIds", fl.report(hb(100, meso=1)))                         # not with every heartbeat
+        fl.items_set({"action": "watch", "ids": [2000000, 4010000]})
+        clock.t += 61_000
+        r = fl.report(hb(100, meso=1))
+        self.assertEqual((r.get("wantInv"), r["invIds"]), (True, [2000000, 4010000]))  # the list changed: asked again, with the ids
+        fl.report(hb(100, meso=1, inv=[{"id": 2000000, "n": 5, "nm": "Red Potion"}, {"id": 4010000, "n": 1, "nm": "Scroll Crafting Catalyst"}]))
+        self.assertEqual(fl.hello({"current": 100, "stage": "FIELD", "classes": ["Hero"], "ctl": 7, "role": "worker"})["invIds"], [2000000])   # the other one is named "Scroll..."
+        self.assertNotIn("invIds", fl.hello({"current": 101, "stage": "FIELD", "classes": ["Hero"], "ctl": 6, "role": "worker"}))            # an older script
+
+    def test_an_item_the_owner_took_off_does_not_come_back_by_itself(self):
+        farm, fl, clock = setup()
+        bag = [{"id": 2030000, "n": 3, "nm": "Return Scroll - Nearest Town"}]
+        fl.report(hb(100, meso=1, inv=bag))
+        self.assertIn(2030000, fl.f["items"]["watch"])                                 # named "Scroll": joined by itself
+        fl.items_set({"action": "unwatch", "id": 2030000})
+        fl.report(hb(100, meso=1, inv=bag))
+        self.assertNotIn(2030000, fl.f["items"]["watch"])
+        fl.items_set({"action": "watch", "ids": [2030000]})                            # the owner puts it back
+        fl.report(hb(100, meso=1, inv=bag))
+        self.assertEqual(fl.public_state("wealth")["wealth"]["chars"][0]["items"], {"2030000": 3})
+
+
 class Actions(unittest.TestCase):
     def test_watch_unwatch_names_forget(self):
         farm, fl, clock = setup()

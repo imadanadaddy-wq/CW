@@ -1,8 +1,9 @@
 """보유 현황: what the reporting games hold (meso + the watched items), item names remembered by id, prices from market.py.
 
-A worker / tower controller (CTL 7) reports its meso with every heartbeat and its bag, added up by item id (slots do not matter),
-when the bag changed. The server keeps
-  - names: item id -> the English name the game shows (every id ever reported; the owner's own Korean name may be put next to it),
+A worker / tower controller (CTL 7) reports its meso with every heartbeat and the counted part of its bag, added up by item id
+(slots do not matter), when those counts changed: the items named "Scroll" and the other ids on the watch list (the server names
+them in its reply). Nothing else of the bag is sent. The server keeps
+  - names: item id -> the English name the game shows (every id reported; the owner's own Korean name may be put next to it),
   - watch: the item ids the dashboard counts (the owner's list; items whose name says "Scroll" join it by themselves while auto is on),
   - last:  per game the last meso and the counts of the watched items (kept after the game closes: the meso is still on the account).
 Prices come from the public price file (market.py), matched by the item's English name: that file has names, no ids.
@@ -81,6 +82,7 @@ class Holdings:
         if not isinstance(it, dict):
             it = fl.f["items"] = {"names": {str(i): {"en": n} for i, n in SEED.items()}, "watch": list(SEED), "auto": True, "last": {}}
         it.setdefault("names", {}); it.setdefault("watch", []); it.setdefault("auto", True); it.setdefault("last", {})
+        it.setdefault("skip", [])         # ids the owner took off the list: auto never puts them back
         self.it = it
         self._asked = {}                  # game id -> when it was last asked to send its bag again (memory only)
         self._ask_all = 0                 # the watch list changed at this time: every game sends its bag once more
@@ -119,7 +121,7 @@ class Holdings:
                             names[str(iid)] = {"en": en}
                     elif ent.get("en") != en:
                         ent["en"] = en                   # the game's name wins over an older one
-                    if self.it["auto"] and iid not in watch and len(watch) < MAX_WATCH and "scroll" in en.lower():
+                    if self.it["auto"] and iid not in watch and iid not in self.it["skip"] and len(watch) < MAX_WATCH and "scroll" in en.lower():
                         watch.append(iid)                # 주문서: joins the list by itself
             rec["items"] = {str(i): counts[i] for i in watch if counts.get(i)}
             rec["invT"] = now
@@ -128,12 +130,17 @@ class Holdings:
     def wants_inv(self, aid: str, now: int) -> bool:
         """The controller is asked for its bag when the server has none of it (a restart, a new game) or the watch list changed."""
         rec = self.it["last"].get(aid)
-        if rec is not None and rec.get("invT") and rec["invT"] >= self._ask_all:
+        if rec is not None and rec.get("invT") and rec["invT"] > self._ask_all:
             return False
         if now - self._asked.get(aid, -10 ** 15) < 60_000:      # asked a moment ago: the answer is on its way
             return False
         self._asked[aid] = now
         return True
+
+    def extra_ids(self) -> list:
+        """Watched ids a controller would not send by itself (their name does not say "Scroll", or is not known yet)."""
+        names = self.it["names"]
+        return [i for i in self.it["watch"] if "scroll" not in ((names.get(str(i)) or {}).get("en") or "").lower()][:200]
 
     # -------- dashboard actions
     def action(self, body: dict) -> dict:
@@ -145,6 +152,8 @@ class Holdings:
                 return {"error": "bad ids"}
             added = 0
             for i in good:
+                if i in it["skip"]:
+                    it["skip"].remove(i)
                 if i not in it["watch"] and len(it["watch"]) < MAX_WATCH:
                     it["watch"].append(i); added += 1
             self._ask_all = now                                   # counts of the new ids come with the next bag report
@@ -154,6 +163,8 @@ class Holdings:
             if i not in it["watch"]:
                 return {"error": "not watched"}
             it["watch"].remove(i)
+            if i not in it["skip"] and len(it["skip"]) < 2000:
+                it["skip"].append(i)                              # taken off by the owner: auto leaves it off
             for rec in it["last"].values():
                 rec["items"].pop(str(i), None)
             self.fl._audit(f"보유 현황: 아이템 {i} 제외")
