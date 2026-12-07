@@ -680,7 +680,8 @@
     <section id="sub-profiles" class="stack" hidden>
       <div class="panel">
         <div class="list-head"><b>기존 프로필</b><span class="hint" tabindex="0" title="타워가 Violet 공식 Lua SDK로 읽어 온 목록이에요. 이메일과 비밀번호는 Violet이 알려 주지 않아서 여기에도 없어요.">?</span><span class="fkv" id="pm-head"></span>
-          <input id="pm-filter" class="findin" type="search" autocomplete="off" placeholder="이름 · 프록시 · 설정 프로필로 찾기" style="margin-left:auto;max-width:280px"></div>
+          <label class="fkv" style="margin-left:auto;display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="pm-showg"> 그룹 된 프로필도 보기 <span id="pm-gcount"></span></label>
+          <input id="pm-filter" class="findin" type="search" autocomplete="off" placeholder="이름 · 프록시 · 설정 프로필로 찾기" style="max-width:280px"></div>
         <div class="fleet-add"><label class="fkv" for="pm-launch-pc">켤 PC</label><input id="pm-launch-pc" class="findin" type="number" min="1" max="999" value="1" style="width:70px">
           <button type="button" id="pm-launch" title="스케줄과 상관없이 Firefox 에이전트가 그 PC 페이지에서 Launch를 눌러요">선택한 프로필 켜기</button><span class="fkv" id="pm-launch-msg" role="status"></span></div>
         <div id="pm-note"></div>
@@ -2161,7 +2162,8 @@
   const PM_ST = { queued: ["대기", "c-dim"], sent: ["보냄", "c-acc"], verify: ["확인 중", "c-acc"], done: ["완료", "c-good"], skipped: ["건너뜀", "c-warn"], failed: ["실패", "c-bad"] };
   const pmErr = (code) => code ? ((pm.data && pm.data.errKo[code]) || "") : "";
   function pmShown() {
-    const q = $("pm-filter").value.trim().toLowerCase(), rows = (pm.data && pm.data.rows) || [];
+    const q = $("pm-filter").value.trim().toLowerCase(), all = (pm.data && pm.data.rows) || [];
+    const rows = $("pm-showg").checked ? all : all.filter((r) => !r.group);      // grouped profiles live in their groups (MAIN · 스케줄)
     return q ? rows.filter((r) => [r.name, r.proxy, r.settings, r.group, r.id].some((v) => v != null && String(v).toLowerCase().includes(q))) : rows;
   }
   function pmJobCell(j) {
@@ -2205,6 +2207,7 @@
     const t = d.tower, ids = new Set(d.rows.map((r) => r.id));
     pm.sel.forEach((id) => { if (!ids.has(id)) pm.sel.delete(id); });
     put("nav-profiles", String(d.rows.length));
+    { const g = d.rows.filter((r) => r.group).length; put("pm-gcount", g ? "(" + g + ")" : ""); }
     put("pm-head", "Classic 프로필 " + d.rows.length + "개 · 켜져 있음 " + d.rows.filter((r) => r.running).length + (t.other ? " · 다른 게임(GMS) 프로필 " + t.other + "개는 보여 주지 않아요" : ""));
     const notes = [];
     if (!t.list) notes.push("타워가 아직 프로필 목록을 보내지 않았어요. 타워 게임이 켜져 있고 farm_controller 스크립트(PC_ID 1 이상)가 돌고 있는지 확인해요.");
@@ -2367,6 +2370,7 @@
   });
   $("pm-all").addEventListener("change", (event) => { pmShown().forEach((r) => { if (event.target.checked) pm.sel.add(r.id); else pm.sel.delete(r.id); }); pmSync(); pmFormRender(); });
   $("pm-filter").addEventListener("input", () => { if (pm.data) pmRender(); });
+  $("pm-showg").addEventListener("change", () => { if (pm.data) { drawn.delete("pm-rows"); pmRender(); } });
   $("pm-px").addEventListener("change", (event) => { const id = Number(event.target.dataset.px); if (!id && id !== 0) return; if (event.target.checked) pm.px.add(id); else pm.px.delete(id); pmFormRender(); });
   $("pm-px-all").addEventListener("click", () => { ((pm.data || {}).proxies || []).forEach((x) => { if (!x.managed && !x.blocked) pm.px.add(x.id); }); if (pm.data) pmRender(); });
   $("pm-px-none").addEventListener("click", () => { pm.px.clear(); if (pm.data) pmRender(); });
