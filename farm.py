@@ -257,12 +257,45 @@ class FarmStore:
                 return a
         return None
 
+    def _profiles_known(self) -> set:
+        return {str(x).strip().lower() for x in self.s.get("profiles") or []}
+
+    def _ready_level(self, cls: str) -> int:
+        """2 = its creation and leveling settings profiles both exist in Violet, 1 = only the creation one, 0 = no creation profile.
+        Without a profile list yet (no tower report) every job counts as 2."""
+        names = self._profiles_known()
+        if not names:
+            return 2
+        if (self._create_profile_for(cls) or "").lower() not in names:
+            return 0
+        return 2 if (self._profile_for(cls) or "").lower() in names else 1
+
     def _choose_class(self) -> str | None:
         st = self.s["settings"]
         if st["classMode"] == "fixed" and st["fixedClass"]:
             return st["fixedClass"]
         pool = [c for c in self.s["classes"] if c not in st["excluded"]]
-        return self._rng.choice(pool) if pool else None
+        best = max((self._ready_level(c) for c in pool), default=0)
+        pick = [c for c in pool if self._ready_level(c) == best] or pool     # only jobs whose profiles exist in Violet (when some do)
+        return self._rng.choice(pick) if pick else None
+
+    def _fix_class(self, a: dict) -> None:
+        """A character not made yet whose job has no creation profile in Violet gets a job that has one (random mode only): the
+        worker would wait for a profile that does not exist. A made character keeps its job."""
+        cls = (a.get("run") or {}).get("class") or a.get("class")
+        if not cls or not a.get("needCreate") or a.get("charName") or self._ready_level(cls) > 0:
+            return
+        st = self.s["settings"]
+        if st["classMode"] == "fixed" and st["fixedClass"]:
+            new = st["fixedClass"] if st["fixedClass"] != cls else None
+        else:
+            new = self._choose_class()
+        if not new or new == cls or self._ready_level(new) == 0:
+            return
+        a["class"] = new
+        if a.get("run"):
+            a["run"]["class"] = new
+        self._log("info", f"job {cls} -> {new}: Violet has no '{self._create_profile_for(cls)}' profile (no character made yet)", a["id"])
 
     def _profile_for(self, cls: str | None) -> str | None:
         if not cls:
@@ -275,6 +308,7 @@ class FarmStore:
         return self.s["settings"].get("createMap", {}).get(cls) or f"생성-{cls}"
 
     def _level_cmd(self, a: dict) -> dict:
+        self._fix_class(a)
         run = a.get("run")
         cls = run["class"] if run else a["class"]          # during a run the class comes from the run only: nothing else can change it
         return {"action": "level", "needCreate": bool(a["needCreate"]), "class": cls,

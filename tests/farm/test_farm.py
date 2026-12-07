@@ -82,6 +82,21 @@ class FarmCycleTest(unittest.TestCase):
         cmd = self.store.decide(1)
         self.assertEqual((cmd["createProfile"], cmd["profile"]), ("생성 STR", "육성 A"))
 
+    def test_jobs_follow_the_profiles_that_exist_in_violet(self):
+        self.hello(1)
+        st = self.store.s
+        st["profiles"] = ["워커", "생성-어쌔신", "어쌔신", "궁수"]
+        for _ in range(8):
+            self.assertEqual(self.store._choose_class(), "어쌔신")                   # the only job with a creation profile
+        a = st["accounts"]["1"]
+        a.update(activity="leveling", needCreate=True, charName=None, **{"class": "궁수"})
+        cmd = self.store._level_cmd(a)
+        self.assertEqual((cmd["class"], cmd["createProfile"], cmd["profile"]), ("어쌔신", "생성-어쌔신", "어쌔신"))   # not made yet: re-picked
+        a.update(needCreate=False, charName="Kim", **{"class": "궁수"})
+        self.assertEqual(self.store._level_cmd(a)["class"], "궁수")                  # a made character keeps its job
+        st["profiles"] = []
+        self.assertIn(self.store._choose_class(), ["전사", "씨프", "어쌔신", "궁수"])    # no list yet: every job
+
     def test_dashboard_actions_and_settings(self):
         self.hello(1)
         self.store.account_action({"id": "2", "action": "mark_banned"})
