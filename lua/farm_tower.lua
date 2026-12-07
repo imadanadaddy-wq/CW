@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Tower",
-    version = "0.9.6",
+    version = "0.9.7",
     author = "VXNQR",
     description = "Control tower: reads / edits Violet profiles for the dashboard, reports its position. It never follows close / switch / level commands.",
     load = true,
@@ -871,6 +871,7 @@ local function ctl_map(w)
 end
 
 local function find_page(ids)            -- the page on screen (y near 36) that holds all these control ids
+    if not (core.game_ui and core.game_ui.get_windows) then return nil end
     local okw, ws = pcall(core.game_ui.get_windows)
     if not okw or type(ws) ~= "table" then return nil end
     for _, w in ipairs(ws) do
@@ -886,6 +887,7 @@ local function find_page(ids)            -- the page on screen (y near 36) that 
 end
 
 local function find_box()                -- the small question / notice box of the creation screen
+    if not (core.game_ui and core.game_ui.get_windows) then return nil end
     local okw, ws = pcall(core.game_ui.get_windows)
     if not okw or type(ws) ~= "table" then return nil end
     for _, w in ipairs(ws) do
@@ -1128,6 +1130,7 @@ end
 -- OK 2001 / Cancel 2000) that is answered with Enter like every box after it. The character goes to the front first, so the
 -- box's default (the first one) is it.
 local function any_box()
+    if not (core.game_ui and core.game_ui.get_windows) then return nil end
     local okw, ws = pcall(core.game_ui.get_windows)
     if not okw or type(ws) ~= "table" then return nil end
     for _, w in ipairs(ws) do
@@ -1267,10 +1270,32 @@ local function play_login(cmd)
     if LOGIN_BY_CLICKS then click_login(cmd, n) else ensure_char(cmd.charName) end
 end
 
+-- Right after a login (above all the first one of a new character) a notice box can sit on the field and block the game: it gets
+-- Enter (a window message, the way the login boxes took it) before anything else happens, the job profile included.
+local function field_popup()
+    local t = now_ms()
+    st.field_since = st.field_since or t
+    if t - st.field_since > 12000 then return false end
+    if st.field_keyup then pcall(core.input.call_wndproc, 0x0101, 0x0D, 0xC01C0001); st.field_keyup = nil; return true end
+    local box, sz = any_box()
+    if box then
+        if t - (st.field_enter_t or -1e9) >= 1200 and (st.field_enters or 0) < 4 then
+            st.field_enters = (st.field_enters or 0) + 1
+            pcall(core.input.call_wndproc, 0x0100, 0x0D, 0x001C0001)
+            pcall(core.input.call_wndproc, 0x0102, 0x0D, 0x001C0001)
+            st.field_keyup, st.field_enter_t = true, t
+            log("field: Enter on a " .. tostring(sz.width) .. "x" .. tostring(sz.height) .. " box after the login")
+        end
+        return true
+    end
+    return t - st.field_since < 2500                         -- the box comes a moment after the field: wait for it first
+end
+
 local function play_field(cmd)
     local player = core.object_manager.get_local_player()
     if not player or not player:is_valid() then return end
     local name = player:get_name()
+    if field_popup() then return end
 
     if cmd.action == "level" and cmd.needCreate and st.create_state and st.cc and st.created_name then
         if due("created_report", 3000) then report({ event = "char_created", charName = st.created_name, class = cmd.class }) end
@@ -1622,6 +1647,7 @@ local function act(stage)
         do_switch(cmd)
     elseif a == "level" or a == "rest" then
         park_login_slot()
+        if stage == core.stage.LOGIN then st.field_since, st.field_enters, st.field_keyup = nil, 0, nil end
         if (stage ~= core.stage.FIELD) and due("stage_diag", 15000) then      -- why nothing happens at the login screen: one line per 15 s
             local okd, info = pcall(function()
                 local as = core.autochar and core.autochar.get_status and core.autochar.get_status() or nil

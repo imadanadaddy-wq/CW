@@ -292,6 +292,20 @@ g.lua.execute(LOGIN_UI)
 g.run(20)
 check(g.W.in_as == "Kim" and list(g.W.front.values()) == ["Kim"] and len(g.W.sw) == 0,
       f"login by clicks: Kim to the front, Select a character, Enter on the pick box -> in the game as Kim (as {g.W.in_as}, front {list(g.W.front.values())}, switch_character {len(g.W.sw)})")
+# the first field after a login with a notice box on it: Enter first, the leveling profile only after the box is gone
+g = Game(cmd={"action": "level", "needCreate": False, "class": "어쌔신", "profile": "어쌔신", "charName": "Kim", "target": 15})
+g.lua.execute("""W.stage = 2; W.box = true; W.order = {}; W.active = "워커"
+core.profiles.list = function() return { {id=1,name="워커"}, {id=4,name="어쌔신"} } end
+core.profiles.get_active = function() return { id = 1, name = W.active } end
+core.profiles.switch = function(n) W.order[#W.order + 1] = "switch:" .. n; W.active = n; return true end
+core.game_ui = { get_windows = function() if not W.box then return {} end
+  return { { get_kind = function() return "dialog" end, get_size = function() return { width = 249, height = 142 } end,
+             get_position = function() return { x = 388, y = 289 } end, get_controls = function() return {} end } } end }
+core.input = core.input or {}
+core.input.call_wndproc = function(msg, wp) if msg == 0x0100 and wp == 0x0D and W.box then W.box = false; W.order[#W.order + 1] = "enter" end; return 0 end""")
+g.run(15)
+order = list(g.W.order.values())
+check(order[:2] == ["enter", "switch:어쌔신"], f"first field: Enter on the notice box, then the leveling profile ({order[:3]})")
 # in the field as another character (21 run: back to the first one): parked, logout, then the login above
 g = Game(cmd={"action": "level", "needCreate": False, "class": "전사", "profile": "전사", "charName": "Other", "target": 15})
 g.lua.execute("""W.stage = 2; W.out = 0; W.sw = {}; W.idx = 0
