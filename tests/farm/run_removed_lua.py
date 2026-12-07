@@ -21,12 +21,6 @@ check(not g.calls(), "tower: an allow list in the reply (an old server) sets no 
 hello = [b for b in g.bodies() if "profiles" in b]
 check(hello and all("classes" not in b for b in hello), "the hello carries no class list (the jobs are the server's own four)")
 
-# default: the character is made with the active profile, no switch before it (the job profile goes on afterwards)
-g = Game(cmd={"action": "level", "needCreate": True, "class": "궁수", "profile": "궁수", "charName": None, "target": 15})
-g.lua.execute("W.stage = 1; W.created = {}; core.autochar.create = function(...) W.created[#W.created + 1] = 1; return true end")
-g.run(12)
-check(len(g.W.created) >= 1, "default: a missing job profile does not hold the creation back (the profile goes on after the character exists)")
-ns["SRC"] = ns["SRC"].replace("local PROFILE_FIRST = false", "local PROFILE_FIRST = true", 1)     # the option under test
 # character creation: no class is passed to Violet's Auto Char (Classic: a new character is a Beginner)
 g = Game(cmd={"action": "level", "needCreate": True, "class": "어쌔신", "profile": "어쌔신", "charName": None, "target": 15})
 g.lua.execute("""
@@ -51,12 +45,44 @@ g.lua.execute("W.stage = 1; W.active = '전사'; core.profiles.list = function()
 g.run(12)
 err = [b for b in g.bodies() if b.get("event") == "error"]
 check(err and err[0].get("code") == "create_failed" and "module not ready" in err[0].get("msg", ""), "a refused create is reported as create_failed (never as bad_class)")
-# no such settings profile: nothing is made, the dashboard is told
+# no such settings profile: nothing is made; the dashboard is told only after a grace minute (a profile list can lag behind)
 g = Game(cmd={"action": "level", "needCreate": True, "class": "궁수", "profile": "궁수", "charName": None, "target": 15})
 g.lua.execute("W.stage = 1; W.created = {}; core.autochar.create = function(...) W.created[#W.created + 1] = 1; return true end")
-g.run(12)
+g.run(20)
+early = [b for b in g.bodies() if b.get("event") == "error"]
+g.run(60)
 err = [b for b in g.bodies() if b.get("event") == "error"]
-check(len(g.W.created) == 0 and err and err[0].get("code") == "profile_missing", "a missing job profile: no character is made, profile_missing is reported")
+check(len(g.W.created) == 0 and not early and err and err[0].get("code") == "profile_missing",
+      f"a missing job profile: no character is made, profile_missing only after the grace minute (early {len(early)}, later {len(err)})")
+# after a run (in the field): job profile first, Auto Login parked on an empty slot, then the logout - in that order
+g = Game(cmd={"action": "level", "needCreate": True, "class": "궁수", "profile": "궁수", "charName": None, "target": 15})
+g.lua.execute("""W.stage = 2; W.order = {}; W.active = "전사"; W.set = {}; W.idx = 0
+core.profiles.list = function() return { {id=3,name="전사"}, {id=4,name="궁수"} } end
+core.profiles.get_active = function() return { id = 3, name = W.active } end
+core.profiles.switch = function(n) W.order[#W.order + 1] = "switch:" .. n; W.active = n; W.idx = 0; return true end   -- the profile brings its own saved slot
+core.get_setting = function(k) if k == "autos.auto_login.char_index" then return W.idx end; return true end
+core.set_setting = function(k, v) W.order[#W.order + 1] = "set:" .. k .. "=" .. tostring(v); if k == "autos.auto_login.char_index" then W.idx = v end; return true end
+core.logout = function() W.order[#W.order + 1] = "logout"; return true end""")
+g.run(30)
+order = list(g.W.order.values())
+lo = order.index("logout") if "logout" in order else -1
+sw = order.index("switch:궁수") if "switch:궁수" in order else 99
+check(lo > sw and "set:autos.auto_login.char_index=6" in order[sw:lo],
+      f"field, next character: job profile -> Auto Login slot parked again (6) -> only then logout ({order[:5]})")
+# at character select: the slot index is raised past the account's characters (index >= count is empty), then the worker picks by name
+g = Game(cmd={"action": "level", "needCreate": False, "class": "궁수", "profile": "궁수", "charName": "Kim", "target": 15})
+g.lua.execute("""W.stage = 1; W.idx = 0; W.sw = {}
+core.login.get_char_count = function() return 8 end
+core.get_setting = function(k) if k == "autos.auto_login.char_index" then return W.idx end; return true end
+core.set_setting = function(k, v) if k == "autos.auto_login.char_index" then W.idx = v end; return true end
+core.login.switch_character = function(n) W.sw[#W.sw + 1] = n; return true end""")
+g.run(15)
+check(g.W.idx == 8 and list(g.W.sw.values())[:1] == ["Kim"], f"char select: slot parked past 8 characters ({g.W.idx}), the worker logs Kim in by name")
+# the tower never touches Auto Login
+g = Game(role="tower", cmd={"action": "idle"})
+g.lua.execute("W.idx = 0; core.get_setting = function() return W.idx end; core.set_setting = function(k, v) W.idx = 99; return true end")
+g.run(10)
+check(g.W.idx == 0, "tower: Auto Login slot is left alone")
 # Auto Char's ambient checkbox on: it is switched off before the one-shot create
 g = Game(cmd={"action": "level", "needCreate": True, "class": "전사", "profile": "전사", "charName": None, "target": 15})
 g.lua.execute("""W.stage = 1; W.created = {}; W.off = 0; W.active = "전사"

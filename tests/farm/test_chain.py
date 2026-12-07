@@ -531,6 +531,10 @@ class Migration(unittest.TestCase):
         self.assertEqual(a["mainChar"], "Old")
         farm.report({"account": "7", "event": "error", "code": "x", "msg": "boom"})  # used to raise KeyError('fails') on such a record
         self.assertEqual(a["fails"], 1)
+        for _ in range(5):                                                         # a job profile not made yet: wait, never an ERROR / closed game
+            farm.report({"account": "7", "event": "error", "code": "profile_missing", "msg": "settings profile '궁수' not found"})
+        self.assertEqual((a["fails"], a["state"] != "ERROR"), (1, True))
+        self.assertIn("궁수", a["note"])
 
     def test_a_damaged_state_file_is_set_aside_not_overwritten(self):
         d = tempfile.mkdtemp()

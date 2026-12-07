@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Worker",
-    version = "0.7.5",
+    version = "0.8.0",
     author = "VXNQR",
     description = "Farm session: creates the character, levels, reports to the dashboard, follows its commands (gather, close, switch).",
     load = true,
@@ -11,9 +11,10 @@ plugin = {
 local SERVER        = "https://hcw.up.railway.app"        -- the CW dashboard (Railway); http://127.0.0.1:8787 when run locally
 local TOKEN         = "PASTE_PROXYCHECK_TOKEN"            -- same value as the PROXYCHECK_TOKEN service variable
 local PC_ID         = -1                                  -- FIXED in this file: no PC number to fill in, the server works the PC out from the account's seat (group)
-local PROFILE_FIRST = false                               -- true: the job's settings profile is switched on BEFORE the character is made, so its Auto Char stat
-                                                         -- target is used (every job profile must have Farm Worker switched on: the script restarts on each switch).
-                                                         -- false: the character is made with the active profile, the job profile goes on after it exists
+local PARK_SLOT     = 6                                   -- Auto Login's "Character slot index" is kept on this EMPTY slot (raised past the account's character
+                                                         -- count when needed): Auto Login only picks world + channel and then waits; the worker chooses the
+                                                         -- character itself by name. So a relog (disconnect, timed logout) never lands on an old character.
+local PROFILE_GRACE_MS = 60000                            -- a job profile that cannot be found is waited for this long before the dashboard is told
 local HEARTBEAT_MS  = 5000
 local HELLO_MS      = 60000
 local HTTP_TIMEOUT  = 15000
@@ -736,6 +737,47 @@ local function find_profile(name)
     return nil
 end
 
+-- Keeps Auto Login's character slot on an empty slot. true = parked (or this Violet has no settings functions: nothing to wait for).
+local function park_login_slot()
+    if ROLE == "tower" or type(core.get_setting) ~= "function" or type(core.set_setting) ~= "function" then return true end
+    local want = PARK_SLOT
+    if st.char_count and st.char_count > want then want = st.char_count end      -- slots fill from 0: index >= count is empty
+    if want > 50 then want = 50 end
+    local ok, cur = pcall(core.get_setting, "autos.auto_login.char_index")
+    if ok and cur == want then return true end
+    if due("park", 3000) then
+        local ok2, res = pcall(core.set_setting, "autos.auto_login.char_index", want)
+        log("Auto Login character slot -> " .. tostring(want) .. " (empty slot: the worker picks the character) " .. tostring(ok2 and res))
+    end
+    return false
+end
+
+-- true when the job's settings profile is the active one. Otherwise switches to it (the script restarts with the profile: every job
+-- profile needs Farm Worker on) or waits for it; a profile missing for PROFILE_GRACE_MS is reported (the server keeps the game open).
+local function job_profile_ready(cmd)
+    local want = cmd.profile
+    if not want or want == "" then return true end
+    local ap = core.profiles.get_active()
+    if ap and same_name(ap.name, want) then st.prof_missing_since = nil; return true end
+    local exact = find_profile(want)
+    if not exact then
+        local t = now_ms()
+        st.prof_missing_since = st.prof_missing_since or t
+        if t - st.prof_missing_since >= PROFILE_GRACE_MS and #(core.profiles.list() or {}) > 0 then
+            report_error("profile_missing", "settings profile '" .. want .. "' not found (waiting for it, nothing is made)")
+        else
+            log_once("prof_wait", "waiting for settings profile '" .. want .. "' to show up", 30000)
+        end
+        return false
+    end
+    st.prof_missing_since = nil
+    if due("profile", 8000) then
+        log("switching to settings profile " .. exact)
+        core.profiles.switch(exact)
+    end
+    return false
+end
+
 local function create_flow(cmd)
     local status = core.autochar.get_status()
     if not status then
@@ -748,24 +790,10 @@ local function create_flow(cmd)
         if r == "pending" or r == "finishing" or r == "created" then
             st.create_state = "started"      -- adopt a request that survived a script reload
         else
-            -- Auto Char takes the stat target, the job and the look from the ACTIVE settings profile, so the character's job profile
-            -- goes on BEFORE the character is made (otherwise the previous character's profile decides how this one is built).
-            local want = PROFILE_FIRST and cmd.profile or nil
-            if want then
-                local ap = core.profiles.get_active()
-                if not ap or not same_name(ap.name, want) then
-                    local exact = find_profile(want)
-                    if not exact then
-                        report_error("profile_missing", "settings profile '" .. want .. "' not found: no character is made before it exists")
-                        return
-                    end
-                    if due("profile", 8000) then
-                        log("create: switching to settings profile " .. exact .. " first")
-                        core.profiles.switch(exact)
-                    end
-                    return
-                end
-            end
+            -- Auto Char takes the stat target (and look) from the ACTIVE settings profile: the job's profile goes on first. After a run it
+            -- is already on (switched in the field, before the logout); only a brand-new account switches here, at character select.
+            if not job_profile_ready(cmd) then return end
+            if not park_login_slot() then return end
             if status.enabled then                        -- the ambient checkbox of this profile would make characters by itself
                 local okd = pcall(core.autochar.disable)
                 log_once("ac_off", "Auto Char ambient mode was on: switched off (" .. tostring(okd) .. ")", 60000)
@@ -807,7 +835,14 @@ local function create_flow(cmd)
 end
 
 local function play_login(cmd)
-    if core.login.get_step() ~= 2 then return end   -- world/channel select and char creation steps belong to Auto Login / Auto Char
+    local step = core.login.get_step()
+    if step == 1 and type(core.get_setting) == "function" then
+        local ok, on = pcall(core.get_setting, "autos.auto_login.enabled")
+        if ok and on == false then log_once("al_off", "Auto Login is off: turn it on in this settings profile (it picks the world and channel)", 120000) end
+    end
+    if step ~= 2 then return end   -- world/channel select and char creation steps belong to Auto Login / Auto Char
+    local n = core.login.get_char_count and core.login.get_char_count()
+    if type(n) == "number" then st.char_count = n end
     if cmd.action == "level" and cmd.needCreate then
         create_flow(cmd)
         return
@@ -829,7 +864,11 @@ local function play_field(cmd)
     local name = player:get_name()
 
     if cmd.action == "level" and cmd.needCreate then
-        if due("logout", RETRY_MS) then core.logout() end   -- go to char select to create a new character
+        -- next character: its job profile goes on HERE (in the field Auto Login does nothing while the script restarts), Auto Login is
+        -- parked on an empty slot so it cannot log the old character back in, then log out to character select and create
+        if not job_profile_ready(cmd) then return end
+        if not park_login_slot() then return end
+        if due("logout", RETRY_MS) then core.logout() end
         return
     end
     if cmd.charName and cmd.charName ~= "" and not same_name(name, cmd.charName) then
@@ -843,16 +882,7 @@ local function play_field(cmd)
 
     local want = cmd.profile
     if want then
-        local ap = core.profiles.get_active()
-        if not ap or not same_name(ap.name, want) then
-            local exact = find_profile(want)
-            if not exact then
-                report_error("profile_missing", "settings profile '" .. want .. "' not found")
-                return
-            end
-            if due("profile", 8000) then core.profiles.switch(exact) end
-            return
-        end
+        if not job_profile_ready(cmd) then return end
         if st.profile_reported ~= want then
             st.profile_reported = want
             report({ event = "profile_set", profile = want })
@@ -1163,6 +1193,7 @@ local function act(stage)
     elseif a == "switch" then
         do_switch(cmd)
     elseif a == "level" or a == "rest" then
+        park_login_slot()
         if (stage ~= core.stage.FIELD) and due("stage_diag", 15000) then      -- why nothing happens at the login screen: one line per 15 s
             local okd, info = pcall(function()
                 local as = core.autochar and core.autochar.get_status and core.autochar.get_status() or nil
