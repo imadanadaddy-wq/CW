@@ -1,8 +1,8 @@
 plugin = {
     name = "UI Dump",
-    version = "0.2.0",
+    version = "0.3.0",
     author = "VXNQR",
-    description = "Diagnostic: lists the game windows and their controls, and the mouse position of every left click, in the console. Reads only, clicks nothing, sends nothing.",
+    description = "Diagnostic: lists the game windows, their controls and self-drawn lists (count, selected), the character list at character select, and the mouse position of every left click, in the console. Reads only, clicks nothing, sends nothing.",
     load = true,
 }
 
@@ -48,6 +48,11 @@ local function dump_window(w, depth, lines)
                 "] pos=" .. pos(c) .. " size=" .. size(c) .. " visible=" .. h("is_visible") .. " enabled=" .. h("is_enabled")
         end
     end
+    local okl, list = pcall(function() return w:get_list() end)
+    if okl and list then
+        local function l(f) local ok, v = pcall(function() return list[f](list) end); return ok and tostring(v) or "?" end
+        lines[#lines + 1] = string.rep("  ", depth + 1) .. "LIST count=" .. l("get_count") .. " selected=" .. l("get_selected")
+    end
     local okw, kids = pcall(function() return w:get_child_windows() end)
     if okw and type(kids) == "table" and depth < 4 then
         for _, k in ipairs(kids) do dump_window(k, depth + 1, lines) end
@@ -62,6 +67,12 @@ function on_tick(stage)
         last_t = now
         local lines = {}
         for _, w in ipairs(core.game_ui.get_windows() or {}) do dump_window(w, 0, lines) end
+        local okc, chars = pcall(core.login.get_characters)          -- character select: Violet's order (index = place on screen)
+        if okc and type(chars) == "table" then
+            local parts = {}
+            for _, c in ipairs(chars) do parts[#parts + 1] = tostring(c.index) .. ":" .. tostring(c.name) end
+            lines[#lines + 1] = "CHARS " .. table.concat(parts, "  ")
+        end
         local step = "?"
         pcall(function() step = tostring(core.login.get_step()) end)
         local sig = table.concat(lines, "\n")

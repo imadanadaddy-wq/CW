@@ -378,4 +378,55 @@ end""")
 g.run(25)
 check(g.W.title_clicks == 0 and any("no creation screen 15 s after Create" in m for m in g.logs()),
       f"left character select after Create: no click on another login page, the screen is logged (clicks {g.W.title_clicks})")
+# 21 run #3: back to the FIRST character. "Select a character" logs in the one the game has selected (the one that just played),
+# so "to the front" of a character already first does nothing. The page's list moves the selection; without one, the other ways
+# are tried in turn after each wrong login, then the worker stops (login_failed) instead of looping
+SEL_UI = r"""
+W.stage = 1; W.step = 3; W.box = nil; W.sw = {}; W.front = {}; W.logins = {}; W.in_as = "Triashoune"; W.selname = "Triashoune"
+W.list = { { id = 1, index = 0, name = "Treazaibi", ghost = false }, { id = 2, index = 1, name = "Jatijia", ghost = false }, { id = 3, index = 2, name = "Triashoune", ghost = false } }
+core.login.get_step = function() return W.step end
+core.login.get_char_count = function() if W.stage == 1 then return #W.list end; return nil end
+core.login.get_characters = function() if W.stage == 1 then return W.list end; return nil end
+core.login.move_character_to_front = function(c) W.front[#W.front + 1] = c.name
+  local at; for _, x in ipairs(W.list) do if x.name == c.name then at = x.index end end
+  for _, x in ipairs(W.list) do if x.name == c.name then x.index = 0 elseif x.index < at then x.index = x.index + 1 end end; return true end
+core.login.switch_character = function(n) W.sw[#W.sw + 1] = n; if W.switch_works then W.selname = n; W.box = "pick" end; return true end
+core.logout = function() W.stage = 1; return true end
+core.object_manager.get_local_player = function() return { is_valid = function() return true end, get_name = function() return W.in_as end, get_level = function() return 7 end } end
+local function C(id, on) return { get_id = function() return id end, is_enabled = function() return true end, click = function() on(); return true end } end
+local function sel_index() for _, x in ipairs(W.list) do if x.name == W.selname then return x.index end end end
+core.game_ui = { get_windows = function()
+  if W.stage ~= 1 then return {} end
+  local page = { get_position = function() return { x = 112, y = 36 } end, get_size = function() return { width = 800, height = 600 } end,
+    get_kind = function() return "window" end,
+    get_controls = function() return { C(2001, function() W.box = "pick" end), C(2002, function() end), C(2003, function() end) } end }
+  if W.haslist then
+    page.get_list = function() return { get_count = function() return #W.list end, get_selected = function() return sel_index() end,
+      select = function(self, i) for _, x in ipairs(W.list) do if x.index == i then W.selname = x.name end end; return true end } end
+  end
+  local ws = { page }
+  if W.box == "pick" then ws[#ws + 1] = { get_position = function() return { x = 346, y = 241 } end, get_size = function() return { width = 333, height = 238 } end,
+    get_kind = function() return "dialog" end, get_controls = function() return {} end } end
+  return ws end }
+core.input = core.input or {}
+core.input.call_wndproc = function(msg, wp) if msg == 0x0100 and wp == 0x0D and W.box == "pick" then
+  W.box = nil; W.in_as = W.selname; W.logins[#W.logins + 1] = W.selname; W.stage = 2 end; return 0 end
+"""
+cmd3 = {"action": "level", "needCreate": False, "class": "어쌔신", "profile": "어쌔신", "charName": "Treazaibi", "target": 21}
+g = Game(cmd=cmd3)
+g.lua.execute(SEL_UI + "\nW.haslist = true")
+g.run(30)
+check(list(g.W.logins.values()) == ["Treazaibi"] and not list(g.W.front.values()) and not list(g.W.sw.values()),
+      f"21 run #3, the page has a character list: the selection moves to the first character, one login, the right one ({list(g.W.logins.values())})")
+g = Game(cmd=cmd3)
+g.lua.execute(SEL_UI + "\nW.switch_works = true")
+g.run(30)
+check(list(g.W.logins.values()) == ["Treazaibi"] and list(g.W.sw.values()) == ["Treazaibi"],
+      f"no list, first character: switch_character first (Enter on its box), the right one ({list(g.W.logins.values())})")
+g = Game(cmd=cmd3)
+g.lua.execute(SEL_UI)
+g.run(150)
+errs = [b for b in g.bodies() if b.get("event") == "error" and b.get("code") == "login_failed"]
+check(list(g.W.logins.values()) == ["Triashoune", "Triashoune"] and errs and g.W.stage == 1,
+      f"no way gets it selected: two wrong logins (switch, Select), then login_failed and no more tries ({list(g.W.logins.values())}, errors {len(errs)})")
 raise SystemExit(0 if ns["ok_all"] else 1)
