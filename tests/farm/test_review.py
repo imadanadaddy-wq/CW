@@ -261,6 +261,10 @@ class Spreading(unittest.TestCase):
         self.assertEqual(hb(), {"action": "idle", "reason": "closing"})                 # block is over, its delay is not
         clock.t = cur["end"] + delay
         self.assertEqual(hb(), {"action": "finish", "mode": "terminate", "reason": "off_shift"})
+        fl.hold_set({"minutes": 120})                                               # 시험 모드: no close, and the seated account plays on
+        self.assertEqual(hb()["action"], "level")
+        fl.hold_set({"minutes": 0})
+        self.assertEqual(hb(), {"action": "finish", "mode": "terminate", "reason": "off_shift"})
         # the server restarts long after the block ended: the close is spread again, counted from the restart, with the same delay
         clock.t = cur["end"] + 20 * 60_000
         farm2 = FarmStore(None, clock=clock); farm2.s = json.loads(json.dumps(farm.s))

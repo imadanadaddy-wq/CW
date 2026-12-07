@@ -516,10 +516,11 @@
     <div class="bar">
       <span id="agent-state"></span>
       <span class="bar-right">
-        <span class="hold" id="hold-box" title="손으로 켠 게임을 시험할 때 써요. 켜 두는 동안 서버가 자리 없음 · 차례 아님 · 오늘 한도 이유로 게임을 닫지 않아요. 저절로 꺼지고, 전체 정지는 그대로 닫아요.">
+        <span class="hold" id="hold-box" title="손으로 켠 게임을 시험할 때 써요. 켜 두는 동안 서버가 게임을 닫지 않아요 (자리 없음 · 차례 아님 · 오늘 한도 · 오류 계정). 그룹에 있는 계정은 차례가 아니어도 진행해요. 정한 시간이 지나면 저절로 꺼지고, 전체 정지는 그대로 닫아요.">
           <span class="fkv" id="hold-head"></span>
-          <button type="button" id="hold-on">종료 보류 30분</button>
-          <button type="button" id="hold-off">보류 해제</button>
+          <select id="hold-min" aria-label="시험 모드 시간"><option value="30">30분</option><option value="120" selected>2시간</option><option value="360">6시간</option></select>
+          <button type="button" id="hold-on">시험 모드 (자동 종료 멈춤)</button>
+          <button type="button" id="hold-off">시험 모드 끄기</button>
           <span class="fkv" id="hold-msg"></span>
         </span>
         <button type="button" id="main-refresh" title="화면을 새로고침하고 Firefox 에이전트에게 지금 다시 읽으라고 해요">새로고침</button><span class="fkv" id="main-refresh-msg"></span>
@@ -1688,7 +1689,7 @@
       : "타워 위치를 아직 못 받았어요. 타워 게임이 필드에 있어야 해요.");
     put("gather-head", g.on ? '<span class="c-good">집결 중</span>' + (g.follow ? " · 타워 따라가기" : "") + " · 도착 <b>" + g.arrived + "</b> / " + g.total : "꺼짐");
     put("gather-status", g.on ? '<div class="gather-on"><b class="c-good">집결 중</b><span class="fkv">' + (g.map === null ? "타워 위치를 기다리는 중" : "채널 <b>" + g.channel + "</b> · 맵 <b>" + g.map + "</b>") + (g.follow ? " · 타워 따라가기" : "") + (g.label ? " · " + esc(g.label) : "") + " · " + hms(g.t) + " 시작 · 도착 <b>" + g.arrived + "</b> / " + g.total + "</span></div>" : "");
-    put("hold-head", g.hold ? '<span class="st idle"><i style="background:var(--warn)"></i>종료 보류 ' + Math.ceil(g.hold / 60000) + "분 남음</span>" : "");
+    put("hold-head", g.hold ? '<span class="st idle"><i style="background:var(--warn)"></i>시험 모드 · 자동 종료 멈춤 ' + Math.ceil(g.hold / 60000) + "분 남음</span>" : "");
     if ($("hold-off").hidden !== !g.hold) $("hold-off").hidden = !g.hold;
     put("nav-move", g.on ? "집결 중" : g.xfer && g.xfer.on ? "이전 중" : "");
     xfRender(g);
@@ -1786,7 +1787,7 @@
   const holdSet = async (minutes) => {
     try { await fleetPost("/api/fleet/hold", { minutes }); $("hold-msg").textContent = ""; } catch (e) { $("hold-msg").textContent = e.message; }
   };
-  $("hold-on").addEventListener("click", () => holdSet(30));
+  $("hold-on").addEventListener("click", () => holdSet(Number($("hold-min").value) || 30));
   $("hold-off").addEventListener("click", () => holdSet(0));
   $("main-refresh").addEventListener("click", async () => {
     const msg = $("main-refresh-msg");
