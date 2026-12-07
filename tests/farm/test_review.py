@@ -814,6 +814,29 @@ class GroupsFromProfiles(unittest.TestCase):
         self.assertTrue(all(not fl.f["roster"][x["login"]].get("proxyFix") for x in tasks[1:]))
         self.assertEqual(fl.f["roster"][bad["login"]]["pxWebFail"], 1)
 
+    def test_preflight_lists_what_is_missing_then_turns_ready(self):
+        clock = Clock()
+        fl = Fleet(FarmStore(None, clock=clock), SecretStore(os.path.join(tempfile.mkdtemp(), "secrets.enc"), "tok"))
+        row = lambda k: next(r for r in fl.public_state("main")["preflight"] if r["k"] == k)
+        self.assertEqual([row(k)["ok"] for k in ("tower", "agent", "groups", "profiles", "quests")], [False, False, False, False, None])
+        fl.set_pc({"pc": 1, "sessions": 1})
+        fl.secrets_import({"accounts": [], "proxies": [{"ip": "10.0.0.1", "port": "80"}]})
+        profs = [{"id": 10 + i, "name": f"p{i}", "running": False, "proxyId": 7, "game": "classic"} for i in range(3)]
+        hi = lambda ctl: fl.hello({"pc": 1, "role": "tower", "current": 99, "profiles": profs, "classes": [], "stage": "FIELD", "ctl": ctl,
+                                   "proxies": [{"id": 7, "name": "", "ip": "10.0.0.1", "port": 80}],
+                                   "settingsProfiles": ["워커", "전사", "씨프", "어쌔신", "궁수"]})
+        hi(10)
+        self.assertIn("옛 버전", row("tower")["text"])
+        hi(11)
+        self.assertTrue(fl.group_action({"action": "create", "ids": [10, 11, 12], "rename": False})["ok"])
+        fl.web_sync({"ask": True})
+        self.assertEqual([row(k)["ok"] for k in ("halt", "tower", "agent", "groups", "seats", "linked", "proxy", "profiles")], [True] * 8)
+        profs[0]["proxyId"] = None
+        hi(11)
+        self.assertIn("안 달린 프로필 1개", row("proxy")["text"])
+        fl.set_pc({"pc": 1, "sessions": 0})
+        self.assertFalse(row("seats")["ok"])
+
     def test_violet_proxies_join_the_group_pool(self):
         fl = Fleet(FarmStore(None, clock=Clock()), None)
         self.assertEqual(fl.set_proxy_pool({"from": "violet"})["error"], "no violet proxy list")

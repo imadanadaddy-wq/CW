@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Tower",
-    version = "0.7.1",
+    version = "0.7.2",
     author = "VXNQR",
     description = "Control tower: reads / edits Violet profiles for the dashboard, reports its position. It never follows close / switch / level commands.",
     load = true,
@@ -16,7 +16,7 @@ local HELLO_MS      = 60000
 local HTTP_TIMEOUT  = 15000
 local RETRY_MS      = 10000
 local ROLE          = "tower"                             -- FIXED in this file: the control tower. It NEVER follows finish / switch / level / rest / gather commands, so the server cannot close it.
-local CTL           = 10                                  -- what this script can do, told to the server: 2 = knows the `update` op, 3 = also the `gather` action,
+local CTL           = 11                                  -- what this script can do, told to the server: 2 = knows the `update` op, 3 = also the `gather` action,
                                                          -- 4 = the tower reports its own position (집결 can follow it);
                                                          -- 5 = also the `dropxfer` action, x / y in the position, and a tower that picks up when told to;
                                                          -- 7 = reports its meso and its bag (보유 현황);
