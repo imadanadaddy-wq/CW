@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Controller",
-    version = "0.8.1",
+    version = "0.8.2",
     author = "VXNQR",
     description = "Account cycle controller: create char, job profile, level to target, WAIT, switch account. Reports to the local dashboard.",
     load = true,
@@ -864,6 +864,18 @@ local function play_field(cmd)
     if not player or not player:is_valid() then return end
     local name = player:get_name()
 
+    if cmd.action == "level" and cmd.needCreate and st.create_state then
+        -- this script just made a character and the game took it straight into the field: report it, never log it out
+        local acs = core.autochar.get_status()
+        local r = acs and acs.request
+        if r == "pending" or r == "finishing" then return end
+        if r == "created" then
+            st.created_name = st.created_name or acs.last_submitted_name or name
+            st.create_state = "reported"
+            if due("created_report", 3000) then report({ event = "char_created", charName = st.created_name, class = cmd.class }) end
+            return
+        end
+    end
     if cmd.action == "level" and cmd.needCreate then
         -- next character: its CREATION profile goes on HERE (in the field Auto Login does nothing while the script restarts), Auto Login
         -- is parked on an empty slot so it cannot log the old character back in, then log out to character select and create
