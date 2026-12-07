@@ -189,8 +189,8 @@ try:
         check(True, f"그룹 한눈에: the problem filter works ({bad_n} shown) and a tile opens the group in PROFILE › 그룹")
         pg.click('button[data-view="main"]'); pg.wait_for_selector("#main-rail .cell")
         check(pg.locator("#main-pcs .pc-card").count() == 1 and pg.locator("#main-pcs .sq").count() == 2, "MAIN: 1 PC card with 2 session squares")
-        check(pg.locator("#view-main .panel").count() == 2 and pg.locator("#view-main #gather-box, #view-main #lv-list, #view-main #farm-settings, #view-main .farm-card").count() == 0,
-              "MAIN: nothing else (no gather, lists, settings or per-account cards)")
+        check(pg.locator("#view-main .panel").count() == 3 and pg.locator("#pf-list .pf-row").count() >= 8 and pg.locator("#view-main #gather-box, #view-main #lv-list, #view-main #farm-settings, #view-main .farm-card").count() == 0,
+              "MAIN: 시작 전 점검 + nothing else (no gather, lists, settings or per-account cards)")
         check("컴퓨터 1대 중 1대 켜짐" in pg.inner_text("#page-sub"), "MAIN: the line under the title says how many computers and workers are on")
         shot(pg, "main")
         pg.click('.tab[data-view="sched"]'); pg.click('[data-sub="progress"]')

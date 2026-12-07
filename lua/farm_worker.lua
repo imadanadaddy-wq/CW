@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Worker",
-    version = "0.7.1",
+    version = "0.7.2",
     author = "VXNQR",
     description = "Farm session: creates the character, levels, reports to the dashboard, follows its commands (gather, close, switch).",
     load = true,
@@ -16,7 +16,7 @@ local HELLO_MS      = 60000
 local HTTP_TIMEOUT  = 15000
 local RETRY_MS      = 10000
 local ROLE          = "worker"                            -- FIXED in this file: a farm session. Follows the server's commands (level, gather, finish ...).
-local CTL           = 10                                  -- what this script can do, told to the server: 2 = knows the `update` op, 3 = also the `gather` action,
+local CTL           = 11                                  -- what this script can do, told to the server: 2 = knows the `update` op, 3 = also the `gather` action,
                                                          -- 4 = the tower reports its own position (집결 can follow it);
                                                          -- 5 = also the `dropxfer` action, x / y in the position, and a tower that picks up when told to;
                                                          -- 7 = reports its meso and its bag (보유 현황);

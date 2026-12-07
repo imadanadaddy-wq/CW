@@ -22,7 +22,7 @@ g.run(70)
 bodies = g.bodies()
 urls = list(g.W.urls.values())
 check(len(bodies) > 5 and all("pc" not in b for b in bodies), "farm_worker.lua: no request carries a pc number")
-check(all(b.get("role") == "worker" and b.get("ctl") == 10 for b in bodies if b.get("event") == "heartbeat" or "profiles" in b), "farm_worker.lua: role worker, ctl 10 in hello and heartbeat")
+check(all(b.get("role") == "worker" and b.get("ctl") == 11 for b in bodies if b.get("event") == "heartbeat" or "profiles" in b), "farm_worker.lua: role worker, ctl 11 in hello and heartbeat")
 check(all("/api/fleet/" in u for u in urls) and not any("/api/farm/" in u for u in urls), "farm_worker.lua: uses the fleet API (not the old single-client mode)")
 check(any("profiles" in b for b in bodies), "farm_worker.lua: sends its hello with the profile list")
 

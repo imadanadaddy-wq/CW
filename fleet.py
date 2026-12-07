@@ -81,6 +81,7 @@ BOOT_GRACE_MS = 5 * 60_000     # after a server start, games without a seat are 
 HOLD_CTL = 7                   # controllers from this version on report their meso and their bag (보유 현황)
 NAMES_CTL = 8                  # ... and from this one they also count the items the server lists by NAME, and send an equip's option lines
 HOLD_MAX_MIN = 60             # 수동 시험: the longest the server may be told not to close games (it ends by itself)
+EXTRA_CTL = 11                 # controllers from this version on also list the profiles past Violet's 512 cut (tower, v0.7.2)
 SHOP_CTL = 10                  # controllers from this version on know `shopxfer` (메소 이전: the worker buys from the tower's FM shop)
 XFER_CTL = 5                   # controllers from this version on know the `dropxfer` action; they also report x / y, and a tower loots when told to
 XFER_MAX_MS = 10 * 60_000      # a drop transfer ends by itself after this long
@@ -2665,6 +2666,52 @@ class Fleet:
         A worker without a PC number never gets one."""
         return body.get("pc") is not None or body.get("role") == "tower"
 
+    def _preflight(self, now: int) -> list:
+        """시작 전 점검: what must be in place before the groups run. Each row {k, ok, text}; ok None = optional, not a blocker."""
+        f, st = self.f, self.farm.s["settings"]
+        groups = f["groups"]
+        tower_on = bool(self.pm.ctl_seen and now - self.pm.ctl_seen < 60_000)
+        tctl = int(f.get("towerCtl") or 0)
+        seats = sum(int(p.get("sessions") or 0) for p in f["pcs"].values())
+        names = {str(x).lower() for x in self.farm.s.get("profiles") or []}
+        need = [self.farm._profile_for(c) for c in self.farm.s["classes"] if c not in (st.get("excluded") or [])]
+        missing = [x for x in need if x and x.lower() not in names]
+        members = [m for g in groups for m in g["accounts"] if m]
+        unlinked = sum(1 for m in members if f["roster"].get(m, {}).get("profileId") is None)
+        vpx = {f"{x['ip']}:{x['port']}" for x in f["proxies"]}
+        nopx = sum(1 for g in groups if not g.get("proxy"))
+        notin = sum(1 for g in groups if g.get("proxy") and g["proxy"] not in vpx)
+        label = {x["id"]: f"{x['ip']}:{x['port']}" for x in f["proxies"]}
+        prof = {p["id"]: p for p in f["profiles"]}
+        pend = 0                                           # a profile that does not carry its group's proxy yet (as Violet's list shows it)
+        for g in groups:
+            for m in g["accounts"]:
+                p = prof.get(f["roster"].get(m, {}).get("profileId")) if m else None
+                if p is not None and g.get("proxy") and label.get(p.get("proxyId")) != g["proxy"]:
+                    pend += 1
+        agent = self._agent_state(now)
+        rows = [
+            {"k": "halt", "ok": not f["halt"]["on"], "text": "전체 정지 아님" if not f["halt"]["on"] else "전체 정지 중이에요"},
+            {"k": "tower", "ok": tower_on and tctl >= EXTRA_CTL,
+             "text": "타워 켜짐 · 스크립트 최신" if tower_on and tctl >= EXTRA_CTL else "타워가 꺼져 있어요" if not tower_on else "타워 스크립트가 옛 버전이에요 (v0.7.2로 교체)"},
+            {"k": "agent", "ok": agent == "on", "text": "웹 에이전트 연결됨" if agent == "on" else "웹 에이전트가 꺼져 있어요 (세션을 켤 수 없어요)"},
+            {"k": "groups", "ok": bool(groups), "text": f"그룹 {len(groups)}개" if groups else "그룹이 없어요"},
+            {"k": "seats", "ok": bool(groups) and seats >= len(groups),
+             "text": f"세션 {seats}개 ≥ 그룹 {len(groups)}개" if seats >= len(groups) else f"세션이 모자라요: 세션 {seats}개 < 그룹 {len(groups)}개 (스케줄 › PC · 세션)"},
+            {"k": "linked", "ok": bool(members) and not unlinked,
+             "text": "그룹 계정이 모두 프로필과 연결됨" if not unlinked else f"프로필과 연결 안 된 그룹 계정 {unlinked}개"},
+            {"k": "proxy", "ok": bool(groups) and not (nopx or notin or pend),
+             "text": "그룹 프록시가 모두 달림" if not (nopx or notin or pend) else
+                     " · ".join(x for x in (f"프록시 없는 그룹 {nopx}개" if nopx else "", f"Violet에 없는 프록시 {notin}개" if notin else "",
+                                            f"그룹 프록시가 아직 안 달린 프로필 {pend}개 (PROFILE › 계정 › 적용 시작)" if pend else "") if x)},
+            {"k": "profiles", "ok": bool(names) and not missing,
+             "text": "직업 설정 프로필 있음 (" + ", ".join(need) + ")" if names and not missing else
+                     "설정 프로필 목록을 아직 못 받았어요 (타워를 켜 주세요)" if not names else "설정 프로필이 없어요: " + ", ".join(missing)},
+            {"k": "quests", "ok": True if st.get("runQuests") else None,
+             "text": f"21 run 퀘스트 ID {len(st['runQuests'])}개" if st.get("runQuests") else "21 run 퀘스트 ID가 비어 있어요 (레벨만 봐요)"},
+        ]
+        return rows
+
     def _tower_pid(self, body: dict) -> None:
         """A game that says role = "tower" is remembered by its profile id (never an account); a worker file started in that profile later undoes it."""
         cur = body.get("current")
@@ -2672,6 +2719,10 @@ class Fleet:
             return
         cur, tp = int(cur), self.f["towerPids"]
         if body.get("role") == "tower":
+            try:
+                self.f["towerCtl"] = int(body.get("ctl") or 0)
+            except (TypeError, ValueError):
+                pass
             if cur not in tp and len(tp) < 20:
                 tp.append(cur)
         elif cur in tp:
@@ -3336,5 +3387,6 @@ class Fleet:
                     "unlinked": unlinked, **self._run_alerts(now),
                     "agentOff": int(self._agent_state(now) == "off" and bool(self.f["pcs"]))}.items() if v}
                 out["groupTally"] = tally
+                out["preflight"] = self._preflight(now)
                 out["gather"] = self._gather_view(now)
             return out
