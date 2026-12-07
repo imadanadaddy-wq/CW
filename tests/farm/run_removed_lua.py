@@ -21,6 +21,12 @@ check(not g.calls(), "tower: an allow list in the reply (an old server) sets no 
 hello = [b for b in g.bodies() if "profiles" in b]
 check(hello and all("classes" not in b for b in hello), "the hello carries no class list (the jobs are the server's own four)")
 
+# default: the character is made with the active profile, no switch before it (the job profile goes on afterwards)
+g = Game(cmd={"action": "level", "needCreate": True, "class": "궁수", "profile": "궁수", "charName": None, "target": 15})
+g.lua.execute("W.stage = 1; W.created = {}; core.autochar.create = function(...) W.created[#W.created + 1] = 1; return true end")
+g.run(12)
+check(len(g.W.created) >= 1, "default: a missing job profile does not hold the creation back (the profile goes on after the character exists)")
+ns["SRC"] = ns["SRC"].replace("local PROFILE_FIRST = false", "local PROFILE_FIRST = true", 1)     # the option under test
 # character creation: no class is passed to Violet's Auto Char (Classic: a new character is a Beginner)
 g = Game(cmd={"action": "level", "needCreate": True, "class": "어쌔신", "profile": "어쌔신", "charName": None, "target": 15})
 g.lua.execute("""

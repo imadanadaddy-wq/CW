@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Controller",
-    version = "0.7.4",
+    version = "0.7.5",
     author = "VXNQR",
     description = "Account cycle controller: create char, job profile, level to target, WAIT, switch account. Reports to the local dashboard.",
     load = true,
@@ -11,6 +11,9 @@ local SERVER        = "https://hcw.up.railway.app"        -- the CW dashboard (R
 local TOKEN         = "PASTE_PROXYCHECK_TOKEN"            -- same value as the PROXYCHECK_TOKEN service variable
 local PC_ID         = 0                                   -- 0 = old mode (one client switches accounts); 1, 2, 3 ... = fleet mode: this PC's number;
                                                          -- -1 = fleet mode without a number (worker files): the server finds the PC from the account's seat
+local PROFILE_FIRST = false                               -- true: the job's settings profile is switched on BEFORE the character is made, so its Auto Char stat
+                                                         -- target is used (every job profile must have Farm Worker switched on: the script restarts on each switch).
+                                                         -- false: the character is made with the active profile, the job profile goes on after it exists
 local HEARTBEAT_MS  = 5000
 local HELLO_MS      = 60000
 local HTTP_TIMEOUT  = 15000
@@ -749,7 +752,7 @@ local function create_flow(cmd)
         else
             -- Auto Char takes the stat target, the job and the look from the ACTIVE settings profile, so the character's job profile
             -- goes on BEFORE the character is made (otherwise the previous character's profile decides how this one is built).
-            local want = cmd.profile
+            local want = PROFILE_FIRST and cmd.profile or nil
             if want then
                 local ap = core.profiles.get_active()
                 if not ap or not same_name(ap.name, want) then
