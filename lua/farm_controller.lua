@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Controller",
-    version = "0.9.0",
+    version = "0.9.1",
     author = "VXNQR",
     description = "Account cycle controller: create char, job profile, level to target, WAIT, switch account. Reports to the local dashboard.",
     load = true,
@@ -1036,8 +1036,10 @@ local function click_create(cmd, step, n)
         local okg, got = pcall(function() return have[5000]:get_text() end)
         cc.name = (okg and type(got) == "string" and got ~= "") and got or want
         if not (okt and done) then log_once("cc_name", "the name box refused the text", 10000) end
-        click(have[2000])
-        cc.phase, cc.t, cc.asked = "verdict", t, false
+        -- the big OK asks "available - create?" itself (that is how a character was made by hand); CHECK is the fallback
+        click(have[2001])
+        cc.phase, cc.t, cc.asked, cc.oks = "verdict", t, false, 0
+        log("create: name " .. tostring(cc.name) .. " -> OK")
         return
     end
     if cc.phase == "verdict" or cc.phase == "closing" then
@@ -1047,6 +1049,7 @@ local function click_create(cmd, step, n)
                 if cc.phase == "verdict" then
                     click(bh[1000])
                     cc.phase, cc.t = "wait_done", t
+                    log("create: name available -> OK")
                 end
                 return
             end
@@ -1054,6 +1057,7 @@ local function click_create(cmd, step, n)
             if cc.phase == "verdict" then
                 pcall(function() return box:press_key(0x0D) end)
                 cc.phase, cc.t = "closing", t
+                log("create: name " .. tostring(cc.name) .. " refused")
             elseif t - cc.t > 1000 then
                 pcall(function() return box:click_at(110, 91) end)
                 cc.t = t
@@ -1061,8 +1065,8 @@ local function click_create(cmd, step, n)
             return
         end
         if cc.phase == "closing" then cc.phase, cc.t = "name", t; return end
-        if t - cc.t > 6000 and not cc.asked then             -- CHECK gave no answer: the OK button asks too
-            click(have[2001]); cc.asked, cc.t = true, t
+        if t - cc.t > 6000 and not cc.asked then             -- OK gave no answer: CHECK asks too
+            click(have[2000]); cc.asked, cc.t = true, t
         elseif t - cc.t > 6000 then
             cc.phase, cc.t = "name", t
         end
@@ -1070,8 +1074,14 @@ local function click_create(cmd, step, n)
     end
     if cc.phase == "wait_done" then
         local box, bh = find_box()
-        if box and bh[1000] and t - cc.t > 2000 then click(bh[1000]); cc.t = t end
-        if t - cc.t > 20000 then cc.phase, cc.t = "name", t end
+        if box and bh[1000] then
+            if t - cc.t > 2500 then click(bh[1000]); cc.t = t; cc.oks = cc.oks + 1 end
+        elseif t - cc.t > 4000 then                          -- the box closed but no character: the big OK once more
+            cc.oks = cc.oks + 1
+            if cc.oks > 4 then cc.phase, cc.t = "name", t; return end
+            click(have[2001]); cc.phase, cc.t = "verdict", t
+            log("create: still on the creation screen -> OK again")
+        end
         return
     end
 end
