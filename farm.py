@@ -602,6 +602,22 @@ class FarmStore:
                     return {"error": "only a COMPLETE account goes back to READY"}
                 a.update(state="ON", runDone=False, run=None, runs=0, activity="idle", note="", needCreate=True, charName=None, level=None,
                          mainChar=None, mainClass=None, mainDone=False, quests={})
+            elif action == "test_target":              # 시험: the character reached its goal now (15 -> WAIT, a 21 run -> next run / COMPLETE)
+                if a["state"] not in ("NEW", "ON") or not a.get("charName") or a.get("needCreate"):
+                    return {"error": "no character playing towards a goal (NEW / READY with a character)"}
+                if a.get("run"):
+                    a["quests"] = {str(q): 2 for q in a["run"].get("quests") or []}
+                    self._finish_run(a)
+                else:
+                    self._finish_leveling(a)
+                    a["tailOf"] = a["waitSince"]             # no 1-2 h of extra play after it
+            elif action == "test_ready":               # 시험: WAIT is over now
+                if a["state"] != "WAIT":
+                    return {"error": "only a WAIT account"}
+                a.update(waitUntil=now, tailUntil=None, dayDone=None, activity="idle", restUntil=None)
+                self._sweep_timers()
+            elif action == "test_complete":            # 시험: every 21 run done
+                a.update(state="COMPLETE", activity="idle", runDone=False, run=None, fails=0, note="시험: COMPLETE")
             elif action == "mark_banned":
                 a.update(state="BANNED", activity="idle")
             elif action == "reset":
