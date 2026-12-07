@@ -237,6 +237,8 @@ class Fleet:
         f.setdefault("roster", {})       # login -> {"login", "proxy", "profileId", "match"}
         f.setdefault("order", [])
         f.setdefault("slots", {})        # "1-1" -> {"pc": 1, "n": 1, "offset": ms, "members": [login|None] * 3}
+        fl0 = f.get("fill")               # 빈 시간 채우기: seat key -> {"login", "t", "off"?}
+        f["fill"] = {k: v for k, v in fl0.items() if isinstance(v, dict) and isinstance(v.get("login"), str)} if isinstance(fl0, dict) else {}
         fs = f.get("fast")                # 시험 교대 of one seat: {"seat","ms","t0","until","only"} or None
         if not (isinstance(fs, dict) and isinstance(fs.get("seat"), str) and all(isinstance(fs.get(k), int) for k in ("ms", "t0", "until"))
                 and fs["ms"] > 0):
@@ -466,6 +468,150 @@ class Fleet:
         return cap is None or self._played(a, now) < cap
 
     def _turn(self, slot: dict, now: int, cur=None):
+        """_turn_own, and when nobody of the seat may play: a NEW account of a waiting group (빈 시간 채우기, see _filler)."""
+        cur = cur if cur is not None else self._locate(slot, now)["cur"]
+        own = self._turn_own(slot, now, cur) if cur else None
+        key = f"{slot['pc']}-{slot['n']}"
+        fe = self.f["fill"].get(key)
+        if own is not None:
+            if fe and not fe.get("off"):
+                fe["off"] = now                                  # the seat's own account again: the filler closes (see _seat_others)
+            return own
+        if fe and fe.get("off"):
+            if self._ctl_alive(fe["login"], now):
+                return None                                      # the last filler is still closing
+            self.f["fill"].pop(key, None)
+            fe = None
+        if not cur:                                              # between two blocks: a filler goes on, nobody new starts
+            return fe["login"] if fe and self._fill_ok(fe["login"], now, key, keep=True) else None
+        return self._filler(slot, key, now)
+
+    def _ctl_alive(self, login: str, now: int) -> bool:
+        a = self._acct(login)
+        return bool(a and a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS) or self._web_running(login, now)
+
+    # -------- 빈 시간 채우기: a seat whose own accounts may not play now (all done for the day, waiting, finished, an empty place)
+    # runs a NEW account of a group that has no seat meanwhile. Never two games on one proxy: the filler's proxy must not be in use
+    # by any game (a reporting controller, a card the site shows active, the account whose turn it is in a seat, another filler).
+    def _filler(self, slot: dict, key: str, now: int):
+        if not self.farm.s["settings"].get("fillIdle", True) or self.f["halt"]["on"]:
+            self.f["fill"].pop(key, None)
+            return None
+        fe = self.f["fill"].get(key)
+        if fe and self._fill_ok(fe["login"], now, key, keep=True):
+            return fe["login"]
+        miss = getattr(self, "_fill_miss", None)
+        if miss is None:
+            miss = self._fill_miss = {}
+        if fe is None and 0 <= now - miss.get(key, -10 ** 15) < 10_000:
+            return None                                          # nobody fitted a moment ago: not every call looks again
+        for login in self._fill_pool(now):
+            if self._fill_ok(login, now, key):
+                miss.pop(key, None)
+                self.f["fill"][key] = {"login": login, "t": now}
+                a = self._acct(login)
+                self.farm._log("info", f"빈 시간 채우기: 세션 {key} 에서 {login} 이(가) 플레이해요 (자리의 계정이 지금 플레이할 수 없어요)", a["id"] if a else None)
+                return login
+        self.f["fill"].pop(key, None)
+        miss[key] = now
+        return None
+
+    def _fill_pool(self, now: int) -> list:
+        """NEW accounts without a seat that could fill one (the checks that do not change by the second), the waiting groups in
+        order in group mode, started ones first (they finish sooner). Also remembers each account's group. Recomputed every 5 s."""
+        memo = getattr(self, "_fpool", None)
+        if memo and 0 <= now - memo[0] < 5000:
+            return memo[1]
+        seated = {m for s in self.f["slots"].values() for m in s["members"] if m}
+        gof = {}
+        if self.f["groupMode"]:
+            on = {s.get("group") for s in self.f["slots"].values()}
+            pool = []
+            for g in sorted(self.f["groups"], key=lambda g: (g["bundle"], g["n"])):
+                for x in g["accounts"]:
+                    gof[x] = g
+                if g["id"] not in on and self._group_state(g) == "ok":
+                    pool += g["accounts"]
+        else:
+            pool = list(self.f["order"])
+        out = []
+        for x in pool:
+            ent = self.f["roster"].get(x)
+            if x in seated or not ent or ent.get("bad") or ent.get("profileId") is None or not ent.get("proxy") or ent.get("proxyFix"):
+                continue
+            a = self._acct(x)
+            if a is not None and (a["state"] != "NEW" or not self._runnable(a)):
+                continue
+            out.append(x)
+        out.sort(key=lambda x: 0 if (self._acct(x) or {}).get("charName") else 1)
+        self._fpool, self._fgof = (now, out), gof
+        return out
+
+    def _fill_ok(self, login: str, now: int, key: str, keep: bool = False) -> bool:
+        ent = self.f["roster"].get(login)
+        if not ent or ent.get("bad") or ent.get("profileId") is None or not ent.get("proxy") or ent.get("proxyFix"):
+            return False                                         # no profile, no proxy, or its profile still carries an old proxy
+        if self._find_member(login)[0] is not None:
+            return False                                         # it has a seat: it plays there
+        a = self._acct(login)
+        if a is not None:
+            if not self._runnable(a):
+                return False
+            if a["state"] != "NEW" and not (keep and a["state"] == "WAIT" and self._tail_on(a, now)):
+                return False                                     # only a New run (and its 1-2 h after the target, once on)
+        if not self._can_play(login, now):
+            return False
+        if self.f["groupMode"]:
+            self._fill_pool(now)
+            g = self._fgof.get(login)
+            if g is None or self._group_state(g) != "ok":
+                return False
+        px = ent["proxy"]
+        user = self._px_busy(now).get(px)
+        if user is not None and user != login:
+            return False
+        for k, fe in self.f["fill"].items():
+            if k != key and not fe.get("off"):
+                if fe["login"] == login or (self.f["roster"].get(fe["login"]) or {}).get("proxy") == px:
+                    return False                                 # it, or its proxy, already fills another seat
+        return True
+
+    def _px_busy(self, now: int) -> dict:
+        """proxy label -> the login using it right now: a reporting controller, a card the site shows active, or the account whose
+        own turn it is in a seat (about to be launched). Recomputed at most every 2 s."""
+        memo = getattr(self, "_pxb", None)
+        if memo and 0 <= now - memo[0] < 2000:
+            return memo[1]
+        busy, roster = {}, self.f["roster"]
+        for login, ent in roster.items():
+            if ent.get("proxy") and self._ctl_alive(login, now):
+                busy.setdefault(ent["proxy"], login)
+        for slot in self.f["slots"].values():
+            cur = self._locate(slot, now)["cur"]
+            own = self._turn_own(slot, now, cur) if cur else None
+            px = (roster.get(own) or {}).get("proxy") if own else None
+            if px:
+                busy.setdefault(px, own)
+        self._pxb = (now, busy)
+        return busy
+
+    def _fill_slot(self, login: str, leaving: bool = False):
+        """The seat this account fills right now (leaving = also one it is leaving: told to close there), or None."""
+        hit = None
+        for key, fe in self.f["fill"].items():
+            if fe["login"] == login and (leaving or not fe.get("off")):
+                if not fe.get("off"):
+                    return self.f["slots"].get(key)
+                hit = self.f["slots"].get(key)
+        return hit
+
+    def _seat_others(self, slot: dict, login: str) -> list:
+        """The other accounts that may hold this seat's one game: its members and its filler (also one that is leaving)."""
+        fe = self.f["fill"].get(f"{slot['pc']}-{slot['n']}")
+        extra = [fe["login"]] if fe and fe["login"] != login else []
+        return [m for m in slot["members"] if m and m != login] + extra
+
+    def _turn_own(self, slot: dict, now: int, cur=None):
         """The login that should be running in this seat right now, or None. Normally the account whose block it is. If that one
         may not play (done for today, run finished and waiting for "next run"), the next account of the group that may. An account
         in its post-target hour(s) whose client is still online keeps the seat until that time is over."""
@@ -1649,12 +1795,12 @@ class Fleet:
 
     def _web_hold(self, slot: dict, login: str, run: dict) -> bool:
         """Another account of this seat is still shown active on the site: a session runs one client at a time."""
-        return any(m and m != login and self._card_name(m) in run for m in slot["members"])
+        return any(self._card_name(m) in run for m in self._seat_others(slot, login))
 
     def _ctl_hold(self, slot: dict, login: str, now: int) -> bool:
         """Another account of this seat still has a reporting client (it is closing): wait, a session runs one client at a time."""
-        for m in slot["members"]:
-            a = self._acct(m) if m and m != login else None
+        for m in self._seat_others(slot, login):
+            a = self._acct(m)
             if a and a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS:
                 return True
         return False
@@ -2735,7 +2881,7 @@ class Fleet:
         if self._pid_login is None or now - self._pid_login[0] > PID_MAP_TTL_MS:
             self._pid_login = (now, {str(e["profileId"]): login for login, e in self.f["roster"].items() if e.get("profileId") is not None})
         login = self._pid_login[1].get(str(aid))
-        slot = self._find_member(login)[0] if login else None
+        slot = (self._find_member(login)[0] or self._fill_slot(login, leaving=True)) if login else None
         if slot is not None and slot["pc"] in self._by_pc_ids():
             return slot["pc"]
         a = self.farm.s["accounts"].get(str(aid))
@@ -3009,9 +3155,16 @@ class Fleet:
         """(slot, idx, window or None). window (the seat's current block) is set only while it is this account's turn: its own
         block, or somebody else's whose account is done for the day (see _turn)."""
         slot, idx = self._find_member(login)
-        if slot is None:
-            return None, None, None
         now = self._now()
+        if slot is None:
+            hit = self._fill_slot(login, leaving=True)         # 빈 시간 채우기: no seat of its own, filling another one's idle time
+            if hit is None:
+                return None, None, None
+            loc = self._locate(hit, now)
+            if self._turn(hit, now, loc["cur"]) != login:
+                return hit, None, None
+            cur = loc["cur"] or {"start": now, "end": loc["next"]["start"] if loc["next"] else now + GAP_MAX_MS}
+            return hit, None, cur
         cur = self._locate(slot, now)["cur"]
         return slot, idx, (cur if cur and self._turn(slot, now, cur) == login else None)
 
@@ -3352,9 +3505,11 @@ class Fleet:
                     loc = self._locate(slot, now)
                     span = [{"idx": i, "start": s, "end": e} for i, s, e in
                             sorted(self._seat_windows(slot, now - 30 * HOUR, now + 30 * HOUR), key=lambda w: w[1])]
-                    turn = self._turn(slot, now, loc["cur"]) if loc["cur"] else None
+                    turn = self._turn(slot, now, loc["cur"])
+                    filler = turn if turn and turn not in slot["members"] else None
                     slots.append({"key": key, "pc": slot["pc"], "n": slot["n"], "members": [self._member(m, now) for m in slot["members"]],
-                                  "turn": slot["members"].index(turn) if turn else None,
+                                  "turn": slot["members"].index(turn) if turn and not filler else None,
+                                  "fill": self._member(filler, now) if filler else None,
                                   "group": self._gname_by_id(slot.get("group")), "cur": loc["cur"], "next": loc["next"], "span": span,
                                   "fast": self._fast_view(key, now)})
                 out["slots"] = slots

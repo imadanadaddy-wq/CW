@@ -744,6 +744,70 @@ class FastRotation(unittest.TestCase):
         self.assertIsNone(fl.f["fast"])
 
 
+class FillIdle(unittest.TestCase):
+    """빈 시간 채우기: a seat whose own accounts may not play runs a NEW account without a seat - never two games on one proxy."""
+    def setup(self, sessions, accounts):
+        self.farm, self.fl, self.clock = make(sessions=sessions, accounts=accounts)
+        hello(self.fl, profiles=[{"id": 100 + i, "name": f"user{i}@mail.com", "running": False} for i in range(accounts)])
+        self.clock.t += 2 * 60_000
+        slots = [self.fl.f["slots"][f"1-{n}"] for n in range(1, sessions + 1)]
+        for _ in range(2000):                                   # a moment when every seat is inside a long block
+            curs = [self.fl._locate(sl, self.clock.t)["cur"] for sl in slots]
+            if all(c and self.clock.t - c["start"] > 3 * 60_000 and c["end"] - self.clock.t > HOUR for c in curs):
+                break
+            self.clock.t += 60_000
+        self.fl.f["pcs"]["1"]["web"] = self.clock.t
+        return slots
+
+    def done(self, *pids):
+        for pid in pids:
+            self.farm.s["accounts"][str(pid)].update(state="COMPLETE")
+
+    def test_an_idle_seat_runs_a_new_account_without_a_seat_and_gives_it_back(self):
+        slot, = self.setup(1, 6)                                # seat 1-1: user0-2; no seat: user3-5
+        fl, farm, now = self.fl, self.farm, self.clock.t
+        own = fl._turn(slot, now)
+        self.assertIn(own, slot["members"])
+        self.done(100, 101, 102)                                # the seat's accounts may not play
+        self.assertEqual(fl._turn(slot, now), "user3@mail.com")
+        self.assertIsNotNone(fl._scheduled("user3@mail.com")[2])
+        self.assertEqual([g["login"] for g in fl.web_launch()], ["user3@mail.com"])
+        self.assertEqual(fl._decide("103", 1)["action"], "level")
+        view = next(x for x in fl.public_state("part", 1)["slots"] if x["key"] == "1-1")
+        self.assertEqual((view["fill"]["login"], view["turn"]), ("user3@mail.com", None))
+        farm.s["accounts"]["103"]["lastSeen"] = now             # the filler plays ...
+        idx = slot["members"].index(own)
+        farm.s["accounts"][str(100 + idx)].update(state="NEW")  # ... and the block's own account may play again
+        self.assertEqual(fl._turn(slot, now), own)
+        self.assertEqual(fl._decide("103", 1)["action"], "finish")                       # the filler closes
+        fl.f["issued"].clear()
+        self.assertEqual(fl.web_launch(), [])                                              # the own account waits until it is closed
+        self.clock.t += fleet.ALIVE_MS + 1000
+        fl.f["pcs"]["1"]["web"] = self.clock.t
+        self.assertEqual([g["login"] for g in fl.web_launch()], [own])
+        farm.s["settings"]["fillIdle"] = False                                             # switched off: no filler at all
+        self.done(100, 101, 102)
+        self.assertIsNone(fl._turn(slot, self.clock.t))
+
+    def test_one_game_per_proxy(self):
+        s1, s2 = self.setup(2, 9)                               # seats 1-1, 1-2; no seat: user6-8
+        fl, farm, now = self.fl, self.farm, self.clock.t
+        r = fl.f["roster"]
+        r["user7@mail.com"]["proxy"] = r["user6@mail.com"]["proxy"]          # two accounts on one proxy
+        self.done(*range(100, 106))
+        got = {fl._turn(s1, now), fl._turn(s2, now)}
+        self.assertEqual(got, {"user6@mail.com", "user8@mail.com"})          # user7 shares user6's proxy: never both
+        fl.f["fill"].clear(); fl._fill_miss = {}
+        farm.s["accounts"]["108"]["lastSeen"] = now                          # user8's proxy is in use by a running game ...
+        r["user8@mail.com"]["proxy"] = "10.9.9.9:80"
+        r["user1@mail.com"]["proxy"] = "10.9.9.9:80"
+        farm.s["accounts"]["101"]["lastSeen"] = now                          # ... user1 (no turn) runs on it
+        fl._pxb = None
+        got = {fl._turn(s1, now), fl._turn(s2, now)}
+        self.assertNotIn("user8@mail.com", got)
+        self.assertIn("user6@mail.com", got)
+
+
 class ForceAndRefresh(unittest.TestCase):
     def test_force_launch_ignores_the_schedule_and_is_taken_once(self):
         farm, fl, clock = make(sessions=1, accounts=3)

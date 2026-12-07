@@ -1886,7 +1886,9 @@
       '<div class="f"><label for="fs-finish">끝났을 때</label><select id="fs-finish"><option value="terminate"' + sel("terminate", st.finishAction) + '>게임 종료</option><option value="logout"' + sel("logout", st.finishAction) + '>로그아웃</option><option value="stay"' + sel("stay", st.finishAction) + ">그대로</option></select></div></div>" +
       '<div><h3 title="하루는 UTC 0시에 바뀌어요">하루 플레이 시간</h3>' +
       num("fs-wmin", "Ready waiting 하루 최소 (분)", st.waitDayMinMinutes) + num("fs-wmax", "Ready waiting 하루 최대 (분)", st.waitDayMaxMinutes) + num("fs-rday", "READY 하루 최대 (시간)", st.readyDayHours) + num("fs-nday", "New run 하루 최대 (시간, 그룹 남는 시간)", st.newDayMaxHours) +
-      num("fs-tmin", "목표 달성 뒤 더 플레이 최소 (분)", st.tailMinMinutes) + num("fs-tmax", "목표 달성 뒤 더 플레이 최대 (분)", st.tailMaxMinutes) + "</div></div>" +
+      num("fs-tmin", "목표 달성 뒤 더 플레이 최소 (분)", st.tailMinMinutes) + num("fs-tmax", "목표 달성 뒤 더 플레이 최대 (분)", st.tailMaxMinutes) +
+      '<div class="f" title="세션의 계정 셋이 지금 다 플레이할 수 없으면 (오늘 한도 끝, WAIT, COMPLETE, 빈자리) 자리 없는 그룹의 NEW 계정이 그 시간에 플레이해요. 그 계정의 프록시를 쓰는 게임이 하나라도 켜져 있으면 고르지 않아요: 프록시 하나에 게임은 언제나 하나예요. 세션의 계정이 다시 플레이할 수 있게 되면 그 계정은 닫히고 자리를 돌려줘요."><label for="fs-fill">빈 시간 채우기 (자리 없는 NEW 계정)</label><input id="fs-fill" type="checkbox" style="width:auto"' + (st.fillIdle !== false ? " checked" : "") + "></div>" +
+      "</div></div>" +
       '<div class="actions"><button class="btn" id="fs-save" type="button">저장</button><span class="message" id="fs-msg" role="status" style="margin:0;align-self:center"></span></div>');
   }
   ["input", "change"].forEach((ev) => $("farm-settings").addEventListener(ev, (event) => {
@@ -1910,7 +1912,7 @@
         tailMinMinutes: $("fs-tmin").value, tailMaxMinutes: $("fs-tmax").value, waitDayMinMinutes: $("fs-wmin").value,
         waitDayMaxMinutes: $("fs-wmax").value, readyDayHours: $("fs-rday").value, newDayMaxHours: $("fs-nday").value,
         runQuests: $("fs-quests").value.split(/[\s,]+/).filter(Boolean),
-        maxFails: $("fs-fails").value, finishAction: $("fs-finish").value,
+        maxFails: $("fs-fails").value, finishAction: $("fs-finish").value, fillIdle: $("fs-fill").checked,
       });
       settingsDirty = false; drawn.delete("farm-settings"); await fleetRefresh(true);
       setTimeout(() => { if ($("fs-msg")) $("fs-msg").textContent = "저장했어요."; }, 60);
@@ -1955,6 +1957,7 @@
       const warn = (m.match === "ok" ? "" : '<div class="c-warn">' + (m.match === "ambiguous" ? "Violet 프로필이 여러 개 맞아요" : "Violet 프로필을 못 찾았어요") + "</div>") + runWarn(m);
       return '<div class="' + (cur ? "now" : "") + '"><span class="fkv">' + s.key + " · " + SHIFT[i][2] + (cur ? " · 지금" + (own ? "" : " (오늘 끝난 계정 대신)") : "") + (s.group ? " · 그룹 " + s.group : "") + '</span><div class="lg" title="' + esc(m.login) + '">' + esc(m.login) + '</div><div class="fkv">' + esc(info) + "</div>" + day + warn + '<div class="fkv">' + wins + "</div></div>";
     }).join("") + "</div>" +
+      (s.fill ? '<div class="fkv" style="margin-top:8px" title="세션의 계정 셋이 지금 다 플레이할 수 없어서, 자리 없는 그룹의 NEW 계정이 이 시간을 쓰고 있어요">빈 시간 채움: <b>' + esc(s.fill.login) + "</b>" + (s.fill.level ? " · Lv " + s.fill.level : "") + (s.fill.online ? " · 접속 중" : "") + "</div>" : "") +
       '<div class="fast-box" title="이 세션을 짧은 블록으로 돌려요: ' + SHIFT[0][2] + " → " + SHIFT[1][2] + " → " + SHIFT[2][2] + ' 순서로, 차례가 끝난 게임은 닫히고 다음 계정은 Firefox 에이전트가 켜요 (실제 교대와 같은 방식). 최대 6시간 뒤 원래 일정으로 돌아가요. 시험 모드(자동 종료 멈춤)는 꺼 둬야 닫혀요.">' +
       (s.fast ? '<span class="c-good">시험 교대 중</span> <span class="fkv">' + s.fast.min + "분씩 · " + Math.ceil(s.fast.left / 60000) + "분 남음" + (s.fast.only ? " · 이 세션만 켬" : "") + '</span> <button type="button" data-fast="off">시험 교대 끄기</button>'
         : '<span class="fkv">시험 교대</span> <select data-fast="min" aria-label="블록 길이">' + [5, 10, 20, 30].map((v) => '<option value="' + v + '"' + (v === fastMin ? " selected" : "") + ">" + v + "분씩</option>").join("") + '</select>' +
