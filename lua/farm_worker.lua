@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Worker",
-    version = "0.7.2",
+    version = "0.7.3",
     author = "VXNQR",
     description = "Farm session: creates the character, levels, reports to the dashboard, follows its commands (gather, close, switch).",
     load = true,
@@ -1137,6 +1137,16 @@ local function act(stage)
     elseif a == "switch" then
         do_switch(cmd)
     elseif a == "level" or a == "rest" then
+        if (stage ~= core.stage.FIELD) and due("stage_diag", 15000) then      -- why nothing happens at the login screen: one line per 15 s
+            local okd, info = pcall(function()
+                local as = core.autochar and core.autochar.get_status and core.autochar.get_status() or nil
+                return "stage=" .. tostring(st.stage_names[stage] or stage) .. " step=" .. tostring(core.login.get_step()) ..
+                    " empty=" .. tostring(core.login.get_empty_slot_count()) .. " chars=" .. tostring(core.login.get_char_count()) ..
+                    " needCreate=" .. tostring(cmd.needCreate) .. " autochar=" .. tostring(as and as.request or "n/a") ..
+                    " state=" .. tostring(st.create_state)
+            end)
+            log("login: " .. tostring(info))
+        end
         if stage == core.stage.LOGIN then play_login(cmd)
         elseif stage == core.stage.FIELD then play_field(cmd) end
     elseif a == "gather" then
