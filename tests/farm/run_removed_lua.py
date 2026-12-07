@@ -26,20 +26,41 @@ g = Game(cmd={"action": "level", "needCreate": True, "class": "어쌔신", "prof
 g.lua.execute("""
 W.stage = 1
 W.created = {}
+core.profiles.list = function() return { {id=1,name="Hero"}, {id=2,name="어쌔신"}, {id=3,name="전사"} } end
+W.active = W.active or "Hero"; W.sw = W.sw or {}
+core.profiles.get_active = function() return { id = 1, name = W.active } end
+core.profiles.switch = function(n) W.active = n; W.sw[#W.sw + 1] = n; return true end
 core.autochar.create = function(...) W.created[#W.created + 1] = select("#", ...); W.req = "created"; return true end
 core.autochar.get_status = function() return { request = W.req or "none", last_submitted_name = "NewChar" } end
 """)
 g.run(12)
 made = list(g.W.created.values())
 check(made == [0], f"core.autochar.create() is called once, with no arguments ({made})")
+check(list(g.W.sw.values()) == ["어쌔신"], f"the job's settings profile goes on BEFORE the character is made ({list(g.W.sw.values())})")
 rep = [b for b in g.bodies() if b.get("event") == "char_created"]
 check(rep and rep[0].get("charName") == "NewChar" and rep[0].get("class") == "어쌔신", "char_created reports the name and the server's job (which picks the settings profile)")
 
 g = Game(cmd={"action": "level", "needCreate": True, "class": "전사", "profile": "전사", "charName": None, "target": 15})
-g.lua.execute("W.stage = 1; core.autochar.create = function() return false, 'module not ready' end")
+g.lua.execute("W.stage = 1; W.active = '전사'; core.profiles.list = function() return { {id=3,name='전사'} } end; core.profiles.get_active = function() return { id = 3, name = W.active } end; core.autochar.create = function() return false, 'module not ready' end")
 g.run(12)
 err = [b for b in g.bodies() if b.get("event") == "error"]
 check(err and err[0].get("code") == "create_failed" and "module not ready" in err[0].get("msg", ""), "a refused create is reported as create_failed (never as bad_class)")
+# no such settings profile: nothing is made, the dashboard is told
+g = Game(cmd={"action": "level", "needCreate": True, "class": "궁수", "profile": "궁수", "charName": None, "target": 15})
+g.lua.execute("W.stage = 1; W.created = {}; core.autochar.create = function(...) W.created[#W.created + 1] = 1; return true end")
+g.run(12)
+err = [b for b in g.bodies() if b.get("event") == "error"]
+check(len(g.W.created) == 0 and err and err[0].get("code") == "profile_missing", "a missing job profile: no character is made, profile_missing is reported")
+# Auto Char's ambient checkbox on: it is switched off before the one-shot create
+g = Game(cmd={"action": "level", "needCreate": True, "class": "전사", "profile": "전사", "charName": None, "target": 15})
+g.lua.execute("""W.stage = 1; W.created = {}; W.off = 0; W.active = "전사"
+core.profiles.list = function() return { {id=3,name="전사"} } end
+core.profiles.get_active = function() return { id = 3, name = W.active } end
+core.autochar.get_status = function() return { request = "none", enabled = (W.off == 0) } end
+core.autochar.disable = function() W.off = W.off + 1; return true end
+core.autochar.create = function(...) W.created[#W.created + 1] = 1; return true end""")
+g.run(12)
+check(g.W.off >= 1 and len(g.W.created) >= 1, f"ambient Auto Char is switched off first, then the character is made (off {g.W.off}, created {len(g.W.created)})")
 # 21 run: the quest ids the server names are read with core.quester and their state is in every heartbeat
 g = Game(cmd={"action": "level", "needCreate": False, "class": "궁수", "profile": "궁수", "charName": "Kim", "target": 22, "quests": [1001, 1002]})
 g.lua.execute("core.quester = { get_quest_state = function(id) if id == 1001 then return 2 end return 1 end }")

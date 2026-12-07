@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Tower",
-    version = "0.7.3",
+    version = "0.7.4",
     author = "VXNQR",
     description = "Control tower: reads / edits Violet profiles for the dashboard, reports its position. It never follows close / switch / level commands.",
     load = true,
@@ -726,6 +726,13 @@ local function ensure_char(name)
     end
 end
 
+local function find_profile(name)
+    for _, p in ipairs(core.profiles.list() or {}) do
+        if same_name(p.name, name) then return p.name end
+    end
+    return nil
+end
+
 local function create_flow(cmd)
     local status = core.autochar.get_status()
     if not status then
@@ -738,6 +745,29 @@ local function create_flow(cmd)
         if r == "pending" or r == "finishing" or r == "created" then
             st.create_state = "started"      -- adopt a request that survived a script reload
         else
+            -- Auto Char takes the stat target, the job and the look from the ACTIVE settings profile, so the character's job profile
+            -- goes on BEFORE the character is made (otherwise the previous character's profile decides how this one is built).
+            local want = cmd.profile
+            if want then
+                local ap = core.profiles.get_active()
+                if not ap or not same_name(ap.name, want) then
+                    local exact = find_profile(want)
+                    if not exact then
+                        report_error("profile_missing", "settings profile '" .. want .. "' not found: no character is made before it exists")
+                        return
+                    end
+                    if due("profile", 8000) then
+                        log("create: switching to settings profile " .. exact .. " first")
+                        core.profiles.switch(exact)
+                    end
+                    return
+                end
+            end
+            if status.enabled then                        -- the ambient checkbox of this profile would make characters by itself
+                local okd = pcall(core.autochar.disable)
+                log_once("ac_off", "Auto Char ambient mode was on: switched off (" .. tostring(okd) .. ")", 60000)
+                return
+            end
             local empty = core.login.get_empty_slot_count()
             if empty ~= nil and empty <= 0 then
                 report_error("no_slot", "no empty character slot")
@@ -771,13 +801,6 @@ local function create_flow(cmd)
     if st.create_state == "reported" and st.created_name and due("created_report", 3000) then
         report({ event = "char_created", charName = st.created_name, class = cmd.class })
     end
-end
-
-local function find_profile(name)
-    for _, p in ipairs(core.profiles.list() or {}) do
-        if same_name(p.name, name) then return p.name end
-    end
-    return nil
 end
 
 local function play_login(cmd)
@@ -1142,7 +1165,7 @@ local function act(stage)
                 local as = core.autochar and core.autochar.get_status and core.autochar.get_status() or nil
                 return "stage=" .. tostring(st.stage_names[stage] or stage) .. " step=" .. tostring(core.login.get_step()) ..
                     " empty=" .. tostring(core.login.get_empty_slot_count()) .. " chars=" .. tostring(core.login.get_char_count()) ..
-                    " needCreate=" .. tostring(cmd.needCreate) .. " autochar=" .. tostring(as and as.request or "n/a") ..
+                    " needCreate=" .. tostring(cmd.needCreate) .. " autochar=" .. tostring(as and as.request or "n/a") .. " ambient=" .. tostring(as and as.enabled) ..
                     " state=" .. tostring(st.create_state)
             end)
             log("login: " .. tostring(info))
