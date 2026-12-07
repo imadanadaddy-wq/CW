@@ -157,6 +157,8 @@ class ProfileManager:
                 row["managed"] = True
             if p["id"] in f["towerPids"]:
                 row["tower"] = True
+            if p.get("extra"):
+                row["extra"] = True
             if g:
                 row["group"] = self.fl._gname(g)
             elif login:

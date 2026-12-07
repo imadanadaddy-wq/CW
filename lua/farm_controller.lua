@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Controller",
-    version = "0.7.0",
+    version = "0.7.1",
     author = "VXNQR",
     description = "Account cycle controller: create char, job profile, level to target, WAIT, switch account. Reports to the local dashboard.",
     load = true,
@@ -458,6 +458,15 @@ local function add_wealth(body, stage)
     return nil
 end
 
+-- A profile past the 512 cut of core.game_profiles.list(): core.login.get_accounts() still names it. Only id, name and running are
+-- known (proxy / settings unknown, so an update sends what was asked).
+local function extra_profile(id)
+    for _, a in ipairs(core.login.get_accounts() or {}) do
+        if a.id == id then return { id = a.id, name = a.name, running = a.running, extra = true } end
+    end
+    return nil
+end
+
 local function send_hello(stage)
     if FLEET then
         local profs, proxies, settings = nil, nil, {}
@@ -475,10 +484,24 @@ local function send_hello(stage)
             settings[#settings + 1] = p.name
             slist[#slist + 1] = { id = p.id, name = p.name }
         end
+        local cut = (plist and plist[1] and plist[1].truncated) and true or nil
+        local extra = nil
+        if cut and ROLE == "tower" then               -- the profiles past the 512 cut: this game's saved accounts list them (id, name, running)
+            local listed = {}
+            for _, p in ipairs(plist) do listed[p.id] = true end
+            local acc = core.login.get_accounts()
+            if acc then
+                extra = {}
+                for _, a in ipairs(acc) do
+                    if a.id and not listed[a.id] then extra[#extra + 1] = { id = a.id, name = a.name, running = a.running and true or false } end
+                end
+            end
+        end
         local body = {
             pc = PC_SEND, current = st.account.id, profiles = profs, proxies = proxies, settingsProfiles = settings, settingsList = slist,
             stage = stage_name(stage), ctl = CTL, role = ROLE,
-            profilesCut = (plist and plist[1] and plist[1].truncated) and true or nil,   -- Violet cut the list (more than 512)
+            profilesCut = cut,   -- Violet cut the list (more than 512)
+            profilesExtra = extra,
         }
         local player = (stage == core.stage.FIELD) and core.object_manager.get_local_player() or nil
         if player and player:is_valid() then body.level = player:get_level() end
@@ -1224,7 +1247,7 @@ local function run_ops()
     if o.op == "update" then
         if o.stage ~= "start" then return end
         if core.game_profiles.list() == nil then return finish_op(false, "busy") end   -- no list yet: nothing can be checked
-        local prof = core.game_profiles.get(o.profile)
+        local prof = core.game_profiles.get(o.profile) or extra_profile(o.profile)    -- past the 512 cut: from the saved accounts list
         if not prof then return finish_op(false, "not_found") end
         local ch, want, n = {}, o.changes, 0
         local named = want.name ~= nil and prof.name == (o.after or want.name)       -- the new name is already there (an earlier try went through)
