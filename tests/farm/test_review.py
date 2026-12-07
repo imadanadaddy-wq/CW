@@ -722,6 +722,26 @@ class GroupsFromProfiles(unittest.TestCase):
         self.assertEqual(fl.group_action({"action": "create", "ids": [507, 506, 505]})["error"], "no linked profiles")   # already grouped
 
 
+    def test_bank_profiles_with_no_dashboard_account_still_make_groups(self):
+        clock = Clock()
+        farm = FarmStore(None, clock=clock)
+        fl = Fleet(farm, SecretStore(os.path.join(tempfile.mkdtemp(), "secrets.enc"), "tok"))
+        fl.set_pc({"pc": 1, "sessions": 3})
+        fl.secrets_import({"accounts": [], "proxies": [{"ip": f"10.0.0.{i}", "port": "80"} for i in range(3)]})
+        profs = [{"id": 39559 + i, "name": "pr***@yahoo.com", "running": False, "proxyId": None, "game": "classic"} for i in range(6)]
+        profs.append({"id": 19941, "name": "타워", "running": True, "proxyId": None, "game": "classic"})
+        fl.hello({"pc": 1, "role": "tower", "current": 19941, "profiles": profs, "proxies": [], "classes": [], "stage": "FIELD", "profilesCut": True})
+        rows = {r["id"]: r for r in fl.pm.view(clock.t)["rows"]}
+        self.assertTrue(rows[19941].get("tower"))
+        r = fl.group_action({"action": "create", "ids": [19941] + [39559 + i for i in range(6)], "rename": True})
+        self.assertEqual((r["ok"], r["created"], r["left"]), (True, 2, 0))
+        self.assertEqual(len(fl.f["roster"]), 6)          # the tower is never an account
+        g = sorted(fl.f["groups"], key=lambda g: g["n"])[0]
+        self.assertEqual([fl.f["roster"][x]["profileId"] for x in g["accounts"]], [39559, 39560, 39561])
+        fl.hello({"pc": 1, "role": "tower", "current": 19941, "profiles": profs[3:], "proxies": [], "classes": [], "stage": "FIELD", "profilesCut": True})
+        self.assertEqual(fl.f["roster"][g["accounts"][0]]["profileId"], 39559)    # kept even when a cut list leaves it out
+
+
 class Secrets(unittest.TestCase):
     def test_a_failed_write_does_not_disable_the_store_for_good(self):
         d = tempfile.mkdtemp()

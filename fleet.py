@@ -647,15 +647,29 @@ class Fleet:
         want, picked = [], None
         if isinstance(body.get("ids"), list):            # 기존 프로필 탭: groups from these profiles, three by three in the order given
             by_pid = {e["profileId"]: login for login, e in self.f["roster"].items() if e.get("profileId") is not None}
+            profs = {p["id"]: p for p in self.f["profiles"] if p["id"] not in set(self.f["towerPids"])}
             grouped = self._grouped()
-            picked, seen = [], set()
+            picked, seen, added = [], set(), 0
             for raw in body["ids"][:MAX_ROSTER]:
-                login = by_pid.get(raw) if isinstance(raw, int) and not isinstance(raw, bool) else None
+                if not isinstance(raw, int) or isinstance(raw, bool):
+                    continue
+                login = by_pid.get(raw)
+                if login is None and raw in profs and len(self.f["roster"]) < MAX_ROSTER:
+                    # a profile made on the Violet site (Bulk From Bank): Violet keeps its login, so it joins as a profile-only entry
+                    login = f"{profs[raw]['name']} #{raw}"[:120]
+                    if login not in self.f["roster"]:
+                        self.f["roster"][login] = {"login": login, "proxy": "", "profileId": raw, "profName": profs[raw]["name"],
+                                                   "match": "ok", "pidOnly": True}
+                        self.f["order"].append(login)
+                        added += 1
+                    by_pid[raw] = login
                 if login and login not in grouped and login not in seen and not self._acct_bad(login):
                     picked.append(login); seen.add(login)
             sessions = len(picked) // PER_SLOT
             if not sessions:
                 return {"error": "no linked profiles", "usable": len(picked)}
+            if added:
+                self._audit(f"기존 프로필 {added}개를 계정 목록에 넣음 (Violet 계정 은행)")
             size = body.get("bundle") if body.get("bundle") in BUNDLE_SIZES else max(BUNDLE_SIZES)
             want = [size] * (sessions // size) + ([sessions % size] if sessions % size else [])
         for size in BUNDLE_SIZES if picked is None else ():
@@ -2474,7 +2488,7 @@ class Fleet:
             ent = self.f["roster"].get(login)
             if not ent:
                 continue
-            if ent.get("profileId") in ids:
+            if ent.get("profileId") in ids or ent.get("pidOnly"):     # a profile-only entry keeps its profile even past a cut (512) list
                 ent["match"] = "ok"
                 continue
             ent["profileId"] = None
