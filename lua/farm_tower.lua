@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Tower",
-    version = "0.9.3",
+    version = "0.9.4",
     author = "VXNQR",
     description = "Control tower: reads / edits Violet profiles for the dashboard, reports its position. It never follows close / switch / level commands.",
     load = true,
@@ -910,45 +910,37 @@ local function click(c)
 end
 
 -- A question box of the login screens takes no click from core.game_ui ("a dialog box is waiting for an answer", even for its own
--- OK): it gets a real mouse click instead, as the game's window would from the mouse - WM_MOUSEMOVE + WM_LBUTTONDOWN, then
--- WM_LBUTTONUP on a later tick, at the button's spot (client coordinates, the same ones get_position gives).
-local function ctl_center(c)
-    local okp, p = pcall(function() return c:get_position() end)
-    local oks, z = pcall(function() return c:get_size() end)
-    if okp and type(p) == "table" and oks and type(z) == "table" then return p.x + math.floor(z.width / 2), p.y + math.floor(z.height / 2) end
-    return nil
-end
-
-local function mouse_click(x, y)              -- queues it; click_create sends it over two ticks
-    if not (core.input and core.input.call_wndproc) or not x or not y then return false end
-    st.cc.mouse = { x = math.floor(x), y = math.floor(y) }
+-- OK) and no mouse message either; Enter answers it (OK). Three ways to press Enter, tried in turn until the box goes away (each try
+-- is logged, so the console shows which one this game takes): the box's own key press, the Enter key as window messages
+-- (WM_KEYDOWN + WM_CHAR, WM_KEYUP on the next tick), core.input.press_key.
+local function key_step()                     -- true while an Enter is being sent (its key-up goes out one tick later)
+    if not (st.cc and st.cc.keyup) then return false end
+    pcall(core.input.call_wndproc, 0x0101, 0x0D, 0xC01C0001)   -- WM_KEYUP VK_RETURN
+    st.cc.keyup = nil
     return true
 end
 
-local function mouse_step(t)                  -- true while a mouse click is being sent
-    local m = st.cc and st.cc.mouse
-    if not m then return false end
-    local lp = (m.y % 65536) * 65536 + (m.x % 65536)
-    if not m.down then
-        pcall(core.input.call_wndproc, 0x0200, 0, lp)       -- WM_MOUSEMOVE
-        pcall(core.input.call_wndproc, 0x0201, 1, lp)       -- WM_LBUTTONDOWN (MK_LBUTTON)
-        m.down = t
-        return true
+local function send_enter(box, k)
+    local way = (k - 1) % 3 + 1
+    if way == 1 then
+        local ok, r, e = pcall(function() return box:press_key(0x0D) end)
+        log("create: Enter, box key -> " .. tostring(ok and r) .. ((ok and e) and (" " .. tostring(e)) or (not ok and (" " .. tostring(r)) or "")))
+    elseif way == 2 and core.input and core.input.call_wndproc then
+        pcall(core.input.call_wndproc, 0x0100, 0x0D, 0x001C0001)   -- WM_KEYDOWN VK_RETURN
+        pcall(core.input.call_wndproc, 0x0102, 0x0D, 0x001C0001)   -- WM_CHAR '\r'
+        st.cc.keyup = true
+        log("create: Enter, window message")
+    else
+        local ok, e = pcall(core.input.press_key, 0x0D)
+        log("create: Enter, key press -> " .. tostring(ok) .. (ok and "" or (" " .. tostring(e))))
     end
-    if t - m.down < 80 then return true end
-    pcall(core.input.call_wndproc, 0x0202, 0, lp)           -- WM_LBUTTONUP
-    st.cc.mouse = nil
-    st.cc.t = t
-    return true
 end
 
-local function press_box_ok(box, bh)           -- the box's OK: its control, else the mouse on it
+local function press_box_ok(box, bh)           -- the box's OK: its control if it takes the click, else Enter
     if bh[1000] and click(bh[1000]) then return "click" end
-    if bh[1000] then
-        local x, y = ctl_center(bh[1000])
-        if mouse_click(x, y) then return "mouse" end
-    end
-    return nil
+    st.cc.enters = (st.cc.enters or 0) + 1
+    send_enter(box, st.cc.enters)
+    return "enter"
 end
 
 local function cc_reset(why)
@@ -963,7 +955,7 @@ local function click_create(cmd, step, n)
         if due("created_report", 3000) then report({ event = "char_created", charName = cc.name, class = cmd.class }) end
         return
     end
-    if cc and mouse_step(t) then return end
+    if cc and key_step() then return end
     if cc and t - cc.t < CLICK_GAP_MS then return end
     if not cc then
         if type(n) ~= "number" then return end              -- starts at character select only
@@ -1096,17 +1088,13 @@ local function click_create(cmd, step, n)
             end
             -- no buttons: "already in use" / "cannot use". Enter, then its OK by position, then try another name
             if cc.phase == "verdict" then
-                pcall(function() return box:press_key(0x0D) end)
-                cc.phase, cc.t, cc.closes = "closing", t, 0
+                cc.enters = 1
+                send_enter(box, 1)
+                cc.phase, cc.t = "closing", t
                 log("create: name " .. tostring(cc.name) .. " refused")
-            elseif t - cc.t > 1000 then
-                cc.closes = (cc.closes or 0) + 1
-                local spots = { { 110, 91 }, { 124, 118 }, { 110, 100 }, { 124, 91 } }   -- its OK (by hand: 110, 91 from its corner)
-                local p = spots[(cc.closes - 1) % #spots + 1]
-                local okp, bp = pcall(function() return box:get_position() end)
-                if not (okp and type(bp) == "table" and mouse_click(bp.x + p[1], bp.y + p[2])) then
-                    pcall(function() return box:click_at(p[1], p[2]) end)
-                end
+            elseif t - cc.t > 1200 then                      -- still open: Enter the next way
+                cc.enters = (cc.enters or 0) + 1
+                send_enter(box, cc.enters)
                 cc.t = t
             end
             return
@@ -1123,7 +1111,7 @@ local function click_create(cmd, step, n)
     if cc.phase == "wait_done" then
         local box, bh = find_box()
         if box and bh[1000] then
-            if t - cc.t > 2500 then press_box_ok(box, bh); cc.t = t; cc.oks = cc.oks + 1 end
+            if t - cc.t > 1500 then press_box_ok(box, bh); cc.t = t; cc.oks = cc.oks + 1 end
         elseif t - cc.t > 4000 then                          -- the box closed but no character: the big OK once more
             cc.oks = cc.oks + 1
             if cc.oks > 4 then cc.phase, cc.t = "name", t; return end

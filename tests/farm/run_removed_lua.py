@@ -187,16 +187,13 @@ end
 local T = function() return true end
 
 local name_box = { text = "" }
-W.mdown = nil
 core.input = core.input or {}
-core.input.call_wndproc = function(msg, wp, lp)              -- the real mouse: only the button under it reacts
-  local mx, my = lp % 65536, math.floor(lp / 65536)
-  if msg == 0x0201 then W.mdown = { mx, my } end
-  if msg == 0x0202 and W.mdown and W.mdown[1] == mx and W.mdown[2] == my then
-    W.mdown = nil
-    if W.box == "avail" and mx >= 456 and mx < 506 and my >= 376 and my < 399 then
+core.input.press_key = function() error("no local player") end
+core.input.call_wndproc = function(msg, wp, lp)              -- this game answers its boxes to Enter sent as a window message only
+  if msg == 0x0100 and wp == 0x0D then
+    if W.box == "avail" then
       W.box = nil; W.made = { name = name_box.text, s = { W.stats[1], W.stats[2], W.stats[3], W.stats[4] } }; W.chars = W.chars + 1; W.step = 3
-    elseif W.box == "taken" and mx >= 388 + 100 and mx < 388 + 150 and my >= 289 + 80 and my < 289 + 105 then
+    elseif W.box == "taken" then
       W.box = nil
     end
   end
