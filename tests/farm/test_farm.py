@@ -122,6 +122,15 @@ class FarmCycleTest(unittest.TestCase):
         self.assertEqual((a["runs"], a["needCreate"], a["state"]), (1, True, "ON"))           # -> run #2
         self.assertTrue(self.store.account_action({"id": "1", "action": "test_complete"})["ok"])
         self.assertEqual(a["state"], "COMPLETE")
+        a.update(mainChar="Kim", mainClass="궁수", charName="Run2", lastRun={"n": 2})
+        self.assertTrue(self.store.account_action({"id": "1", "action": "test_new_keep"})["ok"])      # NEW again on the first character
+        self.assertEqual((a["state"], a["charName"], a["class"], a["needCreate"], a["runs"], a["mainChar"], a["lastRun"]),
+                         ("NEW", "Kim", "궁수", False, 0, None, None))
+        cmd = self.store.decide(1)
+        self.assertEqual((cmd["action"], cmd["charName"], cmd["needCreate"]), ("level", "Kim", False))
+        self.assertTrue(self.store.account_action({"id": "1", "action": "test_new"})["ok"])           # NEW again, a new first character
+        self.assertEqual((a["state"], a["charName"], a["needCreate"]), ("NEW", None, True))
+        self.assertIn("error", self.store.account_action({"id": "1", "action": "test_new_keep"}))     # nothing to keep now
 
     def test_dashboard_actions_and_settings(self):
         self.hello(1)
