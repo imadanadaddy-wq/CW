@@ -1,13 +1,28 @@
 plugin = {
     name = "UI Dump",
-    version = "0.1.0",
+    version = "0.2.0",
     author = "VXNQR",
-    description = "Diagnostic: lists the game windows and their controls in the console (every time the set changes). Reads only, clicks nothing, sends nothing.",
+    description = "Diagnostic: lists the game windows and their controls, and the mouse position of every left click, in the console. Reads only, clicks nothing, sends nothing.",
     load = true,
 }
 
 -- Run this ALONE on the character-creation screen (turn the Farm Worker off). It writes to the console only.
 local last_sig, last_t = "", 0
+local was_down = false
+
+local function log_click(stage)          -- where a left click landed (game window client area), with the login step
+    local ok, down = pcall(core.input.is_key_down, 0x01)
+    down = ok and down or false
+    if down and not was_down then
+        local okp, p = pcall(core.input.get_mouse_position)
+        local step = "?"
+        pcall(function() step = tostring(core.login.get_step()) end)
+        if okp and type(p) == "table" then
+            core.log("[uidump] CLICK x=" .. tostring(p.x) .. " y=" .. tostring(p.y) .. " step=" .. step .. " stage=" .. tostring(stage))
+        end
+    end
+    was_down = down
+end
 
 local function pos(o)
     local ok, p = pcall(function() return o:get_position() end)
@@ -40,6 +55,7 @@ local function dump_window(w, depth, lines)
 end
 
 function on_tick(stage)
+    pcall(log_click, stage)
     local ok, err = pcall(function()
         local now = core.get_update_time()           -- ms (os is not available in Violet scripts)
         if now - last_t < 4000 then return end
