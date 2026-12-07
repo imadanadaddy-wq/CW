@@ -193,8 +193,8 @@ core.game_ui = { get_windows = function()
   elseif W.step == 4 then
     local cs = {
       C(5000, T, T, { set_text = function(self, v) name_box.text = v; return true end, get_text = function(self) return name_box.text end }),
-      C(2000, T, function() W.checks = W.checks + 1; if W.checks <= W.reject then W.box = "taken" else W.box = "avail" end end),
-      C(2001, T, T), C(2002, T, T) }
+      C(2000, T, function() W.box = "checkonly" end),                       -- CHECK: its OK only closes the box (the case seen in the game)
+      C(2001, T, function() W.checks = W.checks + 1; if W.checks <= W.reject then W.box = "taken" else W.box = "avail" end end), C(2002, T, T) }
     for i = 0, 3 do
       cs[#cs + 1] = C(4000 + 2 * i, function() return W.stats[i + 1] > 4 end, function() W.stats[i + 1] = W.stats[i + 1] - 1; W.pool = W.pool + 1 end)
       cs[#cs + 1] = C(4001 + 2 * i, function() return W.pool > 0 and W.stats[i + 1] < 13 end, function() W.stats[i + 1] = W.stats[i + 1] + 1; W.pool = W.pool - 1 end)
@@ -202,6 +202,8 @@ core.game_ui = { get_windows = function()
     ws[#ws + 1] = Win(112, 36, 800, 600, "window", cs)
     if W.box == "taken" then
       ws[#ws + 1] = Win(388, 289, 249, 142, "dialog", {}, { press_key = function(self, k) if k == 13 then W.box = nil end; return true end, click_at = function() W.box = nil; return true end })
+    elseif W.box == "checkonly" then
+      ws[#ws + 1] = Win(386, 268, 251, 144, "dialog", { C(1000, T, function() W.box = nil end), C(1001, T, T) })
     elseif W.box == "avail" then
       ws[#ws + 1] = Win(386, 268, 251, 144, "dialog", { C(1000, T, function() W.box = nil; W.made = { name = name_box.text, s = { W.stats[1], W.stats[2], W.stats[3], W.stats[4] } }; W.chars = W.chars + 1; W.step = 3 end), C(1001, T, T) })
     end
