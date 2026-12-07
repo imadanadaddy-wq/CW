@@ -695,6 +695,55 @@ class WebLaunch(unittest.TestCase):
         self.assertEqual(len(r["launch"]), 1)                                       # the report that shows the PC online already returns it
 
 
+class FastRotation(unittest.TestCase):
+    """시험 교대: one seat plays short blocks A -> B -> C -> A for a while, launched and closed like a real shift change."""
+    def setUp(self):
+        self.farm, self.fl, self.clock = make(sessions=2, accounts=6)
+        self.clock.t += 2 * 60_000
+        self.fl.f["pcs"]["1"]["web"] = self.clock.t
+
+    def test_blocks_turn_in_order_and_end_by_themselves(self):
+        fl, clock = self.fl, self.clock
+        self.assertIn("error", fl.fast_set({"seat": "1-1", "minutes": 3}))
+        self.assertIn("error", fl.fast_set({"seat": "9-9", "minutes": 10}))
+        t0 = clock.t
+        self.assertTrue(fl.fast_set({"seat": "1-1", "minutes": 10})["ok"])
+        slot = fl.f["slots"]["1-1"]
+        for m, idx in ((1, 0), (11, 1), (21, 2), (31, 0), (59, 2)):
+            clock.t = t0 + m * 60_000
+            cur = fl._locate(slot, clock.t)["cur"]
+            self.assertEqual((cur["idx"], cur["end"] - cur["start"]), (idx, 10 * 60_000), m)
+        clock.t = t0 + 11 * 60_000
+        self.assertEqual(fl._scheduled("user1@mail.com")[2]["start"], t0 + 10 * 60_000)        # B's turn ...
+        self.assertIsNone(fl._scheduled("user0@mail.com")[2])                                     # ... not A's
+        st = fl.public_state()
+        seat = next(x for x in st["slots"] if x["key"] == "1-1")
+        self.assertEqual((seat["fast"]["min"], seat["fast"]["only"]), (10, True))
+        clock.t = t0 + fleet.FAST_MAX_MS + 60_000                                                  # over: the seat's own plan
+        own = locate(fl._slot_seed("1-1"), slot["offset"], clock.t)
+        self.assertEqual(fl._locate(slot, clock.t)["next"], own["next"])
+        if own["cur"]:                                                                            # a block that began during the test runs on
+            self.assertEqual(fl._locate(slot, clock.t)["cur"]["idx"], own["cur"]["idx"])
+        self.assertIsNone(next(x for x in fl.public_state()["slots"] if x["key"] == "1-1")["fast"])
+
+    def test_only_that_seat_is_launched_and_off_restores_the_plan(self):
+        fl, clock = self.fl, self.clock
+        t0 = clock.t
+        fl.fast_set({"seat": "1-1", "minutes": 10})
+        clock.t = t0 + 3 * 60_000                                                                 # past the spreading delay
+        fl.f["pcs"]["1"]["web"] = clock.t
+        got = fl.web_launch()
+        self.assertEqual([g["login"] for g in got], ["user0@mail.com"])                            # A first, the other seat not at all
+        clock.t = t0 + 13 * 60_000
+        fl.f["pcs"]["1"]["web"] = clock.t
+        fl.f["issued"].clear()
+        self.assertEqual([g["login"] for g in fl.web_launch()], ["user1@mail.com"])                # then B
+        self.assertTrue(fl.fast_set({"minutes": 0})["ok"])
+        slot = fl.f["slots"]["1-1"]
+        self.assertEqual(fl._locate(slot, clock.t), locate(fl._slot_seed("1-1"), slot["offset"], clock.t))
+        self.assertIsNone(fl.f["fast"])
+
+
 class ForceAndRefresh(unittest.TestCase):
     def test_force_launch_ignores_the_schedule_and_is_taken_once(self):
         farm, fl, clock = make(sessions=1, accounts=3)

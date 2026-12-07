@@ -81,6 +81,8 @@ BOOT_GRACE_MS = 5 * 60_000     # after a server start, games without a seat are 
 HOLD_CTL = 7                   # controllers from this version on report their meso and their bag (보유 현황)
 NAMES_CTL = 8                  # ... and from this one they also count the items the server lists by NAME, and send an equip's option lines
 HOLD_MAX_MIN = 360            # 수동 시험: the longest the server may be told not to close games (it ends by itself)
+FAST_MIN_MIN, FAST_MAX_MIN = 5, 60   # 시험 교대: one seat's blocks of this many minutes, A -> B -> C -> A ... (instead of ~8 h each)
+FAST_MAX_MS = 6 * HOUR          # ... for at most this long, then the seat's own plan again
 EXTRA_CTL = 11                 # controllers from this version on also list the profiles past Violet's 512 cut (tower, v0.7.2)
 SHOP_CTL = 10                  # controllers from this version on know `shopxfer` (메소 이전: the worker buys from the tower's FM shop)
 XFER_CTL = 5                   # controllers from this version on know the `dropxfer` action; they also report x / y, and a tower loots when told to
@@ -134,9 +136,28 @@ def windows(seed: str, offset: int, lo: int, hi: int) -> list:
 
 def locate(seed: str, offset: int, now: int) -> dict:
     """Which member of the slot is scheduled at `now` (idx None = nobody, in a gap) and the next start."""
+    return locate_in(windows(seed, offset, now - DAY, now + 2 * DAY), now)
+
+
+def fast_windows(fs: dict, lo: int, hi: int) -> list:
+    """시험 교대: blocks of fs["ms"] from fs["t0"] (member 0, 1, 2, 0 ...) up to fs["until"], those overlapping [lo, hi)."""
+    out, ms = [], fs["ms"]
+    k = max(0, (lo - fs["t0"]) // ms)
+    while True:
+        start = fs["t0"] + k * ms
+        if start >= hi or start >= fs["until"]:
+            break
+        end = min(start + ms, fs["until"])
+        if end > lo:
+            out.append((k % PER_SLOT, start, end))
+        k += 1
+    return out
+
+
+def locate_in(wins: list, now: int) -> dict:
     cur = None
     nxt = None
-    for i, start, end in windows(seed, offset, now - DAY, now + 2 * DAY):
+    for i, start, end in wins:
         if start <= now < end:
             cur = {"idx": i, "start": start, "end": end}
         elif start > now and (nxt is None or start < nxt["start"]):
@@ -216,6 +237,10 @@ class Fleet:
         f.setdefault("roster", {})       # login -> {"login", "proxy", "profileId", "match"}
         f.setdefault("order", [])
         f.setdefault("slots", {})        # "1-1" -> {"pc": 1, "n": 1, "offset": ms, "members": [login|None] * 3}
+        fs = f.get("fast")                # 시험 교대 of one seat: {"seat","ms","t0","until","only"} or None
+        if not (isinstance(fs, dict) and isinstance(fs.get("seat"), str) and all(isinstance(fs.get(k), int) for k in ("ms", "t0", "until"))
+                and fs["ms"] > 0):
+            f["fast"] = None
         f.setdefault("profiles", [])     # last list reported by Violet: {"id","name","running","proxyId"}
         f.setdefault("proxies", [])      # {"id","name","ip","port"}
         f.setdefault("issued", {})       # profile id -> {"t": ms}
@@ -296,15 +321,38 @@ class Fleet:
         self._ordered_slots()
         return self._by_pc.get(pc, [])
 
+    def _fast(self, key: str, now: int):
+        """The 시험 교대 of this seat while it runs, else None."""
+        fs = self.f.get("fast")
+        return fs if fs and fs.get("seat") == key and fs["t0"] <= now < fs["until"] else None
+
+    def _seat_windows(self, slot: dict, lo: int, hi: int) -> list:
+        """windows() of a seat; while its 시험 교대 runs, its short blocks instead (the seat's own plan before and after it)."""
+        key = f"{slot['pc']}-{slot['n']}"
+        fs = self.f.get("fast")
+        if fs and fs.get("seat") == key and lo < fs["until"] and hi > fs["t0"]:
+            own = []
+            for i, start, end in windows(self._slot_seed(key), slot["offset"], lo, hi):     # the own plan, cut around the short blocks
+                if start < fs["t0"]:
+                    own.append((i, start, min(end, fs["t0"])))
+                if end > fs["until"]:
+                    own.append((i, max(start, fs["until"]), end))
+            return sorted(own + fast_windows(fs, lo, hi), key=lambda w: w[1])
+        return windows(self._slot_seed(key), slot["offset"], lo, hi)
+
     def _locate(self, slot: dict, now: int) -> dict:
         """locate() for a slot, remembered until the current block ends (or the next one starts)."""
         key = f"{slot['pc']}-{slot['n']}"
+        fs = self.f.get("fast")
+        sig = (slot["offset"], fs["t0"] if fs and fs.get("seat") == key else None)
         hit = self._loc.get(key)
-        if hit and hit[0] <= now < hit[1] and hit[3] == slot["offset"]:
+        if hit and hit[0] <= now < hit[1] and hit[3] == sig:
             return hit[2]
-        loc = locate(self._slot_seed(key), slot["offset"], now)
+        loc = locate_in(self._seat_windows(slot, now - DAY, now + 2 * DAY), now)
         until = loc["cur"]["end"] if loc["cur"] else (loc["next"]["start"] if loc["next"] else now)
-        self._loc[key] = (now, until, loc, slot["offset"])
+        if fs and fs.get("seat") == key and now < fs["until"]:
+            until = min(until, fs["until"])
+        self._loc[key] = (now, until, loc, sig)
         return loc
 
     @staticmethod
@@ -1587,7 +1635,7 @@ class Fleet:
     def _prev_end(self, slot: dict, before: int):
         """End of the last block of this seat that finished at or before `before` (any member)."""
         key = f"{slot['pc']}-{slot['n']}"
-        ends = [e for _, _, e in windows(self._slot_seed(key), slot["offset"], before - DAY, before + 1) if e <= before]
+        ends = [e for _, _, e in self._seat_windows(slot, before - DAY, before + 1) if e <= before]
         return max(ends) if ends else None
 
     def _launch_ready(self, login: str, slot: dict, start: int, now: int) -> bool:
@@ -1620,6 +1668,8 @@ class Fleet:
         if self.f["halt"]["on"]:
             return out
         run = self._web_run(now)
+        fs = self.f.get("fast")
+        only = fs["seat"] if fs and fs.get("only") and fs["t0"] <= now < fs["until"] else None
         keys = sorted(self.f["pcs"], key=int)
         if keys:
             self._web_rr = (getattr(self, "_web_rr", -1) + 1) % len(keys)
@@ -1633,6 +1683,8 @@ class Fleet:
             if not LAUNCH_VIA_WEB and info.get("lastSeen") and now - info["lastSeen"] < ALIVE_MS:
                 continue                                          # a tower runs there and launches by itself
             for slot in self._pc_slots(pc):
+                if only and f"{slot['pc']}-{slot['n']}" != only:
+                    continue                                      # 시험 교대 "this seat only": no other seat is started meanwhile
                 loc = self._locate(slot, now)
                 if not loc["cur"]:
                     continue
@@ -1975,6 +2027,37 @@ class Fleet:
         self._save()
         self._audit(f"수동 시험 켬: {m}분 동안 종료 명령을 보내지 않아요" if m else "수동 시험 끔")
         return {"ok": True, "hold": self._hold_left(now)}
+
+    def fast_set(self, body: dict) -> dict:
+        """시험 교대: {"seat": "1-1", "minutes": 5..60, "only": bool} - that seat plays blocks of `minutes`, member A first, then B,
+        C, A ... for at most FAST_MAX_MS (the off-turn game closes and the next one is launched, as at a real shift change, with the
+        same spreading delays); only = no other seat is launched meanwhile. minutes 0 = off (the seat's own plan again)."""
+        now = self._now()
+        m = self._whole(body.get("minutes"), 0, FAST_MAX_MIN)
+        if m is None or (m and m < FAST_MIN_MIN):
+            return {"error": "bad minutes"}
+        old = self.f.get("fast")
+        if not m:
+            self.f["fast"] = None
+            if old:
+                self._loc.pop(old.get("seat"), None)
+                self._audit(f"시험 교대 끔: 세션 {old.get('seat')}")
+            self._save()
+            return {"ok": True}
+        seat = str(body.get("seat") or "")
+        if seat not in self.f["slots"]:
+            return {"error": "no such seat"}
+        if old:
+            self._loc.pop(old.get("seat"), None)
+        self.f["fast"] = {"seat": seat, "ms": m * 60_000, "t0": now, "until": now + FAST_MAX_MS, "only": bool(body.get("only", True))}
+        self._loc.pop(seat, None)
+        self._save()
+        self._audit(f"시험 교대 켬: 세션 {seat}, {m}분씩 A → B → C" + (" (이 세션만 켜요)" if self.f["fast"]["only"] else ""))
+        return {"ok": True, "fast": self._fast_view(seat, now)}
+
+    def _fast_view(self, key: str, now: int):
+        fs = self._fast(key, now)
+        return {"min": fs["ms"] // 60_000, "left": fs["until"] - now, "only": bool(fs.get("only"))} if fs else None
 
     def _pc_login(self, aid: str):
         """Roster login of a Violet profile id, or None."""
@@ -3014,7 +3097,7 @@ class Fleet:
             if reason == "off_shift" and slot is not None:
                 now = self._now()
                 key = f"{slot['pc']}-{slot['n']}"
-                ends = [e for i, _, e in windows(self._slot_seed(key), slot["offset"], now - DAY, now + 1) if i == idx and e <= now]
+                ends = [e for i, _, e in self._seat_windows(slot, now - DAY, now + 1) if i == idx and e <= now]
                 # (after a server restart every off-shift client reports at once: count from the restart then)
                 if ends and now < max(max(ends), self._boot) + spread_ms(self.f["seed"], a["name"], max(ends) // DAY):
                     return {"action": "idle", "reason": "closing"}
@@ -3268,11 +3351,12 @@ class Fleet:
                     key = f"{slot['pc']}-{slot['n']}"
                     loc = self._locate(slot, now)
                     span = [{"idx": i, "start": s, "end": e} for i, s, e in
-                            sorted(windows(self._slot_seed(key), slot["offset"], now - 30 * HOUR, now + 30 * HOUR), key=lambda w: w[1])]
+                            sorted(self._seat_windows(slot, now - 30 * HOUR, now + 30 * HOUR), key=lambda w: w[1])]
                     turn = self._turn(slot, now, loc["cur"]) if loc["cur"] else None
                     slots.append({"key": key, "pc": slot["pc"], "n": slot["n"], "members": [self._member(m, now) for m in slot["members"]],
                                   "turn": slot["members"].index(turn) if turn else None,
-                                  "group": self._gname_by_id(slot.get("group")), "cur": loc["cur"], "next": loc["next"], "span": span})
+                                  "group": self._gname_by_id(slot.get("group")), "cur": loc["cur"], "next": loc["next"], "span": span,
+                                  "fast": self._fast_view(key, now)})
                 out["slots"] = slots
 
             if view in ("all", "manage"):
