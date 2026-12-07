@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Worker",
-    version = "0.9.1",
+    version = "0.9.2",
     author = "VXNQR",
     description = "Farm session: creates the character, levels, reports to the dashboard, follows its commands (gather, close, switch).",
     load = true,
@@ -1043,25 +1043,29 @@ local function click_create(cmd, step, n)
     if cc.phase == "verdict" or cc.phase == "closing" then
         local box, bh = find_box()
         if box then
-            if bh[1000] then                                 -- "available - create this character?" -> OK
-                if cc.phase == "verdict" then
-                    click(bh[1000])
-                    cc.phase, cc.t = "wait_done", t
-                    log("create: name available -> OK")
-                end
+            cc.box_at = cc.box_at or t
+            if t - cc.box_at < 800 then return end           -- a box gets its buttons a moment after it opens: decide after that
+            if bh[1000] then                                 -- "available - create this character?" -> OK (in either phase)
+                click(bh[1000])
+                cc.phase, cc.t, cc.box_at = "wait_done", t, nil
+                log("create: name available -> OK")
                 return
             end
-            -- "already in use" / "cannot use": close it, try another name
+            -- no buttons: "already in use" / "cannot use". Enter, then its OK by position, then try another name
             if cc.phase == "verdict" then
                 pcall(function() return box:press_key(0x0D) end)
-                cc.phase, cc.t = "closing", t
+                cc.phase, cc.t, cc.closes = "closing", t, 0
                 log("create: name " .. tostring(cc.name) .. " refused")
             elseif t - cc.t > 1000 then
-                pcall(function() return box:click_at(110, 91) end)
+                cc.closes = (cc.closes or 0) + 1
+                local spots = { { 110, 91 }, { 124, 118 }, { 95, 119 }, { 124, 100 } }
+                local p = spots[(cc.closes - 1) % #spots + 1]
+                pcall(function() return box:click_at(p[1], p[2]) end)
                 cc.t = t
             end
             return
         end
+        cc.box_at = nil
         if cc.phase == "closing" then cc.phase, cc.t = "name", t; return end
         if t - cc.t > 6000 and not cc.asked then             -- OK gave no answer: CHECK asks too
             click(have[2000]); cc.asked, cc.t = true, t
