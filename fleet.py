@@ -2943,7 +2943,7 @@ class Fleet:
             return {"action": "idle", "reason": "unknown_account"}
         if not self._runnable(a):
             a["activity"] = "idle"
-            return self._leave(aid, pc)
+            return self._leave(aid, pc, reason="error" if a.get("state") == "ERROR" else "off")
         self._day_rules(a, self._now())             # (the report that reached the target level turned it to WAIT a moment ago)
         slot, idx, win = self._scheduled(a["name"])
         if slot is None:
@@ -2960,7 +2960,7 @@ class Fleet:
             cmd = farm._start_task(a)
             if cmd:
                 return cmd
-            return self._leave(aid, pc)     # _start_task marked it ERROR
+            return self._leave(aid, pc, reason="error")     # _start_task marked it ERROR
         if a["state"] == "WAIT" and a["charName"]:
             if self._tail_on(a, now):
                 end = a["tailUntil"]                       # the 1-2 h after the target level (may run past the block: see _turn)
@@ -2980,7 +2980,8 @@ class Fleet:
         return b.get("pc") == pc and bool(b.get("lastSeen")) and self._now() - b["lastSeen"] < ALIVE_MS
 
     LEAVE_WHY = {"not_seated": "자리가 없어요 (그룹 · 세션 수에 들어가 있지 않아요)", "off_shift": "지금 이 계정의 차례가 아니에요",
-                 "daily_cap": "오늘 플레이 한도를 채웠어요"}
+                 "daily_cap": "오늘 플레이 한도를 채웠어요",
+                 "error": "오류로 멈춘 계정이에요 (RESET 하면 다시 시작해요)", "off": "꺼져 있거나 끝난 계정이에요"}
 
     def _note_leave(self, aid: str, reason: str) -> None:
         """Why the server closes a game, once per account and reason per half hour, in the event log (the game closes before anyone can read its console)."""
