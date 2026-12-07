@@ -552,6 +552,7 @@ def main():
             goto(pg, a.url)
             return c, pg
         ctx, page = open_ctx(a.headless)
+        hidden = a.headless
         print("현재 주소:", page.url)
         if a.headless and not logged_in(page):
             print("헤드리스는 로그인 창이 없어요. --headless 없이 한 번 켜서 로그인한 뒤 다시 시도하세요."); ctx.close(); return 1
@@ -562,10 +563,12 @@ def main():
                 print("로그인 확인 - 창을 닫고 백그라운드(창 없음)로 이어서 실행합니다...")
                 ctx.close()
                 ctx, page = open_ctx(True)
+                hidden = True
                 if not logged_in(page):
                     print("창 없이는 로그인이 유지되지 않았어요. 창을 다시 열어 계속합니다.")
                     ctx.close()
                     ctx, page = open_ctx(False)
+                    hidden = False
                     if not wait_login(page):
                         print("로그인이 확인되지 않아 종료합니다."); ctx.close(); return 1
         fast = False
@@ -578,6 +581,15 @@ def main():
                     if not (a.server and a.loop):
                         raise
                     time.sleep(a.loop)
+                    continue
+                if not dump["computers"] and not logged_in(page) and hidden and not a.headless:
+                    # the site lost the login without a window (seen 2026-12-08): back to a visible window, it stays there from now on
+                    print(time.strftime("%H:%M:%S"), "창 없이 로그인이 풀렸어요. 창을 다시 열어 그대로 계속합니다 (숨기지 않음).")
+                    ctx.close()
+                    ctx, page = open_ctx(False)
+                    hidden = False
+                    if not logged_in(page) and not wait_login(page):
+                        print("로그인이 확인되지 않아 종료합니다."); ctx.close(); return 1
                     continue
                 if not dump["computers"] and not logged_in(page):
                     print(time.strftime("%H:%M:%S"), "Violet 로그인이 풀린 것 같아요. 창을 숨기지 않고 다시 켜서 로그인해 주세요. (아무것도 보내지 않음)")
