@@ -69,6 +69,17 @@ lo = order.index("logout") if "logout" in order else -1
 sw = order.index("switch:생성-DEX") if "switch:생성-DEX" in order else 99
 check(lo > sw and "set:autos.auto_login.char_index=6" in order[sw:lo] and "switch:궁수" not in order,
       f"field, next character: creation profile -> Auto Login slot parked again (6) -> only then logout ({order[:5]})")
+# the new character comes straight into the field while the server has not heard of it yet: reported from there, no logout
+g = Game(cmd={"action": "level", "needCreate": True, "class": "궁수", "profile": "궁수", "createProfile": "생성-DEX", "charName": None, "target": 15})
+g.lua.execute("""W.stage = 1; W.active = "생성-DEX"; W.req = "none"; W.out = 0
+core.profiles.list = function() return { {id=4,name="궁수"}, {id=5,name="생성-DEX"} } end
+core.profiles.get_active = function() return { id = 5, name = W.active } end
+core.autochar.create = function() W.req = "created"; W.stage = 2; return true end
+core.autochar.get_status = function() return { request = W.req, last_submitted_name = "Darakoray" } end
+core.logout = function() W.out = W.out + 1; return true end""")
+g.run(15)
+rep = [b for b in g.bodies() if b.get("event") == "char_created"]
+check(g.W.out == 0 and rep and rep[0].get("charName") == "Darakoray", f"made and straight into the field: char_created from the field, no logout (logouts {g.W.out})")
 # the new character in the game: the LEVELING profile goes on (the creation profile was only for making it)
 g = Game(cmd={"action": "level", "needCreate": False, "class": "궁수", "profile": "궁수", "createProfile": "생성-DEX", "charName": "Kim", "target": 15})
 g.lua.execute("""W.stage = 2; W.active = "생성-DEX"; W.sw = {}
