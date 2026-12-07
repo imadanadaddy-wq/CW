@@ -169,7 +169,9 @@ local function C(id, en, on, extra)
   function c:get_id() return self.id end
   function c:is_enabled() return en() end
   function c:is_visible() return true end
-  function c:click() if not en() then return false, "disabled" end; on(); return true end
+  function c:click() if self.modal then return false, "a dialog box is waiting for an answer" end; if not en() then return false, "disabled" end; on(); return true end
+  function c:get_position() return self.pos or { x = 0, y = 0 } end
+  function c:get_size() return self.size or { width = 10, height = 10 } end
   if extra then for k, v in pairs(extra) do c[k] = v end end
   return c
 end
@@ -183,7 +185,23 @@ local function Win(x, y, w, h, kind, ctls, extra)
   return o
 end
 local T = function() return true end
+
 local name_box = { text = "" }
+W.mdown = nil
+core.input = core.input or {}
+core.input.call_wndproc = function(msg, wp, lp)              -- the real mouse: only the button under it reacts
+  local mx, my = lp % 65536, math.floor(lp / 65536)
+  if msg == 0x0201 then W.mdown = { mx, my } end
+  if msg == 0x0202 and W.mdown and W.mdown[1] == mx and W.mdown[2] == my then
+    W.mdown = nil
+    if W.box == "avail" and mx >= 456 and mx < 506 and my >= 376 and my < 399 then
+      W.box = nil; W.made = { name = name_box.text, s = { W.stats[1], W.stats[2], W.stats[3], W.stats[4] } }; W.chars = W.chars + 1; W.step = 3
+    elseif W.box == "taken" and mx >= 388 + 100 and mx < 388 + 150 and my >= 289 + 80 and my < 289 + 105 then
+      W.box = nil
+    end
+  end
+  return 0
+end
 core.game_ui = { get_windows = function()
   local ws = {}
   -- a page of the same scene off screen (must never be used)
@@ -201,13 +219,14 @@ core.game_ui = { get_windows = function()
     end
     ws[#ws + 1] = Win(112, 36, 800, 600, "window", cs)
     if W.box == "taken" then
-      ws[#ws + 1] = Win(388, 289, 249, 142, "dialog", {}, { press_key = function(self, k) if k == 13 then W.box = nil end; return true end, click_at = function() W.box = nil; return true end })
+      ws[#ws + 1] = Win(388, 289, 249, 142, "dialog", {}, { press_key = function() return false, "ignored" end, click_at = function() return false, "a dialog box is waiting for an answer" end })
     elseif W.box == "checkonly" then
       ws[#ws + 1] = Win(386, 268, 251, 144, "dialog", { C(1000, T, function() W.box = nil end), C(1001, T, T) })
     elseif W.box == "avail" and W.clock < (W.box_t or 0) + 300 then
       ws[#ws + 1] = Win(386, 268, 251, 144, "dialog", {})                   -- just opened: no buttons yet
     elseif W.box == "avail" then
-      ws[#ws + 1] = Win(386, 268, 251, 144, "dialog", { C(1000, T, function() W.box = nil; W.made = { name = name_box.text, s = { W.stats[1], W.stats[2], W.stats[3], W.stats[4] } }; W.chars = W.chars + 1; W.step = 3 end), C(1001, T, T) })
+      ws[#ws + 1] = Win(386, 268, 251, 144, "dialog", { C(1000, T, T, { modal = true, pos = { x = 456, y = 376 }, size = { width = 50, height = 23 } }),
+                                                        C(1001, T, T, { modal = true, pos = { x = 516, y = 376 }, size = { width = 50, height = 23 } }) })
     end
   end
   return ws
