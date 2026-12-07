@@ -167,7 +167,20 @@ class ProfileManager:
         tally = {}
         for r in self.rows.values():
             tally[r["st"]] = tally.get(r["st"], 0) + 1
-        return {"game": GAME, "rows": rows,
+        roster = f["roster"]
+        seen_px = {}
+        for x in f["proxies"]:
+            seen_px.setdefault(f"{x['ip']}:{x['port']}", []).append(x["id"])
+        tp = set(f["towerPids"])
+        check = {"bankNoProfile": sorted(l for l, e in roster.items() if not e.get("pidOnly") and e.get("match") == "none")[:200],
+                 "bankUnsure": sorted(l for l, e in roster.items() if e.get("match") == "ambiguous")[:200],
+                 "profileNoBank": sum(1 for p in f["profiles"] if p["id"] not in tp and p["id"] not in linked)
+                                  + sum(1 for e in roster.values() if e.get("pidOnly")),
+                 "violetPxTwice": sorted(k for k, v in seen_px.items() if len(v) > 1)[:200],
+                 "poolNotInViolet": sorted(x for x in f["proxyPool"] if x not in seen_px)[:200],
+                 "violetNotInPool": sorted(k for k, v in seen_px.items() if k not in f["proxyPool"]
+                                           and not any(x.get("managed") for x in f["proxies"] if x["id"] in v))[:200]}
+        return {"game": GAME, "rows": rows, "check": check,
                 "proxies": [{"id": x["id"], "name": x.get("name") or "", "label": self._label(x), "used": used.get(x["id"], 0),
                              **({"managed": True} if x.get("managed") else {}),
                              **({"blocked": b} if (b := self._px_block(self._label(x), now)) else {})} for x in f["proxies"]],

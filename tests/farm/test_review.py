@@ -758,8 +758,12 @@ class GroupsFromProfiles(unittest.TestCase):
         self.assertEqual(fl.f["roster"]["prime@yahoo.com"]["profileId"], 1)
         self.assertNotIn("pr***@yahoo.com #1", fl.f["roster"])
         self.assertIsNone(fl.f["roster"]["cobra@yahoo.com"].get("profileId"))   # two fit: never guessed
+        self.assertEqual(fl.f["roster"]["cobra@yahoo.com"]["match"], "ambiguous")      # and never gets a second Violet profile
         self.assertEqual(len(fl.f["roster"]), 4)
         self.assertEqual(len({fl.f["roster"][x]["profileId"] for x in g["accounts"]}), 3)
+        ck = fl.pm.view(clock.t)["check"]
+        self.assertEqual((ck["bankUnsure"], ck["profileNoBank"]), (["cobra@yahoo.com"], 2))
+        self.assertEqual(ck["poolNotInViolet"], ["10.0.0.1:80"])
 
     def test_violet_proxies_join_the_group_pool(self):
         fl = Fleet(FarmStore(None, clock=Clock()), None)
