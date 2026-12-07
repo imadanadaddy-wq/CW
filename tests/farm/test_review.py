@@ -741,6 +741,26 @@ class GroupsFromProfiles(unittest.TestCase):
         fl.hello({"pc": 1, "role": "tower", "current": 19941, "profiles": profs[3:], "proxies": [], "classes": [], "stage": "FIELD", "profilesCut": True})
         self.assertEqual(fl.f["roster"][g["accounts"][0]]["profileId"], 39559)    # kept even when a cut list leaves it out
 
+    def test_a_bank_account_added_later_takes_the_place_of_its_profile_only_entry(self):
+        clock = Clock()
+        fl = Fleet(FarmStore(None, clock=clock), SecretStore(os.path.join(tempfile.mkdtemp(), "secrets.enc"), "tok"))
+        fl.set_pc({"pc": 1, "sessions": 1})
+        fl.secrets_import({"accounts": [], "proxies": [{"ip": "10.0.0.1", "port": "80"}]})
+        names = ["pr***@yahoo.com", "co***@yahoo.com", "co***@yahoo.com"]
+        profs = [{"id": 1 + i, "name": n, "running": False, "proxyId": None, "game": "classic"} for i, n in enumerate(names)]
+        hi = lambda: fl.hello({"pc": 1, "role": "tower", "profiles": profs, "proxies": [], "classes": [], "stage": "FIELD"})
+        hi()
+        self.assertTrue(fl.group_action({"action": "create", "ids": [1, 2, 3]})["ok"])
+        fl.secrets_import({"accounts": [{"id": "prime@yahoo.com", "pw": "x"}, {"id": "cobra@yahoo.com", "pw": "y"}]})
+        hi()
+        g = fl.f["groups"][0]
+        self.assertEqual(g["accounts"][0], "prime@yahoo.com")             # one fit: merged into the group seat
+        self.assertEqual(fl.f["roster"]["prime@yahoo.com"]["profileId"], 1)
+        self.assertNotIn("pr***@yahoo.com #1", fl.f["roster"])
+        self.assertIsNone(fl.f["roster"]["cobra@yahoo.com"].get("profileId"))   # two fit: never guessed
+        self.assertEqual(len(fl.f["roster"]), 4)
+        self.assertEqual(len({fl.f["roster"][x]["profileId"] for x in g["accounts"]}), 3)
+
     def test_violet_proxies_join_the_group_pool(self):
         fl = Fleet(FarmStore(None, clock=Clock()), None)
         self.assertEqual(fl.set_proxy_pool({"from": "violet"})["error"], "no violet proxy list")

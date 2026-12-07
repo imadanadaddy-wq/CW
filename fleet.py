@@ -659,7 +659,7 @@ class Fleet:
                     login = f"{profs[raw]['name']} #{raw}"[:120]
                     if login not in self.f["roster"]:
                         self.f["roster"][login] = {"login": login, "proxy": "", "profileId": raw, "profName": profs[raw]["name"],
-                                                   "match": "ok", "pidOnly": True}
+                                                   "match": "ok", "pidOnly": True, "maskName": profs[raw]["name"]}
                         self.f["order"].append(login)
                         added += 1
                     by_pid[raw] = login
@@ -2504,6 +2504,38 @@ class Fleet:
                 taken.add(found[0]["id"])
             else:
                 ent["match"] = "ambiguous" if found else "none"
+        self._merge_pid_only()
+
+    def _merge_pid_only(self) -> None:
+        """One game account, one entry: a bank account added later whose login fits exactly one profile-only entry (the profile's
+        original name, a masked email) takes that entry's place, its profile and its group seat. Two that fit = left alone, never guessed."""
+        holders = [(l, e) for l, e in self.f["roster"].items() if e.get("pidOnly")]
+        if not holders:
+            return
+        for login in list(self.f["order"]):
+            ent = self.f["roster"].get(login)
+            if not ent or ent.get("pidOnly") or ent.get("match") == "ok":
+                continue
+            fit = [(l, e) for l, e in holders if l in self.f["roster"] and (e.get("maskName") or "").lower() == login.lower()
+                   or ("***" in (e.get("maskName") or "") and mask_match(e["maskName"], login))]
+            fit = [x for x in fit if x[0] in self.f["roster"]]
+            if len(fit) != 1:
+                continue
+            old, oe = fit[0]
+            for k in ("profileId", "proxy", "proxyFix"):
+                if oe.get(k) is not None:
+                    ent[k] = oe[k]
+            ent["match"] = "ok"
+            for g in self.f["groups"]:
+                g["accounts"] = [login if x == old else x for x in g["accounts"]]
+            for slot in self.f["slots"].values():
+                slot["members"] = [login if x == old else x for x in slot["members"]]
+            if login in self.f["order"]:
+                self.f["order"].remove(login)
+            self.f["order"][self.f["order"].index(old)] = login
+            del self.f["roster"][old]
+            holders = [(l, e) for l, e in holders if l != old]
+            self._audit(f"중복 정리: {old} → {login}")
 
     # -------- controller API
     def _ingest(self, body: dict) -> int:
