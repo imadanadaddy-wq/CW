@@ -38,6 +38,8 @@ DEFAULT_SETTINGS = {
     "tailMinMinutes": 60,         # after reaching targetLevel the account plays this much longer (random between the two), then stops
     "tailMaxMinutes": 120,
     "newDayMaxHours": 16,         # a NEW account (New run) may take what its group's WAIT accounts leave of the day, up to this
+    "fillIdle": True,             # 빈 시간 채우기: a seat nobody of its group may play right now runs a NEW account of a waiting group
+                                  # (one game per proxy, always)
     "waitDayMinMinutes": 60,      # a WAIT account plays about this much per day (random between the two, fixed per account and day)
     "waitDayMaxMinutes": 240,
     "readyDayHours": 8,           # a READY account (21-run) plays at most this much per day; also the ceiling for a NEW account
@@ -675,6 +677,8 @@ class FarmStore:
             for mk in ("profileMap", "createMap"):
                 if isinstance(body.get(mk), dict):
                     st[mk] = {k: str(v).strip()[:100] for k, v in body[mk].items() if k in CLASSES and isinstance(v, str) and v.strip()}
+            if isinstance(body.get("fillIdle"), bool):
+                st["fillIdle"] = body["fillIdle"]
             if body.get("finishAction") in ("terminate", "logout", "stay"):
                 st["finishAction"] = body["finishAction"]
             for lo_key, hi_key in (("restMinMinutes", "restMaxMinutes"), ("tailMinMinutes", "tailMaxMinutes"), ("waitDayMinMinutes", "waitDayMaxMinutes")):
