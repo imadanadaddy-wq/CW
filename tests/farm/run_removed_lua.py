@@ -112,6 +112,25 @@ g = Game(role="tower", cmd={"action": "idle"})
 g.lua.execute("W.idx = 0; core.get_setting = function() return W.idx end; core.set_setting = function(k, v) W.idx = 99; return true end")
 g.run(10)
 check(g.W.idx == 0, "tower: Auto Login slot is left alone")
+# Classic World: character select is step 3 (world 1, channel 2, select 3, creation 4); the character count tells it
+g = Game(cmd={"action": "level", "needCreate": True, "class": "궁수", "profile": "궁수", "createProfile": "생성-궁수", "charName": None, "target": 15})
+g.lua.execute("""W.stage = 1; W.created = {}; W.step = 3
+core.login.get_step = function() return W.step end
+core.login.get_char_count = function() if W.step == 3 then return 0 end; return nil end
+core.profiles.list = function() return { {id=4,name="궁수"}, {id=5,name="생성-궁수"} } end
+core.profiles.get_active = function() return { id = 5, name = "생성-궁수" } end
+core.autochar.create = function(...) W.created[#W.created + 1] = 1; return true end""")
+g.run(10)
+made3 = len(g.W.created)
+g2 = Game(cmd={"action": "level", "needCreate": True, "class": "궁수", "profile": "궁수", "createProfile": "생성-궁수", "charName": None, "target": 15})
+g2.lua.execute("""W.stage = 1; W.created = {}
+core.login.get_step = function() return 4 end
+core.login.get_char_count = function() return nil end
+core.profiles.get_active = function() return { id = 5, name = "생성-궁수" } end
+core.profiles.list = function() return { {id=5,name="생성-궁수"} } end
+core.autochar.create = function(...) W.created[#W.created + 1] = 1; return true end""")
+g2.run(10)
+check(made3 == 1 and len(g2.W.created) == 0, f"Classic step 3 with a character count = character select: created ({made3}); step 4 (creation screen): nothing ({len(g2.W.created)})")
 # Auto Char's ambient checkbox on: it is switched off before the one-shot create
 g = Game(cmd={"action": "level", "needCreate": True, "class": "전사", "profile": "전사", "charName": None, "target": 15})
 g.lua.execute("""W.stage = 1; W.created = {}; W.off = 0; W.active = "전사"
