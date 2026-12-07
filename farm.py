@@ -49,7 +49,8 @@ DEFAULT_SETTINGS = {
     "maxFails": 3,
 }
 
-HARD_ERRORS = {"no_slot", "profile_missing"}
+HARD_ERRORS = {"no_slot"}
+WAIT_ERRORS = {"profile_missing"}   # the game waits for it (no fail counted, the game is not closed): a settings profile to be made in Violet
 MAX_EVENTS = 300
 MAX_STATS = 6000              # 통계: one record per finished New run / 21 run
 SAVE_DELAY_S = 2.0            # changes are written at most this long after they happen (and at shutdown)
@@ -501,6 +502,11 @@ class FarmStore:
                 if body.get("code") == "bad_class":       # only a controller older than v0.6.0 passes the job to Violet's Auto Char as a class
                     a["note"] = "old controller script (needs v0.6.0)"
                     self._log("warn", "controller script is older than v0.6.0: it cannot create a Classic character. Replace farm_worker.lua", aid)
+                elif body.get("code") in WAIT_ERRORS:
+                    msg = str(body.get("msg") or body.get("code"))[:300]
+                    if a.get("note") != msg:
+                        self._log("warn", msg + " · Violet에 그 이름의 설정 프로필을 만들면 이어서 해요 (Farm Worker 켜기)", aid)
+                    a["note"] = msg
                 else:
                     self._set_error(a, str(body.get("msg") or body.get("code") or "error")[:300], body.get("code") in HARD_ERRORS)
             elif event == "switch_failed":
