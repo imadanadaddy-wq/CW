@@ -4,9 +4,10 @@ What it does:  opens Firefox (its own saved browser profile in ./firefox-profile
 then reads what the pages show: the computer list (online / offline) and the profile cards (name, masked e-mail, proxy
 address, badges, ban text). It writes violet_dump.json and prints a summary. With --server it sends that summary to the
 dashboard; with --launch it also presses Launch on the profile cards the dashboard names (without it: dry run).
-What it does NOT do:  it never types anything and never touches passwords. Its only clicks are the "Open" links of the
-computer cards and, with --launch, the Launch button of a named profile card. It uses only what the site shows to the
-logged-in owner.
+What it does NOT do:  it never touches passwords or logins. Its clicks: the "Open" links of the computer cards, with --launch
+the Launch button of a named profile card, and with --proxy the Edit button of a named profile card, where it only picks a
+proxy Violet already has (the only thing it may type is that proxy's address or name, into the proxy list's search box) and saves.
+It uses only what the site shows to the logged-in owner.
 
 Needs:  pip install playwright   and   python -m playwright install firefox
 Run:    python violet_read.py            (add --url, --all for offline computers too; token: env DASH_TOKEN)
@@ -237,6 +238,184 @@ JS_CLICK_LAUNCH = """([labels, name]) => {
 }"""
 
 
+EDIT = ["Edit", "수정", "편집"]
+SAVE = ["Save", "저장", "Save changes", "변경 사항 저장", "Update", "업데이트"]
+CANCEL = ["Cancel", "취소", "Close", "닫기"]
+PROXY_WORDS = ["Proxy", "프록시"]
+
+JS_CLICK_IN_CARD = """([labels, name, words]) => {
+  // the card of profile `name` (its first line), then the button in it whose text (or aria-label / title) is one of `words`
+  const sel = 'button, a, [role=button]';
+  const says = (x) => [(x.innerText || '').trim(), (x.getAttribute('aria-label') || '').trim(), (x.getAttribute('title') || '').trim()];
+  const isBtn = (x) => says(x).some((t) => labels.includes(t)) && ![...x.querySelectorAll(sel)].some((y) => says(y).some((t) => labels.includes(t)));
+  const cards = [];
+  for (const b of [...document.querySelectorAll(sel)].filter(isBtn)) {
+    let el = b;
+    while (el.parentElement && [...el.parentElement.querySelectorAll(sel)].filter(isBtn).length === 1) el = el.parentElement;
+    const first = (el.innerText || '').split('\\n').map((x) => x.trim()).filter(Boolean)[0] || '';
+    if (first === name) cards.push(el);
+  }
+  if (cards.length !== 1) return cards.length ? 'many' : 'nocard';
+  const btn = [...cards[0].querySelectorAll(sel)].find((x) => words.includes((x.innerText || '').trim()) || words.includes((x.getAttribute('aria-label') || '').trim()) || words.includes((x.getAttribute('title') || '').trim()));
+  if (!btn) return 'nobutton';
+  btn.click();
+  return 'ok';
+}"""
+# The edit form: a dialog (role=dialog / a <form>) that names the proxy. Native <select>: pick the option whose text shows the address
+# or the proxy's name. Anything else (a custom list): its trigger is the clickable thing next to the "Proxy" label.
+JS_FORM = """() => {
+  const vis = (e) => !!(e && (e.offsetWidth || e.offsetHeight || e.getClientRects().length));
+  const forms = [...document.querySelectorAll('[role=dialog], dialog, form')].filter(vis);
+  return forms.length ? forms[forms.length - 1].innerText.slice(0, 1500) : '';
+}"""
+JS_PICK_NATIVE = """([words, want]) => {
+  const vis = (e) => !!(e && (e.offsetWidth || e.offsetHeight || e.getClientRects().length));
+  const box = [...document.querySelectorAll('[role=dialog], dialog, form')].filter(vis).pop();
+  if (!box) return 'noform';
+  for (const s of box.querySelectorAll('select')) {
+    const opt = [...s.options].find((o) => want.some((w) => w && (o.text.trim() === w || o.text.includes(w))));
+    if (opt) { s.value = opt.value; s.dispatchEvent(new Event('input', {bubbles: true})); s.dispatchEvent(new Event('change', {bubbles: true})); return 'ok'; }
+  }
+  return box.querySelector('select') ? 'nooption' : 'nonative';
+}"""
+JS_OPEN_CUSTOM = """([words]) => {
+  const vis = (e) => !!(e && (e.offsetWidth || e.offsetHeight || e.getClientRects().length));
+  const box = [...document.querySelectorAll('[role=dialog], dialog, form')].filter(vis).pop();
+  if (!box) return 'noform';
+  const label = [...box.querySelectorAll('label, span, div, p')].find((e) => !e.children.length && words.includes((e.innerText || '').trim()));
+  if (!label) return 'nolabel';
+  let el = label;
+  for (let i = 0; i < 4 && el; i++, el = el.parentElement) {
+    const t = el.querySelector('[role=combobox], [aria-haspopup=listbox], [aria-haspopup=true], button[aria-haspopup]');   // never a plain button (Save is one)
+    if (t && t !== label) { t.click(); return 'ok'; }
+  }
+  return 'notrigger';
+}"""
+JS_PICK_OPTION = """([want]) => {
+  const vis = (e) => !!(e && (e.offsetWidth || e.offsetHeight || e.getClientRects().length));
+  const opts = [...document.querySelectorAll('[role=option], [role=menuitem], [role=menuitemradio], li')].filter(vis);
+  const o = opts.find((x) => want.some((w) => w && (x.innerText || '').trim() === w)) || opts.find((x) => want.some((w) => w && (x.innerText || '').includes(w)));
+  if (!o) return opts.length ? 'nooption' : 'nolist';
+  o.click(); return 'ok';
+}"""
+JS_CLICK_IN_FORM = """([words]) => {
+  const vis = (e) => !!(e && (e.offsetWidth || e.offsetHeight || e.getClientRects().length));
+  const box = [...document.querySelectorAll('[role=dialog], dialog, form')].filter(vis).pop();
+  if (!box) return 'noform';
+  const b = [...box.querySelectorAll('button, [role=button], input[type=submit]')].find((x) => words.includes((x.innerText || x.value || '').trim()));
+  if (!b) return 'nobutton';
+  b.click(); return 'ok';
+}"""
+
+
+def card_proxy(page, name):
+    for c in page.evaluate(JS_PROFILE_CARDS, LAUNCH):
+        pr = parse_profile(c["text"])
+        if pr["name"] == name:
+            return pr.get("proxy", "")
+    return None
+
+
+def _form_dump(page, why, item):
+    """A failed edit leaves the form's visible text (labels and buttons; input values are not in it) in edit_dump.txt, so the form
+    can be matched without guessing. Masked e-mails only, as the site shows them."""
+    try:
+        text = page.evaluate(JS_FORM)
+    except Exception:
+        text = ""
+    try:
+        with open("edit_dump.txt", "a", encoding="utf-8") as f:
+            f.write(f"--- {time.strftime('%Y-%m-%d %H:%M:%S')} {item.get('profile')} -> {item.get('proxy')}: {why}\n{text}\n")
+    except Exception:
+        pass
+
+
+def _close_form(page):
+    try:
+        if page.evaluate(JS_CLICK_IN_FORM, [CANCEL]) != "ok":
+            page.keyboard.press("Escape")
+    except Exception:
+        pass
+    time.sleep(1)
+
+
+def edit_proxy(page, item):
+    """Edit on the card -> pick the proxy -> Save -> the card must then show the address. Returns (ok, error)."""
+    name, want = item["profile"], [item["proxy"], item.get("proxyName") or ""]
+    if card_proxy(page, name) == item["proxy"]:
+        return True, ""                                   # already there
+    r = page.evaluate(JS_CLICK_IN_CARD, [EDIT, name, EDIT])
+    if r != "ok":
+        return False, "card:" + r
+    try:
+        page.wait_for_function("(w) => { const t = document.body.innerText; return w.some((x) => t.includes(x)); }", arg=PROXY_WORDS, timeout=10000)
+    except Exception:
+        pass
+    time.sleep(1)
+    r = page.evaluate(JS_PICK_NATIVE, [PROXY_WORDS, want])
+    if r == "nonative":
+        r = page.evaluate(JS_OPEN_CUSTOM, [PROXY_WORDS])
+        if r == "ok":
+            time.sleep(1)
+            r = page.evaluate(JS_PICK_OPTION, [want])
+            if r == "nooption":                            # a long list with a search box: type the address there (never a login)
+                try:
+                    box = page.locator("[role=dialog] input[type=search], [role=listbox] input, [cmdk-input], [role=combobox] input").first
+                    box.fill(item["proxy"]); time.sleep(1)
+                    r = page.evaluate(JS_PICK_OPTION, [want])
+                except Exception:
+                    pass
+    if r != "ok":
+        _form_dump(page, "proxy:" + r, item); _close_form(page)
+        return False, "proxy:" + r
+    time.sleep(0.5)
+    r = page.evaluate(JS_CLICK_IN_FORM, [SAVE])
+    if r != "ok":
+        _form_dump(page, "save:" + r, item); _close_form(page)
+        return False, "save:" + r
+    time.sleep(2); settle(page)
+    shown = card_proxy(page, name)
+    if shown != item["proxy"]:
+        _form_dump(page, f"after save the card shows {shown!r}", item)
+        _close_form(page)
+        return False, "notshown"
+    return True, ""
+
+
+def do_proxies(page, base, items, real):
+    """items: [{"login", "profile", "proxy", "proxyName"}] from the dashboard. Returns the results for the dashboard (empty on a dry run)."""
+    if not items:
+        return []
+    if not real:
+        for it in items:
+            print("  [드라이런] 프록시 바꿀 예정:", it["profile"], "->", it["proxy"])
+        return []
+    out = []
+    try:
+        goto(page, base); settle(page); time.sleep(1)
+        comps = read_computers(page)
+        idx = next((i for i, c in enumerate(comps) if c["online"]), None)
+        if idx is None:
+            idx = 0 if comps else None
+        if idx is None:
+            print("  프록시 바꾸기 건너뜀 (컴퓨터 페이지가 없음)"); return []
+        open_computer(page, base, comps[idx], idx); settle(page)
+    except Exception as exc:
+        print("  프록시 바꾸기 실패 (페이지 열기):", str(exc).splitlines()[0][:150]); return []
+    for it in items:
+        try:
+            ok, err = edit_proxy(page, it)
+        except Exception as exc:
+            ok, err = False, "error:" + str(exc).splitlines()[0][:80]
+            _close_form(page)
+        print("  프록시 바꿈:" if ok else "  프록시 바꾸기 실패:", it["profile"], "->", it["proxy"], "" if ok else f"({err})")
+        out.append({"login": it["login"], "proxy": it["proxy"], "ok": ok, "error": err})
+        if not ok and err.startswith(("proxy:", "save:", "card:nobutton")):
+            print("  (양식 내용을 edit_dump.txt에 남겼어요. 이 파일을 보내 주면 양식에 맞출 수 있어요.)")
+            break                                         # the form is not what we expect: stop instead of failing every card
+    return out
+
+
 def do_launches(page, base, items, real):
     """items: [{"pc": 1, "profile": "name"}] from the dashboard. Dry run (real=False) only says what would be pressed. Returns how many were pressed."""
     pressed = 0
@@ -324,6 +503,14 @@ def nap(a, token, page):
             res = push(a.server, token, {"ask": True})
         except Exception:
             continue
+        if res.get("proxy"):
+            print(time.strftime("%H:%M:%S"), f"대시보드에서 프록시 적용 {len(res['proxy'])}개")
+            done = do_proxies(page, a.url, res["proxy"], a.proxy)
+            if done:
+                try:
+                    push(a.server, token, {"ask": True, "pxDone": done})
+                except Exception as exc:
+                    print("  결과 전송 실패:", exc)
         if res.get("launch"):
             print(time.strftime("%H:%M:%S"), "대시보드에서 바로 켜기 요청")
             if do_launches(page, a.url, res["launch"], a.launch) > 0:
@@ -346,6 +533,7 @@ def main():
     ap.add_argument("--headless", action="store_true", help="no visible window (never throttled, nothing to minimize); log in once without it first")
     ap.add_argument("--auto-headless", action="store_true", help="after the visible login succeeded, restart without a window")
     ap.add_argument("--launch", action="store_true", help="really press Launch for what the dashboard asks (without it: dry run, only prints)")
+    ap.add_argument("--proxy", action="store_true", help="really change the proxies the dashboard asks for (프록시 적용) on the profile cards (without it: dry run)")
     ap.add_argument("--loop", type=int, default=0, help="repeat every N seconds (needs --server); Ctrl+C to stop")
     a = ap.parse_args()
     token = a.token or os.environ.get("DASH_TOKEN", "")
@@ -406,6 +594,10 @@ def main():
                         print("  서버 반영:", {k: v for k, v in res.items() if k != "launch"})
                         if res.get("launch"):
                             fast = do_launches(page, a.url, res["launch"], a.launch) > 0
+                        if res.get("proxy"):
+                            done = do_proxies(page, a.url, res["proxy"], a.proxy)
+                            if done:
+                                push(a.server, token, {"ask": True, "pxDone": done})
                     except Exception as exc:
                         print("  서버 전송 실패:", exc)
                 if not (a.server and a.loop):
