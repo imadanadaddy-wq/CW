@@ -533,6 +533,15 @@ class FarmStore:
                 if body.get("class") and not a.get("run"):     # a run's class is fixed by the server
                     a["class"] = str(body["class"])[:64]
                 self._log("info", f"character created: {a['charName']} ({a['class']})", aid)
+            elif event == "char_missing":              # the character the server knows is not on the account (deleted by hand)
+                name = str(body.get("charName") or "")[:64]
+                if name and (a.get("charName") or "").lower() == name.lower():
+                    if (a.get("mainChar") or "").lower() == name.lower():
+                        a["mainChar"] = None
+                    if a.get("run") and a["run"].get("main"):
+                        a["run"]["main"] = False
+                    a.update(charName=None, needCreate=True, level=None)
+                    self._log("warn", f"캐릭터 {name}이(가) 계정에 없어요 (삭제됨) -> 새로 만들어요", aid)
             elif event == "unload":                    # the controller script stopped (see on_unload): say why, the game goes on without it
                 why = {"disabled": "스크립트가 꺼졌어요", "panic": "패닉 모드", "deleted": "스크립트가 삭제됐어요"}.get(str(body.get("reason")), str(body.get("reason"))[:20])
                 prof = str(body.get("profile") or "")[:60]

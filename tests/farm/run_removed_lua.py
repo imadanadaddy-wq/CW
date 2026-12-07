@@ -238,11 +238,31 @@ check(made is not None and list(made.s.values()) == [5, 12, 4, 4] and g.W.checks
       f"clicks, 궁수: Create -> stats STR 5 / DEX 12 / INT 4 / LUK 4 -> a taken name is closed and another tried -> OK ({dict(made.s) if made else None}, checks {g.W.checks})")
 check(rep and rep[0].get("charName") == made.name and 4 <= len(made.name) <= 10, f"clicks: char_created carries the typed name ({made.name if made else None})")
 check(g.W.ac_cancel >= 1 and g.W.ac_created == 0 and not g.W.offscreen_click, "clicks: Violet's own Auto Char run is cancelled and never started; off-screen pages are never clicked")
+enter_lines = [m for m in g.logs() if "create: Enter," in m]
+check(enter_lines and all("window message" in m for m in enter_lines), f"clicks: every box is answered by the first Enter, a window message ({enter_lines[:3]})")
 for job, want in (("전사", [12, 5, 4, 4]), ("어쌔신", [4, 5, 4, 12])):
     g = Game(cmd={"action": "level", "needCreate": True, "class": job, "profile": job, "charName": None, "target": 15})
     g.lua.execute("W.stage = 1; W.reject = 0" + UI)
     g.run(30)
     check(g.W.made is not None and list(g.W.made.s.values()) == want, f"clicks, {job}: stats {list(g.W.made.s.values()) if g.W.made else None}")
+# a character the server knows but the account no longer has: no login try, the server is told after 20 s
+g = Game(cmd={"action": "level", "needCreate": False, "class": "전사", "profile": "전사", "charName": "Gone", "target": 15})
+g.lua.execute("""W.stage = 1; W.sw = {}
+core.login.get_step = function() return 3 end
+core.login.get_char_count = function() return 1 end
+core.login.get_characters = function() return { { id = 1, index = 0, name = "Other", ghost = false } } end
+core.login.switch_character = function(n) W.sw[#W.sw + 1] = n; return true end""")
+g.run(30)
+miss = [b for b in g.bodies() if b.get("event") == "char_missing"]
+check(len(g.W.sw) == 0 and miss and miss[0].get("charName") == "Gone", f"character gone: no login try, char_missing after 20 s ({len(miss)})")
+g = Game(cmd={"action": "level", "needCreate": False, "class": "전사", "profile": "전사", "charName": "Fresh", "target": 15})
+g.lua.execute("""W.stage = 1; W.sw = {}
+core.login.get_step = function() return 3 end
+core.login.get_char_count = function() return 1 end
+core.login.get_characters = function() if W.clock < 3000 then return {} end; return { { id = 1, index = 0, name = "Fresh", ghost = false } } end
+core.login.switch_character = function(n) W.sw[#W.sw + 1] = n; return true end""")
+g.run(8)
+check(list(g.W.sw.values())[:1] == ["Fresh"] and not [b for b in g.bodies() if b.get("event") == "char_missing"], "a fresh character: login once it shows up in the list")
 # no slot left: nothing is clicked, the server hears no_slot
 g = Game(cmd={"action": "level", "needCreate": True, "class": "궁수", "profile": "궁수", "charName": None, "target": 15})
 g.lua.execute("W.stage = 1" + UI + "\nW.chars = 3")

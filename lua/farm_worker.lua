@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Worker",
-    version = "0.9.4",
+    version = "0.9.5",
     author = "VXNQR",
     description = "Farm session: creates the character, levels, reports to the dashboard, follows its commands (gather, close, switch).",
     load = true,
@@ -921,11 +921,11 @@ local function key_step()                     -- true while an Enter is being se
 end
 
 local function send_enter(box, k)
-    local way = (k - 1) % 3 + 1
-    if way == 1 then
+    local way = (k - 1) % 3 + 1                 -- 1 = window message (what this game took, 03:21 test), then the other two
+    if way == 3 then
         local ok, r, e = pcall(function() return box:press_key(0x0D) end)
         log("create: Enter, box key -> " .. tostring(ok and r) .. ((ok and e) and (" " .. tostring(e)) or (not ok and (" " .. tostring(r)) or "")))
-    elseif way == 2 and core.input and core.input.call_wndproc then
+    elseif way == 1 and core.input and core.input.call_wndproc then
         pcall(core.input.call_wndproc, 0x0100, 0x0D, 0x001C0001)   -- WM_KEYDOWN VK_RETURN
         pcall(core.input.call_wndproc, 0x0102, 0x0D, 0x001C0001)   -- WM_CHAR '\r'
         st.cc.keyup = true
@@ -936,8 +936,7 @@ local function send_enter(box, k)
     end
 end
 
-local function press_box_ok(box, bh)           -- the box's OK: its control if it takes the click, else Enter
-    if bh[1000] and click(bh[1000]) then return "click" end
+local function press_box_ok(box, bh)           -- the box's OK: Enter (its control does not take a click while the box waits)
     st.cc.enters = (st.cc.enters or 0) + 1
     send_enter(box, st.cc.enters)
     return "enter"
@@ -1071,7 +1070,7 @@ local function click_create(cmd, step, n)
         if not (okt and done) then log_once("cc_name", "the name box refused the text", 10000) end
         -- the big OK asks "available - create?" itself (that is how a character was made by hand); CHECK is the fallback
         click(have[2001])
-        cc.phase, cc.t, cc.asked, cc.oks = "verdict", t, false, 0
+        cc.phase, cc.t, cc.asked, cc.oks, cc.enters = "verdict", t, false, 0, 0
         log("create: name " .. tostring(cc.name) .. " -> OK")
         return
     end
@@ -1149,6 +1148,28 @@ local function play_login(cmd)
         report_error("no_char", "no character known for this account")
         return
     end
+    -- the character must be in the list (a fresh one shows up a moment after it is made; a deleted one never): no login try until then
+    local list = core.login.get_characters and core.login.get_characters()
+    if type(list) == "table" then
+        local found
+        for _, c in ipairs(list) do
+            if type(c) == "table" and same_name(c.name, cmd.charName) then found = c end
+        end
+        if not found or found.ghost then
+            local t = now_ms()
+            st.missing_since = st.missing_since or t
+            if t - st.missing_since >= 20000 then
+                if due("char_missing", 30000) then
+                    log("character " .. tostring(cmd.charName) .. (found and " is being deleted" or " is not on this account") .. ": telling the server")
+                    report({ event = "char_missing", charName = cmd.charName, count = #list })
+                end
+            else
+                log_once("char_wait", "waiting for " .. tostring(cmd.charName) .. " in the character list", 10000)
+            end
+            return
+        end
+    end
+    st.missing_since = nil
     ensure_char(cmd.charName)
 end
 
