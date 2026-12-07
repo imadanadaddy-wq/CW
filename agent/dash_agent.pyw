@@ -45,7 +45,7 @@ class App:
             root.iconbitmap(os.path.join(HERE, "violet.ico"))
         except Exception:
             pass
-        cfg = {"server": "https://hcw.up.railway.app", "token": "", "launch": True, "proxy": True, "hide": True, "loop": 20}
+        cfg = {"server": "https://hcw.up.railway.app", "token": "", "launch": True, "proxy": True, "hide": False, "loop": 20}
         try:
             with open(SETTINGS, encoding="utf-8") as fh:
                 cfg.update(json.load(fh))
