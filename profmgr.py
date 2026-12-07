@@ -25,6 +25,7 @@ ACTIVE = ("queued", "sent", "verify")
 RETRY_LATER = ("rate_limited", "busy", "not_connected")
 MASK_RE = re.compile(r"^([^*@\s]*)\*{2,}@([^*@\s]+)$")          # same shape fleet.py reads as "unnamed, shows a masked e-mail"
 GROUP_PREFIX_RE = re.compile(r"^\d+-\d+_(.+)$")
+GROUP_NAME_RE = re.compile(r"^\d+-\d+-[ABC]$")         # the dashboard's group slot names
 
 ERR_KO = {
     "running": "게임이 켜져 있어요 (꺼진 뒤 다시 시도)",
@@ -280,8 +281,9 @@ class ProfileManager:
         # ---- names
         names = {}
         if isinstance(nspec, dict):
-            if f.get("profilesCut"):
-                bad("cut", "Violet이 프로필 목록을 잘라 보내서(512개 초과) 이름이 겹치는지 확인할 수 없어요. 이름 바꾸기는 막혀 있어요")
+            group_names = isinstance(nspec.get("each"), dict) and all(isinstance(v, str) and GROUP_NAME_RE.match(v) for v in nspec["each"].values())
+            if f.get("profilesCut") and not group_names:     # group names ("3-7-B") only come from the dashboard: those may go on a cut list
+                bad("cut", "Violet이 프로필 목록을 잘라 보내서(512개 초과) 이름이 겹치는지 확인할 수 없어요. 그룹 이름(예: 1-1-A) 말고는 이름 바꾸기가 막혀 있어요")
             if isinstance(nspec.get("each"), dict):
                 for p in profs:
                     v = nspec["each"].get(str(p["id"]))
