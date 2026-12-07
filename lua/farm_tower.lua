@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Tower",
-    version = "0.8.2",
+    version = "0.8.3",
     author = "VXNQR",
     description = "Control tower: reads / edits Violet profiles for the dashboard, reports its position. It never follows close / switch / level commands.",
     load = true,
@@ -839,8 +839,10 @@ local function play_login(cmd)
         local ok, on = pcall(core.get_setting, "autos.auto_login.enabled")
         if ok and on == false then log_once("al_off", "Auto Login is off: turn it on in this settings profile (it picks the world and channel)", 120000) end
     end
-    if step ~= 2 then return end   -- world/channel select and char creation steps belong to Auto Login / Auto Char
+    -- Character select: GMS calls it step 2, Classic World step 3 (1 world, 2 channel, 3 character select, 4 creation). The
+    -- character count answers only on that screen, so it is what tells it; step 2 stays as the fallback.
     local n = core.login.get_char_count and core.login.get_char_count()
+    if type(n) ~= "number" and step ~= 2 then return end   -- world/channel select and the creation screens belong to Auto Login / Auto Char
     if type(n) == "number" then st.char_count = n end
     if cmd.action == "level" and cmd.needCreate then
         create_flow(cmd)
