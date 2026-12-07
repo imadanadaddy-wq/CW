@@ -616,6 +616,15 @@ class FarmStore:
                     return {"error": "only a WAIT account"}
                 a.update(waitUntil=now, tailUntil=None, dayDone=None, activity="idle", restUntil=None)
                 self._sweep_timers()
+            elif action in ("test_new", "test_new_keep"):   # 시험: back to NEW, the first leveling of a new account (15 -> WAIT -> 21 runs)
+                keep = (a.get("mainChar") or a.get("charName")) if action == "test_new_keep" else None
+                if action == "test_new_keep" and not keep:
+                    return {"error": "no first character known"}
+                cls = (a.get("mainClass") or a.get("class")) if keep else a.get("class")
+                self._fresh(a)                             # the characters in the game are deleted by hand first (all, or all but the first)
+                a.update(lastRun=None, level=None, charName=keep, needCreate=not keep, tailUntil=None, dayDone=None, restUntil=None)
+                if keep:
+                    a["class"] = cls
             elif action == "test_complete":            # 시험: every 21 run done
                 a.update(state="COMPLETE", activity="idle", runDone=False, run=None, fails=0, note="시험: COMPLETE")
             elif action == "mark_banned":
