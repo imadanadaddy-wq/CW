@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Worker",
-    version = "0.9.5",
+    version = "0.9.6",
     author = "VXNQR",
     description = "Farm session: creates the character, levels, reports to the dashboard, follows its commands (gather, close, switch).",
     load = true,
@@ -14,6 +14,7 @@ local PC_ID         = -1                                  -- FIXED in this file:
 local PARK_SLOT     = 6                                   -- Auto Login's "Character slot index" is kept on this EMPTY slot (raised past the account's character
                                                          -- count when needed): Auto Login only picks world + channel and then waits; the worker chooses the
                                                          -- character itself by name. So a relog (disconnect, timed logout) never lands on an old character.
+local LOGIN_BY_CLICKS = true                             -- Classic World: log in by "Select a character" + Enter (core.login.switch_character does not get in)
 local CREATE_MODE   = "click"                             -- "click": this script makes the character on the game's own creation screen (Create,
                                                          -- stats by job, name, CHECK, OK) with core.game_ui; "autochar": Violet's core.autochar.create()
                                                          -- (in Classic World it kept making characters until the slots were full)
@@ -1121,6 +1122,95 @@ local function click_create(cmd, step, n)
     end
 end
 
+
+---------------------------------------------------------------- logging in by clicks (Classic World character select)
+-- switch_character does not get through Classic's character select: "Select a character" (2001) opens a pick box (check boxes +
+-- OK 2001 / Cancel 2000) that is answered with Enter like every box after it. The character goes to the front first, so the
+-- box's default (the first one) is it.
+local function any_box()
+    local okw, ws = pcall(core.game_ui.get_windows)
+    if not okw or type(ws) ~= "table" then return nil end
+    for _, w in ipairs(ws) do
+        local okk, k = pcall(function() return w:get_kind() end)
+        local oks, sz = pcall(function() return w:get_size() end)
+        if okk and (k == "dialog" or k == "message_box") and oks and type(sz) == "table"
+            and sz.width >= 150 and sz.width <= 520 and sz.height >= 80 and sz.height <= 420 then
+            return w, sz
+        end
+    end
+    return nil
+end
+
+local function click_login(cmd, n)
+    local t = now_ms()
+    local lg = st.lg
+    if lg and lg.keyup then pcall(core.input.call_wndproc, 0x0101, 0x0D, 0xC01C0001); lg.keyup = nil; return end
+    if lg and t - lg.t < CLICK_GAP_MS then return end
+    if not lg then
+        st.lg = { phase = "front", t = t, start = t, tries = 0, enters = 0 }
+        log("login: " .. tostring(cmd.charName) .. " by Select a character")
+        return
+    end
+    if t - lg.start > 120000 then
+        st.lg = nil
+        report_error("login_failed", "could not log in " .. tostring(cmd.charName) .. " by Select a character")
+        return
+    end
+    if lg.phase == "front" then
+        if type(n) ~= "number" then return end
+        local target
+        for _, c in ipairs(core.login.get_characters() or {}) do
+            if type(c) == "table" and same_name(c.name, cmd.charName) then target = c end
+        end
+        if target and target.index ~= 0 and (lg.moves or 0) < 3 then
+            if t - (lg.moved or -1e9) > 3000 then
+                pcall(core.login.move_character_to_front, target)
+                lg.moved, lg.moves = t, (lg.moves or 0) + 1
+                log("login: " .. tostring(cmd.charName) .. " to the front")
+            end
+            return
+        end
+        lg.pick = target and target.index or 0                -- (if it would not move: its check box in the pick box is ticked)
+        lg.phase, lg.t = "select", t
+        return
+    end
+    if lg.phase == "select" then
+        local _, have = find_page({ 2001, 2002, 2003 })
+        if have and enabled(have[2001]) and click(have[2001]) then
+            lg.phase, lg.t = "answer", t
+            log("login: Select a character")
+        elseif t - lg.t > 15000 then
+            lg.phase, lg.t = "front", t
+        end
+        return
+    end
+    if lg.phase == "answer" then                         -- every box on the way in (pick, confirm, notice) gets Enter
+        local box, sz = any_box()
+        if box then
+            if (lg.pick or 0) > 0 and not lg.picked then       -- the pick box: tick the character's own check box (3000 + its place)
+                lg.picked = true
+                local hv = ctl_map(box)
+                local cb = hv[3000 + lg.pick]
+                if cb then pcall(function() return cb:set_checked(true) end) end
+            end
+            if t - lg.t >= 1000 then
+                if lg.enters >= 8 then st.lg = nil; report_error("login_failed", "boxes kept coming after Select a character"); return end
+                lg.enters = lg.enters + 1
+                pcall(core.input.call_wndproc, 0x0100, 0x0D, 0x001C0001)
+                pcall(core.input.call_wndproc, 0x0102, 0x0D, 0x001C0001)
+                lg.keyup, lg.t = true, t
+                log("login: Enter on a " .. tostring(sz.width) .. "x" .. tostring(sz.height) .. " box")
+            end
+            return
+        end
+        if t - lg.t > 15000 and type(n) == "number" then  -- back at character select with nothing in the way: Select again
+            lg.tries = lg.tries + 1
+            lg.phase, lg.t = "front", t
+        end
+        return
+    end
+end
+
 local function play_login(cmd)
     local step = core.login.get_step()
     if step == 1 and type(core.get_setting) == "function" then
@@ -1133,6 +1223,10 @@ local function play_login(cmd)
     if type(n) == "number" then st.char_count = n end
     if CREATE_MODE == "click" and cmd.action == "level" and (cmd.needCreate or (st.cc and st.cc.phase == "done")) then
         if cmd.needCreate then click_create(cmd, step, n); return end
+    end
+    if st.lg and LOGIN_BY_CLICKS and not cmd.needCreate and cmd.charName and cmd.charName ~= "" then
+        click_login(cmd, n)                                  -- a login by clicks under way (the screens change while it goes in)
+        return
     end
     if type(n) ~= "number" and step ~= 2 then return end   -- world/channel select and the creation screens belong to Auto Login / Auto Char
     if cmd.action == "level" and cmd.needCreate then
@@ -1170,7 +1264,7 @@ local function play_login(cmd)
         end
     end
     st.missing_since = nil
-    ensure_char(cmd.charName)
+    if LOGIN_BY_CLICKS then click_login(cmd, n) else ensure_char(cmd.charName) end
 end
 
 local function play_field(cmd)
@@ -1202,8 +1296,11 @@ local function play_field(cmd)
         if due("logout", RETRY_MS) then core.logout() end
         return
     end
+    st.lg = nil
     if cmd.charName and cmd.charName ~= "" and not same_name(name, cmd.charName) then
-        if due("switch_char", RETRY_MS) then core.login.switch_character(cmd.charName) end
+        if LOGIN_BY_CLICKS then                              -- another character: to character select, it is logged in from there
+            if park_login_slot() and due("logout_sw", RETRY_MS) then core.logout() end
+        elseif due("switch_char", RETRY_MS) then core.login.switch_character(cmd.charName) end
         return
     end
     if st.created_name or st.create_state then

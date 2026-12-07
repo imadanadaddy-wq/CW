@@ -22,7 +22,8 @@ hello = [b for b in g.bodies() if "profiles" in b]
 check(hello and all("classes" not in b for b in hello), "the hello carries no class list (the jobs are the server's own four)")
 
 SRC_CLICK = ns["SRC"]
-ns["SRC"] = ns["SRC"].replace('local CREATE_MODE   = "click"', 'local CREATE_MODE   = "autochar"', 1)     # Violet's Auto Char path
+ns["SRC"] = ns["SRC"].replace('local CREATE_MODE   = "click"', 'local CREATE_MODE   = "autochar"', 1).replace(
+    "local LOGIN_BY_CLICKS = true", "local LOGIN_BY_CLICKS = false", 1)     # Violet's Auto Char path and switch_character
 # character creation: no class is passed to Violet's Auto Char (Classic: a new character is a Beginner)
 g = Game(cmd={"action": "level", "needCreate": True, "class": "어쌔신", "profile": "어쌔신", "charName": None, "target": 15})
 g.lua.execute("""
@@ -255,6 +256,7 @@ core.login.switch_character = function(n) W.sw[#W.sw + 1] = n; return true end""
 g.run(30)
 miss = [b for b in g.bodies() if b.get("event") == "char_missing"]
 check(len(g.W.sw) == 0 and miss and miss[0].get("charName") == "Gone", f"character gone: no login try, char_missing after 20 s ({len(miss)})")
+ns["SRC"] = SRC_CLICK.replace("local LOGIN_BY_CLICKS = true", "local LOGIN_BY_CLICKS = false", 1)
 g = Game(cmd={"action": "level", "needCreate": False, "class": "전사", "profile": "전사", "charName": "Fresh", "target": 15})
 g.lua.execute("""W.stage = 1; W.sw = {}
 core.login.get_step = function() return 3 end
@@ -263,6 +265,42 @@ core.login.get_characters = function() if W.clock < 3000 then return {} end; ret
 core.login.switch_character = function(n) W.sw[#W.sw + 1] = n; return true end""")
 g.run(8)
 check(list(g.W.sw.values())[:1] == ["Fresh"] and not [b for b in g.bodies() if b.get("event") == "char_missing"], "a fresh character: login once it shows up in the list")
+ns["SRC"] = SRC_CLICK
+# Classic: login by "Select a character" (2001) + Enter on the pick box; the character goes to the front first; no switch_character
+LOGIN_UI = r"""
+W.stage = 1; W.step = 3; W.box = nil; W.sw = {}; W.front = {}
+W.list = { { id = 1, index = 0, name = "Old", ghost = false }, { id = 2, index = 1, name = "Kim", ghost = false } }
+core.login.get_step = function() return W.step end
+core.login.get_char_count = function() if W.step == 3 then return #W.list end; return nil end
+core.login.get_characters = function() if W.step == 3 then return W.list end; return nil end
+core.login.move_character_to_front = function(c) W.front[#W.front + 1] = c.name
+  for _, x in ipairs(W.list) do if x.name == c.name then x.index = 0 else x.index = x.index + 1 end end; return true end
+core.login.switch_character = function(n) W.sw[#W.sw + 1] = n; return true end
+local function C(id, on) return { get_id = function() return id end, is_enabled = function() return true end, click = function() on(); return true end } end
+local function Win(y, w, h, kind, cs) return { get_position = function() return { x = 112, y = y } end, get_size = function() return { width = w, height = h } end,
+  get_kind = function() return kind end, get_controls = function() return cs end } end
+core.game_ui = { get_windows = function()
+  local ws = { Win(36, 800, 600, "window", { C(2001, function() W.box = "pick" end), C(2002, function() end), C(2003, function() end) }) }
+  if W.box == "pick" then ws[#ws + 1] = Win(241, 333, 238, "dialog", { C(3000, function() end), C(2001, function() end) }) end
+  return ws end }
+core.input = core.input or {}
+core.input.call_wndproc = function(msg, wp) if msg == 0x0100 and wp == 0x0D and W.box == "pick" then
+  W.box = nil; local first; for _, x in ipairs(W.list) do if x.index == 0 then first = x.name end end; W.in_as = first; W.stage = 2 end; return 0 end
+"""
+g = Game(cmd={"action": "level", "needCreate": False, "class": "전사", "profile": "전사", "charName": "Kim", "target": 15})
+g.lua.execute(LOGIN_UI)
+g.run(20)
+check(g.W.in_as == "Kim" and list(g.W.front.values()) == ["Kim"] and len(g.W.sw) == 0,
+      f"login by clicks: Kim to the front, Select a character, Enter on the pick box -> in the game as Kim (as {g.W.in_as}, front {list(g.W.front.values())}, switch_character {len(g.W.sw)})")
+# in the field as another character (21 run: back to the first one): parked, logout, then the login above
+g = Game(cmd={"action": "level", "needCreate": False, "class": "전사", "profile": "전사", "charName": "Other", "target": 15})
+g.lua.execute("""W.stage = 2; W.out = 0; W.sw = {}; W.idx = 0
+core.get_setting = function(k) if k == "autos.auto_login.char_index" then return W.idx end; return true end
+core.set_setting = function(k, v) if k == "autos.auto_login.char_index" then W.idx = v end; return true end
+core.logout = function() W.out = W.out + 1; return true end
+core.login.switch_character = function(n) W.sw[#W.sw + 1] = n; return true end""")
+g.run(12)
+check(g.W.out >= 1 and g.W.idx == 6 and len(g.W.sw) == 0, f"field, wrong character: parked + logout, no switch_character (logouts {g.W.out})")
 # no slot left: nothing is clicked, the server hears no_slot
 g = Game(cmd={"action": "level", "needCreate": True, "class": "궁수", "profile": "궁수", "charName": None, "target": 15})
 g.lua.execute("W.stage = 1" + UI + "\nW.chars = 3")
