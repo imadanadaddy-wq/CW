@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Controller",
-    version = "0.8.3",
+    version = "0.9.0",
     author = "VXNQR",
     description = "Account cycle controller: create char, job profile, level to target, WAIT, switch account. Reports to the local dashboard.",
     load = true,
@@ -14,6 +14,11 @@ local PC_ID         = 0                                   -- 0 = old mode (one c
 local PARK_SLOT     = 6                                   -- Auto Login's "Character slot index" is kept on this EMPTY slot (raised past the account's character
                                                          -- count when needed): Auto Login only picks world + channel and then waits; the worker chooses the
                                                          -- character itself by name. So a relog (disconnect, timed logout) never lands on an old character.
+local CREATE_MODE   = "click"                             -- "click": this script makes the character on the game's own creation screen (Create,
+                                                         -- stats by job, name, CHECK, OK) with core.game_ui; "autochar": Violet's core.autochar.create()
+                                                         -- (in Classic World it kept making characters until the slots were full)
+-- stats per job: the main stat goes 4 -> 12, the second 4 -> 5, the other two stay 4 (sum 25). 0 STR, 1 DEX, 2 INT, 3 LUK
+local STAT_PLAN     = { ["전사"] = { 0, 1 }, ["씨프"] = { 3, 1 }, ["어쌔신"] = { 3, 1 }, ["궁수"] = { 1, 0 } }
 local PROFILE_GRACE_MS = 60000                            -- a job profile that cannot be found is waited for this long before the dashboard is told
 local HEARTBEAT_MS  = 5000
 local HELLO_MS      = 60000
@@ -835,6 +840,242 @@ local function create_flow(cmd)
     end
 end
 
+
+---------------------------------------------------------------- character creation by clicks (Classic World login screens)
+-- The login screens are one big scene of 800x600 pages; only the page on screen sits near y = 36. Control ids (read with the
+-- ui_dump script): character select 2001 select / 2002 create / 2003 delete; creation page 5000 name box, 2000 CHECK, 2001 OK,
+-- 4000+2i / 4001+2i = stat i down / up (0 STR, 1 DEX, 2 INT, 3 LUK); the "available, create?" box has 1000 OK / 1001 Cancel, the
+-- "already in use" / "cannot use" box has no controls (Enter closes it).
+local CLICK_GAP_MS = 180
+local NAME_C = { "b", "d", "f", "g", "h", "j", "k", "l", "m", "n", "p", "r", "s", "t", "v", "z", "ch", "sh", "br", "tr" }
+local NAME_V = { "a", "e", "i", "o", "u", "ai", "ea", "ou", "ia" }
+
+local function gen_name(extra_digits)
+    local n = ""
+    for _ = 1, math.random(2, 3) do n = n .. NAME_C[math.random(#NAME_C)] .. NAME_V[math.random(#NAME_V)] end
+    if math.random() < 0.5 then n = n .. NAME_C[math.random(#NAME_C)] end
+    if extra_digits or #n < 5 then n = n .. tostring(math.random(10, 99)) end
+    n = string.upper(string.sub(n, 1, 1)) .. string.sub(n, 2)
+    return string.sub(n, 1, 10)
+end
+
+local function ctl_map(w)
+    local have = {}
+    local ok, cs = pcall(function() return w:get_controls() end)
+    if ok and type(cs) == "table" then
+        for _, c in ipairs(cs) do
+            local okid, id = pcall(function() return c:get_id() end)
+            if okid and id then have[id] = c end
+        end
+    end
+    return have
+end
+
+local function find_page(ids)            -- the page on screen (y near 36) that holds all these control ids
+    local okw, ws = pcall(core.game_ui.get_windows)
+    if not okw or type(ws) ~= "table" then return nil end
+    for _, w in ipairs(ws) do
+        local okp, p = pcall(function() return w:get_position() end)
+        if okp and type(p) == "table" and p.y >= 0 and p.y <= 120 and p.x >= 0 and p.x <= 300 then
+            local have = ctl_map(w)
+            local all = true
+            for _, id in ipairs(ids) do if not have[id] then all = false; break end end
+            if all then return w, have end
+        end
+    end
+    return nil
+end
+
+local function find_box()                -- the small question / notice box of the creation screen
+    local okw, ws = pcall(core.game_ui.get_windows)
+    if not okw or type(ws) ~= "table" then return nil end
+    for _, w in ipairs(ws) do
+        local okk, k = pcall(function() return w:get_kind() end)
+        local oks, sz = pcall(function() return w:get_size() end)
+        if okk and (k == "dialog" or k == "message_box") and oks and type(sz) == "table"
+            and sz.width >= 180 and sz.width <= 340 and sz.height >= 90 and sz.height <= 220 then
+            return w, ctl_map(w)
+        end
+    end
+    return nil
+end
+
+local function enabled(c)
+    local ok, v = pcall(function() return c:is_enabled() end)
+    return ok and v == true
+end
+
+local function click(c)
+    local ok, done, err = pcall(function() return c:click() end)
+    if not (ok and done) then log_once("cc_click", "click refused: " .. tostring(ok and err or done), 10000) end
+    return ok and done
+end
+
+local function cc_reset(why)
+    if why then log("create: " .. why) end
+    st.cc = nil
+end
+
+local function click_create(cmd, step, n)
+    local t = now_ms()
+    local cc = st.cc
+    if cc and cc.phase == "done" then                       -- made: tell the server until it answers (needCreate turns false)
+        if due("created_report", 3000) then report({ event = "char_created", charName = cc.name, class = cmd.class }) end
+        return
+    end
+    if cc and t - cc.t < CLICK_GAP_MS then return end
+    if not cc then
+        if type(n) ~= "number" then return end              -- starts at character select only
+        if not park_login_slot() then return end
+        local acs = core.autochar and core.autochar.get_status and core.autochar.get_status()
+        if acs and (acs.request == "pending" or acs.request == "finishing") then   -- Violet's own creation would keep making characters
+            pcall(core.autochar.cancel)
+            log_once("ac_cancel", "Violet Auto Char creation was running: cancelled (this script makes the character)", 60000)
+            return
+        end
+        if acs and acs.enabled then pcall(core.autochar.disable); return end
+        local empty = core.login.get_empty_slot_count()
+        if empty ~= nil and empty <= 0 then
+            report_error("no_slot", "no empty character slot")
+            return
+        end
+        if not STAT_PLAN[cmd.class or ""] then
+            report_error("create_failed", "no stat plan for job " .. tostring(cmd.class))
+            return
+        end
+        st.cc = { phase = "select", t = t, start = t, before = n, tries = 0, rounds = 0, clicks = 0 }
+        st.create_state = "started"
+        log("creating character by clicks (job " .. tostring(cmd.class) .. ")")
+        return
+    end
+    if t - cc.start > 180000 then                            -- three minutes for one character: start over from character select
+        cc_reset("gave up after 3 minutes, starting again")
+        report_error("create_failed", "character creation by clicks took too long (phase " .. tostring(cc.phase) .. ")")
+        return
+    end
+    local plan = STAT_PLAN[cmd.class or ""] or { 0, 1 }
+
+    if cc.phase == "select" then
+        local _, have = find_page({ 2001, 2002, 2003 })
+        if not have then return end
+        if click(have[2002]) then cc.phase, cc.t = "form", t end
+        return
+    end
+
+    local page, have = find_page({ 5000, 2000, 4000, 4001, 4006, 4007 })
+    if cc.phase == "form" then
+        if not page then
+            if t - cc.t > 15000 then cc.phase, cc.t = "select", t end   -- the click did not take: press Create again
+            return
+        end
+        cc.phase, cc.t = "down", t
+        return
+    end
+    if not page then
+        if cc.phase == "wait_done" and type(n) == "number" then       -- back at character select
+            if n > cc.before then
+                cc.phase = "done"
+                st.created_name, st.create_state = cc.name, "reported"
+                log("character made: " .. tostring(cc.name))
+                report({ event = "char_created", charName = cc.name, class = cmd.class })
+            elseif t - cc.t > 20000 then
+                cc_reset("no new character after the OK, starting again")
+            end
+        elseif type(n) == "number" and t - cc.t > 15000 then
+            cc_reset("left the creation screen, starting again")
+        end
+        return
+    end
+
+    if cc.phase == "down" then                               -- every stat to 4: all points go to the pool
+        for i = 0, 3 do
+            local c = have[4000 + 2 * i]
+            if c and enabled(c) then
+                cc.clicks = cc.clicks + 1
+                if cc.clicks > 80 then cc_reset("stat buttons do not react"); return end
+                click(c); cc.t = t
+                return
+            end
+        end
+        cc.phase, cc.t, cc.up = "up", t, { 4001 + 2 * plan[1], 4001 + 2 * plan[1], 4001 + 2 * plan[1], 4001 + 2 * plan[1],
+            4001 + 2 * plan[1], 4001 + 2 * plan[1], 4001 + 2 * plan[1], 4001 + 2 * plan[1], 4001 + 2 * plan[2] }
+        return
+    end
+    if cc.phase == "up" then                                 -- main 4 -> 12, second 4 -> 5
+        local id = table.remove(cc.up, 1)
+        if id then
+            if have[id] and enabled(have[id]) then click(have[id]) end
+            cc.t = t
+            return
+        end
+        cc.phase, cc.t = "check_stats", t
+        return
+    end
+    if cc.phase == "check_stats" then                        -- pool empty (every "up" off), the two others at 4 (their "down" off)
+        if t - cc.t < 400 then return end
+        local ok = true
+        for i = 0, 3 do
+            if enabled(have[4001 + 2 * i]) then ok = false end
+            local low = (i ~= plan[1] and i ~= plan[2])
+            if low == enabled(have[4000 + 2 * i]) then ok = false end
+        end
+        if ok then
+            cc.phase, cc.t = "name", t
+        else
+            cc.rounds = cc.rounds + 1
+            if cc.rounds > 3 then cc_reset("stats did not come out right"); report_error("create_failed", "stat buttons did not give the planned stats"); return end
+            cc.phase, cc.t, cc.clicks = "down", t, 0
+        end
+        return
+    end
+    if cc.phase == "name" then
+        cc.tries = cc.tries + 1
+        if cc.tries > 12 then cc_reset("no name was accepted"); report_error("create_failed", "12 names refused in a row"); return end
+        local want = gen_name(cc.tries > 2)
+        local okt, done = pcall(function() return have[5000]:set_text(want) end)
+        local okg, got = pcall(function() return have[5000]:get_text() end)
+        cc.name = (okg and type(got) == "string" and got ~= "") and got or want
+        if not (okt and done) then log_once("cc_name", "the name box refused the text", 10000) end
+        click(have[2000])
+        cc.phase, cc.t, cc.asked = "verdict", t, false
+        return
+    end
+    if cc.phase == "verdict" or cc.phase == "closing" then
+        local box, bh = find_box()
+        if box then
+            if bh[1000] then                                 -- "available - create this character?" -> OK
+                if cc.phase == "verdict" then
+                    click(bh[1000])
+                    cc.phase, cc.t = "wait_done", t
+                end
+                return
+            end
+            -- "already in use" / "cannot use": close it, try another name
+            if cc.phase == "verdict" then
+                pcall(function() return box:press_key(0x0D) end)
+                cc.phase, cc.t = "closing", t
+            elseif t - cc.t > 1000 then
+                pcall(function() return box:click_at(110, 91) end)
+                cc.t = t
+            end
+            return
+        end
+        if cc.phase == "closing" then cc.phase, cc.t = "name", t; return end
+        if t - cc.t > 6000 and not cc.asked then             -- CHECK gave no answer: the OK button asks too
+            click(have[2001]); cc.asked, cc.t = true, t
+        elseif t - cc.t > 6000 then
+            cc.phase, cc.t = "name", t
+        end
+        return
+    end
+    if cc.phase == "wait_done" then
+        local box, bh = find_box()
+        if box and bh[1000] and t - cc.t > 2000 then click(bh[1000]); cc.t = t end
+        if t - cc.t > 20000 then cc.phase, cc.t = "name", t end
+        return
+    end
+end
+
 local function play_login(cmd)
     local step = core.login.get_step()
     if step == 1 and type(core.get_setting) == "function" then
@@ -844,12 +1085,16 @@ local function play_login(cmd)
     -- Character select: GMS calls it step 2, Classic World step 3 (1 world, 2 channel, 3 character select, 4 creation). The
     -- character count answers only on that screen, so it is what tells it; step 2 stays as the fallback.
     local n = core.login.get_char_count and core.login.get_char_count()
-    if type(n) ~= "number" and step ~= 2 then return end   -- world/channel select and the creation screens belong to Auto Login / Auto Char
     if type(n) == "number" then st.char_count = n end
+    if CREATE_MODE == "click" and cmd.action == "level" and (cmd.needCreate or (st.cc and st.cc.phase == "done")) then
+        if cmd.needCreate then click_create(cmd, step, n); return end
+    end
+    if type(n) ~= "number" and step ~= 2 then return end   -- world/channel select and the creation screens belong to Auto Login / Auto Char
     if cmd.action == "level" and cmd.needCreate then
         create_flow(cmd)
         return
     end
+    st.cc = nil
     if st.created_name or st.create_state then      -- server acknowledged the new character
         st.created_name, st.create_state = nil, nil
         core.autochar.cancel()
@@ -866,7 +1111,11 @@ local function play_field(cmd)
     if not player or not player:is_valid() then return end
     local name = player:get_name()
 
-    if cmd.action == "level" and cmd.needCreate and st.create_state then
+    if cmd.action == "level" and cmd.needCreate and st.create_state and st.cc and st.created_name then
+        if due("created_report", 3000) then report({ event = "char_created", charName = st.created_name, class = cmd.class }) end
+        return                                               -- made by clicks and straight into the field: report it, no logout
+    end
+    if cmd.action == "level" and cmd.needCreate and st.create_state and CREATE_MODE ~= "click" then
         -- this script just made a character and the game took it straight into the field: report it, never log it out
         local acs = core.autochar.get_status()
         local r = acs and acs.request
@@ -881,7 +1130,7 @@ local function play_field(cmd)
     if cmd.action == "level" and cmd.needCreate then
         -- next character: its CREATION profile goes on HERE (in the field Auto Login does nothing while the script restarts), Auto Login
         -- is parked on an empty slot so it cannot log the old character back in, then log out to character select and create
-        if not job_profile_ready(cmd.createProfile or cmd.profile) then return end
+        if CREATE_MODE ~= "click" and not job_profile_ready(cmd.createProfile or cmd.profile) then return end   -- clicks set the stats themselves
         if not park_login_slot() then return end
         if due("logout", RETRY_MS) then core.logout() end
         return
@@ -1215,7 +1464,7 @@ local function act(stage)
                 return "stage=" .. tostring(st.stage_names[stage] or stage) .. " step=" .. tostring(core.login.get_step()) ..
                     " empty=" .. tostring(core.login.get_empty_slot_count()) .. " chars=" .. tostring(core.login.get_char_count()) ..
                     " needCreate=" .. tostring(cmd.needCreate) .. " autochar=" .. tostring(as and as.request or "n/a") .. " ambient=" .. tostring(as and as.enabled) ..
-                    " state=" .. tostring(st.create_state)
+                    " state=" .. tostring(st.create_state) .. " cc=" .. tostring(st.cc and st.cc.phase)
             end)
             log("login: " .. tostring(info))
         end
@@ -1365,7 +1614,9 @@ local function flush_outbox()
 end
 
 ---------------------------------------------------------------- main loop
+local seeded = false
 local function tick(stage)
+    if not seeded then seeded = true; pcall(function() math.randomseed(math.floor((core.get_update_time() or 0) % 2147483647)) end) end
     local prev = clock_t
     clock_t = read_clock()
     if prev and clock_t < prev - 2000 then               -- the clock went back: forget every "last time", or nothing would be sent for as long as it was ahead
