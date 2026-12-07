@@ -693,6 +693,7 @@
           <label class="fkv"><input type="checkbox" id="pg-proxy" checked> 그룹 프록시 달기</label>
           <label class="fkv" for="pg-pc">타워 PC</label><input id="pg-pc" class="findin" type="number" min="1" value="1" style="width:64px">
           <select id="pg-type" aria-label="프록시 종류"><option value="socks5">socks5</option><option value="http">http</option></select>
+          <button type="button" id="pg-vpx" title="Violet 웹 Proxies에 있는 프록시를 그룹 프록시 목록에 넣어요. 로그인은 Violet이 갖고 있어요.">Violet 프록시 가져오기</button>
           <button type="button" class="go" id="pg-go">그룹 만들기</button>
         </div>
         <div class="fkv msg" id="pg-msg" role="status"></div>
@@ -2305,6 +2306,14 @@
   }
   $("pm-launch").addEventListener("click", () => pmLaunch(Array.from(pm.sel).slice(0, 30)));
   $("pg-pick").addEventListener("click", () => { ((pm.data && pm.data.rows) || []).forEach((r) => { if (!r.group && !r.tower) pm.sel.add(r.id); }); drawn.delete("pm-rows"); pmRender(); });
+  $("pg-vpx").addEventListener("click", async () => {
+    const msg = $("pg-msg");
+    try {
+      const r = await fleetPost("/api/fleet/proxies", { from: "violet" });
+      msg.textContent = r.error ? (r.error === "no violet proxy list" ? "타워가 아직 Violet 프록시 목록을 안 보냈어요. 타워를 켜 주세요." : r.error) : "Violet 프록시 " + r.added + "개를 넣었어요 (전체 " + r.total + "개).";
+      fleetRefresh(true);
+    } catch (e) { msg.textContent = e.message; }
+  });
   $("pg-go").addEventListener("click", async () => {
     const rows = (pm.data && pm.data.rows) || [], ids = rows.filter((r) => pm.sel.has(r.id) && !r.group && !r.tower).map((r) => r.id), msg = $("pg-msg");
     if (ids.length < 3) { msg.textContent = "그룹 없는 프로필을 3개 이상 골라 주세요."; return; }
