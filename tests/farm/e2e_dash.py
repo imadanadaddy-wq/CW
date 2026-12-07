@@ -202,8 +202,13 @@ try:
         pg.wait_for_selector("#lv-head:has-text('목표 Lv20')", state="attached")
         fs = api("/api/farm/state")["settings"]
         check((fs["targetLevel"], fs["excluded"], fs["profileMap"]) == (20, ["씨프"], {}), "설정: save reaches the server (target level, a job taken out of the random pool)")
-        pg.wait_for_selector('#fs-classes .job.off[data-class="씨프"]'); pg.check('#fs-classes .job[data-class="씨프"] .fs-on'); pg.click("#fs-save")
+        pg.wait_for_selector('#fs-classes .job.off[data-class="씨프"]'); pg.check('#fs-classes .job[data-class="씨프"] .fs-on')
+        pg.fill('#fs-classes .job[data-class="궁수"] .fs-cp', "생성 DEX"); pg.click("#fs-save")
         pg.wait_for_selector("#fs-msg:has-text('저장했어요')")
+        fs = api("/api/farm/state")["settings"]
+        check(fs["createMap"] == {"궁수": "생성 DEX"} and fs["profileMap"] == {} and pg.input_value('#fs-classes .job[data-class="궁수"] .fs-cp') == "생성 DEX"
+              and pg.get_attribute('#fs-classes .job[data-class="전사"] .fs-cp', "placeholder") == "생성-전사",
+              "설정: creation profile per job is saved (empty = 생성-<job>), leveling profile stays the job's name")
         shot(pg, "sched-settings")
         pg.click('[data-sub="timeline"]'); pg.wait_for_selector(".tl-row")
         check(pg.locator(".tl-row").count() == 2, "스케줄: 2 session bars")

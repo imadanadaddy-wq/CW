@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Tower",
-    version = "0.8.0",
+    version = "0.8.1",
     author = "VXNQR",
     description = "Control tower: reads / edits Violet profiles for the dashboard, reports its position. It never follows close / switch / level commands.",
     load = true,
@@ -752,10 +752,9 @@ local function park_login_slot()
     return false
 end
 
--- true when the job's settings profile is the active one. Otherwise switches to it (the script restarts with the profile: every job
--- profile needs Farm Worker on) or waits for it; a profile missing for PROFILE_GRACE_MS is reported (the server keeps the game open).
-local function job_profile_ready(cmd)
-    local want = cmd.profile
+-- true when the settings profile `want` is the active one. Otherwise switches to it (the script restarts with the profile: every
+-- profile it uses needs Farm Worker on) or waits for it; a profile missing for PROFILE_GRACE_MS is reported (the server keeps the game open).
+local function job_profile_ready(want)
     if not want or want == "" then return true end
     local ap = core.profiles.get_active()
     if ap and same_name(ap.name, want) then st.prof_missing_since = nil; return true end
@@ -790,9 +789,9 @@ local function create_flow(cmd)
         if r == "pending" or r == "finishing" or r == "created" then
             st.create_state = "started"      -- adopt a request that survived a script reload
         else
-            -- Auto Char takes the stat target (and look) from the ACTIVE settings profile: the job's profile goes on first. After a run it
-            -- is already on (switched in the field, before the logout); only a brand-new account switches here, at character select.
-            if not job_profile_ready(cmd) then return end
+            -- Auto Char takes the stat target (and look) from the ACTIVE settings profile: the job's CREATION profile goes on first. After a
+            -- run it is already on (switched in the field, before the logout); a brand-new account (워커 profile) switches here.
+            if not job_profile_ready(cmd.createProfile or cmd.profile) then return end
             if not park_login_slot() then return end
             if status.enabled then                        -- the ambient checkbox of this profile would make characters by itself
                 local okd = pcall(core.autochar.disable)
@@ -864,9 +863,9 @@ local function play_field(cmd)
     local name = player:get_name()
 
     if cmd.action == "level" and cmd.needCreate then
-        -- next character: its job profile goes on HERE (in the field Auto Login does nothing while the script restarts), Auto Login is
-        -- parked on an empty slot so it cannot log the old character back in, then log out to character select and create
-        if not job_profile_ready(cmd) then return end
+        -- next character: its CREATION profile goes on HERE (in the field Auto Login does nothing while the script restarts), Auto Login
+        -- is parked on an empty slot so it cannot log the old character back in, then log out to character select and create
+        if not job_profile_ready(cmd.createProfile or cmd.profile) then return end
         if not park_login_slot() then return end
         if due("logout", RETRY_MS) then core.logout() end
         return
@@ -882,7 +881,7 @@ local function play_field(cmd)
 
     local want = cmd.profile
     if want then
-        if not job_profile_ready(cmd) then return end
+        if not job_profile_ready(want) then return end      -- the LEVELING profile, once the character is in the game
         if st.profile_reported ~= want then
             st.profile_reported = want
             report({ event = "profile_set", profile = want })

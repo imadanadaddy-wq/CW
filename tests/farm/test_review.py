@@ -824,7 +824,7 @@ class GroupsFromProfiles(unittest.TestCase):
         profs = [{"id": 10 + i, "name": f"p{i}", "running": False, "proxyId": 7, "game": "classic"} for i in range(3)]
         hi = lambda ctl: fl.hello({"pc": 1, "role": "tower", "current": 99, "profiles": profs, "classes": [], "stage": "FIELD", "ctl": ctl,
                                    "proxies": [{"id": 7, "name": "", "ip": "10.0.0.1", "port": 80}],
-                                   "settingsProfiles": ["워커", "전사", "씨프", "어쌔신", "궁수"]})
+                                   "settingsProfiles": ["워커", "전사", "씨프", "어쌔신", "궁수", "생성-전사", "생성-씨프", "생성-어쌔신", "생성-궁수"]})
         hi(10)
         self.assertIn("옛 버전", row("tower")["text"])
         hi(11)

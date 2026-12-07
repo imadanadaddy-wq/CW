@@ -44,12 +44,14 @@ DEFAULT_SETTINGS = {
     "classMode": "random",        # random | fixed
     "fixedClass": "",
     "excluded": [],
-    "profileMap": {},             # job -> settings profile name (default: same as the job's name)
+    "profileMap": {},             # job -> LEVELING settings profile name (default: same as the job's name)
+    "createMap": {},              # job -> CREATION settings profile name (default: "생성-" + job): its Auto Char stat target makes the Beginner
     "finishAction": "terminate",  # terminate | logout | stay
     "maxFails": 3,
 }
 
-HARD_ERRORS = {"no_slot"}
+HARD_ERRORS = set()
+SLOT_ERRORS = {"no_slot"}             # no empty character slot left: the account is done (COMPLETE), not an error
 WAIT_ERRORS = {"profile_missing"}   # the game waits for it (no fail counted, the game is not closed): a settings profile to be made in Violet
 MAX_EVENTS = 300
 MAX_STATS = 6000              # 통계: one record per finished New run / 21 run
@@ -144,6 +146,7 @@ class FarmStore:
         st["excluded"] = [c for c in st["excluded"] if c in CLASSES] if isinstance(st.get("excluded"), list) else []
         st["fixedClass"] = st["fixedClass"] if st.get("fixedClass") in CLASSES else ""
         st["profileMap"] = {k: str(v) for k, v in st["profileMap"].items() if k in CLASSES and v} if isinstance(st.get("profileMap"), dict) else {}
+        st["createMap"] = {k: str(v) for k, v in st["createMap"].items() if k in CLASSES and v} if isinstance(st.get("createMap"), dict) else {}
         data.setdefault("proxies", [])
         data.setdefault("profiles", [])
         data.setdefault("accounts", {})
@@ -266,11 +269,16 @@ class FarmStore:
             return None
         return self.s["settings"]["profileMap"].get(cls) or cls
 
+    def _create_profile_for(self, cls: str | None) -> str | None:
+        if not cls:
+            return None
+        return self.s["settings"].get("createMap", {}).get(cls) or f"생성-{cls}"
+
     def _level_cmd(self, a: dict) -> dict:
         run = a.get("run")
         cls = run["class"] if run else a["class"]          # during a run the class comes from the run only: nothing else can change it
         return {"action": "level", "needCreate": bool(a["needCreate"]), "class": cls,
-                "profile": self._profile_for(cls), "charName": a["charName"],
+                "profile": self._profile_for(cls), "createProfile": self._create_profile_for(cls), "charName": a["charName"],
                 "target": run["target"] if run else self.s["settings"]["targetLevel"],
                 "quests": list(run.get("quests") or []) if run else []}
 
@@ -502,6 +510,10 @@ class FarmStore:
                 if body.get("code") == "bad_class":       # only a controller older than v0.6.0 passes the job to Violet's Auto Char as a class
                     a["note"] = "old controller script (needs v0.6.0)"
                     self._log("warn", "controller script is older than v0.6.0: it cannot create a Classic character. Replace farm_worker.lua", aid)
+                elif body.get("code") in SLOT_ERRORS:
+                    if a["state"] != "COMPLETE":
+                        a.update(state="COMPLETE", activity="idle", runDone=False, run=None, fails=0, note="빈 캐릭터 슬롯이 없어요")
+                        self._log("info", "빈 캐릭터 슬롯이 없어요 -> COMPLETE", aid)
                 elif body.get("code") in WAIT_ERRORS:
                     msg = str(body.get("msg") or body.get("code"))[:300]
                     if a.get("note") != msg:
@@ -592,8 +604,9 @@ class FarmStore:
                 st["fixedClass"] = body["fixedClass"] if body["fixedClass"] in CLASSES else ""
             if isinstance(body.get("excluded"), list):
                 st["excluded"] = [c for c in CLASSES if c in body["excluded"]]
-            if isinstance(body.get("profileMap"), dict):
-                st["profileMap"] = {k: str(v).strip()[:100] for k, v in body["profileMap"].items() if k in CLASSES and isinstance(v, str) and v.strip()}
+            for mk in ("profileMap", "createMap"):
+                if isinstance(body.get(mk), dict):
+                    st[mk] = {k: str(v).strip()[:100] for k, v in body[mk].items() if k in CLASSES and isinstance(v, str) and v.strip()}
             if body.get("finishAction") in ("terminate", "logout", "stay"):
                 st["finishAction"] = body["finishAction"]
             for lo_key, hi_key in (("restMinMinutes", "restMaxMinutes"), ("tailMinMinutes", "tailMaxMinutes"), ("waitDayMinMinutes", "waitDayMaxMinutes")):

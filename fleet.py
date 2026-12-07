@@ -2674,7 +2674,8 @@ class Fleet:
         tctl = int(f.get("towerCtl") or 0)
         seats = sum(int(p.get("sessions") or 0) for p in f["pcs"].values())
         names = {str(x).lower() for x in self.farm.s.get("profiles") or []}
-        need = [self.farm._profile_for(c) for c in self.farm.s["classes"] if c not in (st.get("excluded") or [])]
+        jobs = [c for c in self.farm.s["classes"] if c not in (st.get("excluded") or [])]
+        need = [self.farm._create_profile_for(c) for c in jobs] + [self.farm._profile_for(c) for c in jobs]
         missing = [x for x in need if x and x.lower() not in names]
         members = [m for g in groups for m in g["accounts"] if m]
         unlinked = sum(1 for m in members if f["roster"].get(m, {}).get("profileId") is None)
@@ -2705,7 +2706,7 @@ class Fleet:
                      " · ".join(x for x in (f"프록시 없는 그룹 {nopx}개" if nopx else "", f"Violet에 없는 프록시 {notin}개" if notin else "",
                                             f"그룹 프록시가 아직 안 달린 프로필 {pend}개 (PROFILE › 계정 › 적용 시작)" if pend else "") if x)},
             {"k": "profiles", "ok": bool(names) and not missing,
-             "text": "직업 설정 프로필 있음 (" + ", ".join(need) + ")" if names and not missing else
+             "text": "생성 · 육성 프로필 있음 (" + ", ".join(need) + ")" if names and not missing else
                      "설정 프로필 목록을 아직 못 받았어요 (타워를 켜 주세요)" if not names else "설정 프로필이 없어요: " + ", ".join(missing)},
             {"k": "quests", "ok": True if st.get("runQuests") else None,
              "text": f"21 run 퀘스트 ID {len(st['runQuests'])}개" if st.get("runQuests") else "21 run 퀘스트 ID가 비어 있어요 (레벨만 봐요)"},

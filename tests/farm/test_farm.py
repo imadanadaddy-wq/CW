@@ -66,11 +66,21 @@ class FarmCycleTest(unittest.TestCase):
     def test_errors_isolate_accounts(self):
         self.hello(1)
         self.report(1, "error", code="no_slot", msg="no empty character slot")
-        self.assertEqual(self.store.s["accounts"]["1"]["state"], "ERROR")
+        self.assertEqual(self.store.s["accounts"]["1"]["state"], "COMPLETE")      # no slot left: the account is done, not an error
         for _ in range(3):
             self.report(2, "error", code="switch_character", msg="x")
         self.assertEqual(self.store.s["accounts"]["2"]["state"], "ERROR")
         self.assertEqual(self.store.decide(2)["action"], "finish")
+
+    def test_creation_and_leveling_profiles_are_separate(self):
+        self.hello(1)
+        cmd = self.store.decide(1)
+        cls = cmd["class"]
+        self.assertTrue(cmd["needCreate"])
+        self.assertEqual((cmd["createProfile"], cmd["profile"]), (f"생성-{cls}", cls))     # defaults
+        self.store.update_settings({"createMap": {cls: "생성 STR"}, "profileMap": {cls: "육성 A"}})
+        cmd = self.store.decide(1)
+        self.assertEqual((cmd["createProfile"], cmd["profile"]), ("생성 STR", "육성 A"))
 
     def test_dashboard_actions_and_settings(self):
         self.hello(1)

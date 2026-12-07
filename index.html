@@ -401,8 +401,9 @@
   .farm-set #farm-settings { max-width: none; }
   .farm-set .f { margin-bottom: 9px; } .farm-set .f label { color: var(--text); font-size: 13px; }
   .jobs { display: flex; flex-direction: column; gap: 7px; margin: 8px 0 4px; }
-  .jobs { flex-direction: row; flex-wrap: wrap; gap: 8px 22px; }
-  .job { display: flex; align-items: center; }
+  .jobs { flex-direction: column; flex-wrap: nowrap; gap: 6px; }
+  .job { display: flex; align-items: center; gap: 8px; }
+  .job .jobon { min-width: 74px; }
   .job .jobon { display: flex; align-items: center; gap: 8px; margin: 0; color: var(--text); font-size: 13px; cursor: pointer; }
   .job.off b { color: var(--muted); text-decoration: line-through; }
   #app .job select { width: 100%; max-width: 260px; }
@@ -1866,14 +1867,16 @@
     const st = fleet.state.settings, classes = fleet.state.classes, profs = fleet.state.settingsProfiles || [];
     const sel = (value, current) => (value === current ? " selected" : "");
     const num = (id, label, value, extra) => '<div class="f"><label for="' + id + '">' + label + '</label><input id="' + id + '" type="number" value="' + value + '"' + (extra || "") + "></div>";
-    const jobs = classes.map((c) => { const off = st.excluded.includes(c);
-      return '<div class="job' + (off ? " off" : "") + '" data-class="' + esc(c) + '"><label class="jobon"><input type="checkbox" class="fs-on"' + (off ? "" : " checked") + "><b>" + esc(c) + '</b></label></div>'; }).join("");
+    const jobs = classes.map((c) => { const off = st.excluded.includes(c), cm = st.createMap || {}, pm = st.profileMap || {};
+      return '<div class="job' + (off ? " off" : "") + '" data-class="' + esc(c) + '"><label class="jobon"><input type="checkbox" class="fs-on"' + (off ? "" : " checked") + "><b>" + esc(c) + "</b></label>" +
+        '<input class="findin fs-cp" type="text" aria-label="' + esc(c) + ' 생성 프로필" title="생성 프로필: 이 직업의 초보자를 만들 때 쓰는 설정 프로필 (Auto Char 능력치 Target)" placeholder="생성-' + esc(c) + '" value="' + esc(cm[c] || "") + '" style="width:110px">' +
+        '<input class="findin fs-lp" type="text" aria-label="' + esc(c) + ' 육성 프로필" title="육성 프로필: 캐릭터가 게임에 들어온 뒤 레벨을 올리는 설정 프로필" placeholder="' + esc(c) + '" value="' + esc(pm[c] || "") + '" style="width:90px"></div>'; }).join("");
     const fixed = ['<option value="">-</option>'].concat(classes.map((c) => "<option" + sel(c, st.fixedClass) + ">" + esc(c) + "</option>")).join("");
     put("farm-settings", '<div class="set-grid">' +
       '<div><h3>직업</h3>' +
       '<div class="f"><label for="fs-mode">고르는 방식</label><select id="fs-mode"><option value="random"' + sel("random", st.classMode) + '>랜덤</option><option value="fixed"' + sel("fixed", st.classMode) + ">고정</option></select></div>" +
       '<div class="f"><label for="fs-fixed">고정 직업</label><select id="fs-fixed">' + fixed + "</select></div>" +
-      '<div class="fkv" title="체크한 직업만 랜덤에 들어가요. 서버는 직업만 고르고, 그 직업 이름의 설정 프로필이 알아서 플레이해요.">랜덤에 넣을 직업</div><div class="jobs" id="fs-classes">' + jobs + "</div></div>" +
+      '<div class="fkv" title="체크한 직업만 랜덤에 들어가요. 칸 두 개는 Violet 설정 프로필 이름이에요: 생성 프로필(초보자 생성, 능력치 Target) · 육성 프로필(레벨업). 비워 두면 흐린 글자 이름을 써요.">랜덤에 넣을 직업 · 생성 프로필 · 육성 프로필</div><div class="jobs" id="fs-classes">' + jobs + "</div></div>" +
       "<div><h3>레벨 · 횟수</h3>" +
       num("fs-target", "첫 캐릭터 목표 레벨", st.targetLevel) + num("fs-wait", "WAIT → READY (시간)", st.waitHours) + num("fs-run", "21 run 목표 레벨", st.runTarget) +
       '<div class="f"><label for="fs-quests" title="이 퀘스트가 모두 완료되어야 21 run이 끝나요. 비워 두면 레벨만 봐요">21 run 퀘스트 ID</label><input id="fs-quests" type="text" placeholder="쉼표로 (비워 두면 레벨만)" value="' + esc((st.runQuests || []).join(", ")) + '" style="width:190px"></div>' +
@@ -1891,13 +1894,16 @@
   }));
   $("farm-settings").addEventListener("click", async (event) => {
     if (!event.target.closest("#fs-save")) return;
-    const excluded = [];
+    const excluded = [], createMap = {}, profileMap = {};
     document.querySelectorAll("#fs-classes .job").forEach((j) => {
       if (!j.querySelector(".fs-on").checked) excluded.push(j.dataset.class);
+      const cp = j.querySelector(".fs-cp").value.trim(), lp = j.querySelector(".fs-lp").value.trim();
+      if (cp) createMap[j.dataset.class] = cp;
+      if (lp) profileMap[j.dataset.class] = lp;
     });
     try {
       await farmPost("/api/farm/settings", {
-        classMode: $("fs-mode").value, fixedClass: $("fs-fixed").value, excluded,
+        classMode: $("fs-mode").value, fixedClass: $("fs-fixed").value, excluded, createMap, profileMap,
         targetLevel: $("fs-target").value, waitHours: $("fs-wait").value, runTarget: $("fs-run").value, runsPerAccount: $("fs-runs").value,
         tailMinMinutes: $("fs-tmin").value, tailMaxMinutes: $("fs-tmax").value, waitDayMinMinutes: $("fs-wmin").value,
         waitDayMaxMinutes: $("fs-wmax").value, readyDayHours: $("fs-rday").value, newDayMaxHours: $("fs-nday").value,
