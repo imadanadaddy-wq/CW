@@ -51,7 +51,7 @@ WEB_TRY_ALERT = 3                # this many Launch presses without the site sho
 WEB_RETRY_SLOW_MS = 600_000
 ISSUED_KEEP_MS = 3_600_000
 LAUNCH_VIA_WEB = True            # first launches are pressed by the Firefox agent (the tower's core.game_profiles.launch answers ok but starts nothing)
-WEB_PX_MAX = 8                   # proxy changes handed to the browser agent per look (it edits the profile cards on the site)
+WEB_PX_MAX = 3                   # proxy changes handed to the browser agent per look: a few only, its main job is launching the sessions
 WEB_PX_TRIES = 3                 # a card the agent failed on this many times is left to the tower / to the owner
 WEB_LAUNCH_MAX = 12              # Launch clicks handed to the browser agent per report (all PCs together)
 WEB_LAUNCH_PER_PC = 10           # ... and per PC (Violet's launcher queues clicks and starts them one after another). The clicks are
@@ -1363,7 +1363,8 @@ class Fleet:
         self.f["webSeen"] = now
         done = self._web_px_done(body.get("pxDone"), now)
         if body.get("ask"):                                 # the agent's 5-second look: anything urgent?
-            res = {"ok": True, "readNow": bool(self.f["readNow"]), "launch": self._take_forced(), "proxy": self._web_px_tasks(now)}
+            launch = self._take_forced()
+            res = {"ok": True, "readNow": bool(self.f["readNow"]), "launch": launch, "proxy": [] if launch else self._web_px_tasks(now)}
             if res["launch"] or res["proxy"] or done:
                 self._save()
             return res
@@ -1440,17 +1441,19 @@ class Fleet:
         if marked or cleared or fresh:
             self.assign()
         self._save()
-        return {"ok": True, "marked": marked, "cleared": cleared, "ambiguous": ambiguous, "launch": (self._take_forced() + self.web_launch())[:WEB_LAUNCH_MAX + 10],
-                "proxy": self._web_px_tasks(now)}
+        launch = (self._take_forced() + self.web_launch())[:WEB_LAUNCH_MAX + 10]
+        return {"ok": True, "marked": marked, "cleared": cleared, "ambiguous": ambiguous, "launch": launch,
+                "proxy": [] if launch else self._web_px_tasks(now)}      # sessions first: proxies only when nothing is to be launched
 
     def _web_px_tasks(self, now: int) -> list:
-        """프록시 적용 handed to the browser agent too (it picks the proxy in the profile card's Edit form on the site): next to the
-        tower, and alone when the tower is off or the profile is past the 512 cut of the tower's list. Only a proxy Violet already has
+        """프록시 적용 handed to the browser agent only where the tower cannot (it picks the proxy in the profile card's Edit form on the
+        site): the tower is off, the profile is past the 512 cut of the tower's list, or the tower failed on it twice. Only a proxy Violet already has
         (the agent never types an address or a login), only a card whose name is unique on the site, never a running profile.
         One change goes to one side at a time ("x:<login>" in issued, shared with the tower's proxy ops)."""
         pa = self.f.get("pxApply") or {}
         if self.f["halt"]["on"] or not pa.get("on") or not self.f.get("webSeen") or now - self.f["webSeen"] > WEB_ALIVE_MS:
             return []
+        tower_on = bool(self.pm.ctl_seen and now - self.pm.ctl_seen < 60_000)   # the tower goes first; the agent takes what it cannot
         profs = {x["id"]: x for x in self.f["profiles"]}
         by_label = {f"{x['ip']}:{x['port']}": x for x in self.f["proxies"] if not x.get("managed")}
         dup = set(self.f.get("webDup") or [])
@@ -1463,7 +1466,9 @@ class Fleet:
             if int(ent.get("pxWebFail") or 0) >= WEB_PX_TRIES or not prof.get("name") or prof["name"].lower() in dup:
                 continue
             if ent.get("pxWebT") and now - ent["pxWebT"] < 600_000:
-                continue                                               # failed on the site a moment ago: the tower gets it first
+                continue                                               # failed on the site a moment ago
+            if tower_on and not prof.get("extra") and int(ent.get("pxTowerFail") or 0) < 2:
+                continue                                               # the tower is on and can still do this one
             a = self._acct(login)
             if prof.get("running") or self._web_running(login, now) or (a and a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS):
                 continue
@@ -2780,12 +2785,15 @@ class Fleet:
                                 if p["id"] == pid:
                                     p["proxyId"] = vid
                     ent.pop("proxyFix", None)
+                    ent.pop("pxTowerFail", None)
                 pa = self.f.get("pxApply")
                 if pa and pa.get("on"):
                     pa["done"] = int(pa.get("done") or 0) + 1
                 self.farm._log("info", f"PC{pc} profile proxy updated: {login}")
                 return
             err, text = str(body.get("error") or "?")[:40], str(body.get("message") or "")[:200]
+            if ent is not None:
+                ent["pxTowerFail"] = int(ent.get("pxTowerFail") or 0) + 1      # twice: the browser agent may take it
             self.f["prov"]["err"] = f"{login}: 프록시 변경 실패 {err}" + (f" | {text}" if text else "")
             if self.f.get("pxApply"):
                 self.f["pxApply"]["err"] = self.f["prov"]["err"]

@@ -503,19 +503,19 @@ def nap(a, token, page):
             res = push(a.server, token, {"ask": True})
         except Exception:
             continue
-        if res.get("proxy"):
-            print(time.strftime("%H:%M:%S"), f"대시보드에서 프록시 적용 {len(res['proxy'])}개")
+        if res.get("launch"):                         # sessions first, always
+            print(time.strftime("%H:%M:%S"), "대시보드에서 바로 켜기 요청")
+            if do_launches(page, a.url, res["launch"], a.launch) > 0:
+                time.sleep(8)
+                return True
+        elif res.get("proxy"):
+            print(time.strftime("%H:%M:%S"), f"대시보드에서 프록시 적용 {len(res['proxy'])}개 (타워가 못 하는 것)")
             done = do_proxies(page, a.url, res["proxy"], a.proxy)
             if done:
                 try:
                     push(a.server, token, {"ask": True, "pxDone": done})
                 except Exception as exc:
                     print("  결과 전송 실패:", exc)
-        if res.get("launch"):
-            print(time.strftime("%H:%M:%S"), "대시보드에서 바로 켜기 요청")
-            if do_launches(page, a.url, res["launch"], a.launch) > 0:
-                time.sleep(8)
-                return True
         if res.get("readNow"):
             print(time.strftime("%H:%M:%S"), "대시보드에서 새로 읽기 요청")
             return False
@@ -594,7 +594,7 @@ def main():
                         print("  서버 반영:", {k: v for k, v in res.items() if k != "launch"})
                         if res.get("launch"):
                             fast = do_launches(page, a.url, res["launch"], a.launch) > 0
-                        if res.get("proxy"):
+                        if res.get("proxy") and not res.get("launch"):
                             done = do_proxies(page, a.url, res["proxy"], a.proxy)
                             if done:
                                 push(a.server, token, {"ask": True, "pxDone": done})
