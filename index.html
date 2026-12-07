@@ -2507,7 +2507,8 @@
     if (box.hidden) box.hidden = false;
     const hasBad = g.accounts.some((m) => m.bad), short = g.accounts.length < 3;
     const accts = g.accounts.map((m) => '<span class="' + (m.bad ? "c-bad" : "") + '" title="' + esc(m.login) + '">' + esc(m.login) + (m.bad ? " (" + (ST_KO[m.state] || "밴") + ")" : ' <span class="fkv">' + (ST_KO[m.state] || "미연결") + (runKo(m) ? " · " + runKo(m) : "") + "</span>") + (m.match === "ok" ? "" : ' <span class="c-warn" title="Violet 프로필을 못 찾았어요">⚠</span>') +
-      '</span><button type="button" class="mini" data-act="' + (m.bad ? "unban" : "ban") + '" data-login="' + esc(m.login) + '">' + (m.bad ? "밴 해제" : "밴") + '</button>' + (m.run && !m.runDone ? ' <span class="c-warn" title="서버가 고른 직업 (런 동안 고정)">' + esc(m.run.class) + "</span>" : "") + (m.runDone ? '<button type="button" class="mini" data-act="next_run" data-acct="' + esc(m.acctId) + '" title="COMPLETE 계정이에요. 재화를 옮기고 캐릭터를 지운 뒤 누르면 READY로 돌아가 21 run을 새로 3번 해요">READY로</button>' : "") + (m.bad ? "" : '<button type="button" class="mini" data-act="force" data-login="' + esc(m.login) + '" title="스케줄과 상관없이 Firefox가 지금 Launch를 눌러요">지금 켜기</button>')).join("<br>");
+      '</span><button type="button" class="mini" data-act="' + (m.bad ? "unban" : "ban") + '" data-login="' + esc(m.login) + '">' + (m.bad ? "밴 해제" : "밴") + '</button>' + (m.run && !m.runDone ? ' <span class="c-warn" title="서버가 고른 직업 (런 동안 고정)">' + esc(m.run.class) + "</span>" : "") + (m.runDone ? '<button type="button" class="mini" data-act="next_run" data-acct="' + esc(m.acctId) + '" title="COMPLETE 계정이에요. 재화를 옮기고 캐릭터를 지운 뒤 누르면 READY로 돌아가 21 run을 새로 3번 해요">READY로</button>' : "") + (m.bad ? "" : '<button type="button" class="mini" data-act="force" data-login="' + esc(m.login) + '" title="스케줄과 상관없이 Firefox가 지금 Launch를 눌러요">지금 켜기</button>') +
+        (m.acctId ? ' <select class="mini gd-test" data-acct="' + esc(m.acctId) + '" aria-label="시험 전환" title="시험용: 레벨을 기다리지 않고 다음 단계로 넘겨요"><option value="">시험…</option><option value="test_target">목표 달성 처리</option><option value="test_ready">WAIT 끝내기 (READY)</option><option value="test_complete">COMPLETE 처리</option></select>' : "")).join("<br>");
     const opts = g.freeProxies.map((x) => "<option>" + esc(x) + "</option>").join("");
     put("group-detail",
       '<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px"><b style="font-size:15px">그룹 ' + esc(g.name) + "</b>" +
@@ -2626,6 +2627,17 @@
       else if (act === "ban" || act === "unban") { if (act === "unban" || confirm(b.dataset.login + " 을(를) 밴으로 표시할까요?\n이 그룹이 멈춰 주의 탭으로 가고, 프록시는 7일 격리돼요.")) await fleetPost("/api/fleet/mark", { target: "accounts", items: [b.dataset.login], bad: act === "ban" }); }
       else if (act === "pban" || act === "punban") { if (act === "punban" || confirm(g.proxy + " 을(를) 밴/오류로 표시할까요? 이 그룹(계정 3 + 프록시)만 빠져요.")) await fleetPost("/api/fleet/mark", { target: "proxies", items: [g.proxy], bad: act === "pban" }); }
     } catch (e) { say(e.message); }
+  });
+  $("group-detail").addEventListener("change", async (event) => {      // 시험 전환: skip the waiting for a level / WAIT
+    const sel = event.target.closest(".gd-test");
+    if (!sel || !sel.value) return;
+    const act = sel.value, name = sel.options[sel.selectedIndex].text;
+    sel.value = "";
+    if (!confirm("시험: 이 계정을 '" + name + "' 할까요?\n레벨이나 기다림 없이 다음 단계로 넘어가요.")) return;
+    try {
+      const r = await fleetPost("/api/farm/account", { id: sel.dataset.acct, action: act });
+      setTimeout(() => { if ($("gd-msg")) $("gd-msg").textContent = r.error ? "안 돼요: " + r.error : name + " 했어요."; }, 80);
+    } catch (e) { if ($("gd-msg")) $("gd-msg").textContent = e.message; }
   });
   $("layout-export").addEventListener("click", async () => {
     try {

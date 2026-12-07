@@ -106,6 +106,23 @@ class FarmCycleTest(unittest.TestCase):
         self.report(1, "char_missing", charName="gone")
         self.assertEqual((a["charName"], a["needCreate"], a["mainChar"]), (None, True, None))
 
+    def test_test_transitions_skip_the_waiting(self):
+        self.hello(1)
+        a = self.store.s["accounts"]["1"]
+        self.assertIn("error", self.store.account_action({"id": "1", "action": "test_target"}))     # no character yet
+        a.update(state="NEW", charName="Kim", needCreate=False, activity="leveling", level=3, **{"class": "궁수"})
+        self.assertTrue(self.store.account_action({"id": "1", "action": "test_target"})["ok"])
+        self.assertEqual(a["state"], "WAIT")
+        self.assertTrue(self.store.account_action({"id": "1", "action": "test_ready"})["ok"])
+        self.assertEqual(a["state"], "ON")
+        cmd = self.store.decide(1)                                                  # READY -> 21 run #1: a new character
+        self.assertTrue(cmd["needCreate"] and a["run"]["n"] == 1)
+        a.update(charName="Run1", needCreate=False)
+        self.store.account_action({"id": "1", "action": "test_target"})
+        self.assertEqual((a["runs"], a["needCreate"], a["state"]), (1, True, "ON"))           # -> run #2
+        self.assertTrue(self.store.account_action({"id": "1", "action": "test_complete"})["ok"])
+        self.assertEqual(a["state"], "COMPLETE")
+
     def test_dashboard_actions_and_settings(self):
         self.hello(1)
         self.store.account_action({"id": "2", "action": "mark_banned"})
