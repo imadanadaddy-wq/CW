@@ -332,4 +332,50 @@ g.run(15)
 order = list(g.W.order.values())
 check("logout" in order and not any(x.startswith("switch") for x in order) and order.index("set") < order.index("logout"),
       f"clicks, field: parked then logout, no profile switch for the creation ({order[:4]})")
+# 21 run #2 (crash): the next character is wanted while the farming profile plays. The home profile (워커, no farming script) goes on
+# first, the logout only 5 s after it, Auto Login parked and saved in that profile before it, and one logout only
+g = Game(cmd={"action": "level", "needCreate": True, "class": "어쌔신", "profile": "어쌔신", "charName": None, "target": 15})
+g.lua.execute("""W.stage = 2; W.order = {}; W.idx = 1; W.active = "어쌔신"
+core.profiles.list = function() return { {id=1,name="워커"}, {id=4,name="어쌔신"} } end
+core.profiles.get_active = function() return { id = 1, name = W.active } end
+core.profiles.switch = function(n) W.order[#W.order + 1] = "switch:" .. n; W.active = n; W.idx = 1; W.sw_t = W.clock; return true end
+core.profiles.save = function(o) W.order[#W.order + 1] = "save:" .. tostring(o and o.keys and o.keys[1]); return true end
+core.get_setting = function(k) if k == "autos.auto_login.char_index" then return W.idx end; return true end
+core.set_setting = function(k, v) W.order[#W.order + 1] = "set"; if k == "autos.auto_login.char_index" then W.idx = v end; return true end
+core.logout = function() W.order[#W.order + 1] = "logout"; W.lo_t = W.clock; return true end""")
+g.run(18)
+order = list(g.W.order.values())
+sw = order.index("switch:워커") if "switch:워커" in order else 99
+lo = order.index("logout") if "logout" in order else -1
+check(sw < lo and "set" in order[sw:lo] and "save:autos.auto_login.char_index" in order[sw:lo] and order.count("logout") == 1
+      and g.W.lo_t - g.W.sw_t >= 5000 and g.W.idx == 6,
+      f"field, next character: 워커 profile first, 5 s, slot parked + saved, then ONE logout ({order[:8]}, {(g.W.lo_t or 0) - (g.W.sw_t or 0)} ms)")
+# the login screen with the farming profile still on: the home profile first, then the character is made
+g = Game(cmd={"action": "level", "needCreate": True, "class": "어쌔신", "profile": "어쌔신", "charName": None, "target": 15})
+g.lua.execute("W.stage = 1; W.reject = 0" + UI + """
+W.active = "어쌔신"; W.sws = {}
+core.profiles.list = function() return { {id=1,name="워커"}, {id=4,name="어쌔신"} } end
+core.profiles.get_active = function() return { id = 1, name = W.active } end
+core.profiles.switch = function(n) W.sws[#W.sws + 1] = n; W.active = n; return true end""")
+g.run(30)
+check(list(g.W.sws.values()) == ["워커"] and g.W.made is not None, f"login screen: 워커 profile first, then the character is made ({list(g.W.sws.values())}, made {g.W.made is not None})")
+# Create taken, but the game leaves character select (back to the world / login page, whose page also has 2001-2003): nothing is
+# clicked there; the console says what was on screen
+g = Game(cmd={"action": "level", "needCreate": True, "class": "전사", "profile": "전사", "charName": None, "target": 15})
+g.lua.execute("W.stage = 1; W.reject = 0" + UI + """
+W.title_clicks = 0
+local base = core.game_ui.get_windows
+local function mk(id) return { get_id = function() return id end, is_enabled = function() return true end,
+  click = function() W.title_clicks = W.title_clicks + 1; return true end } end
+core.game_ui.get_windows = function()
+  if W.step == 4 then W.step = 1 end
+  if W.step == 1 then
+    return { { get_position = function() return { x = 112, y = 36 } end, get_size = function() return { width = 800, height = 600 } end,
+               get_kind = function() return "window" end, get_controls = function() return { mk(2001), mk(2002), mk(2003) } end } }
+  end
+  return base()
+end""")
+g.run(25)
+check(g.W.title_clicks == 0 and any("no creation screen 15 s after Create" in m for m in g.logs()),
+      f"left character select after Create: no click on another login page, the screen is logged (clicks {g.W.title_clicks})")
 raise SystemExit(0 if ns["ok_all"] else 1)

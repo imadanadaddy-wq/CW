@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Tower",
-    version = "0.9.7",
+    version = "0.9.8",
     author = "VXNQR",
     description = "Control tower: reads / edits Violet profiles for the dashboard, reports its position. It never follows close / switch / level commands.",
     load = true,
@@ -20,6 +20,11 @@ local CREATE_MODE   = "click"                             -- "click": this scrip
                                                          -- (in Classic World it kept making characters until the slots were full)
 -- stats per job: the main stat goes 4 -> 12, the second 4 -> 5, the other two stay 4 (sum 25). 0 STR, 1 DEX, 2 INT, 3 LUK
 local STAT_PLAN     = { ["전사"] = { 0, 1 }, ["씨프"] = { 3, 1 }, ["어쌔신"] = { 3, 1 }, ["궁수"] = { 1, 0 } }
+local HOME_PROFILE  = "워커"                              -- the settings profile for everything off the field (login screens, character creation, logout):
+                                                         -- Auto Login on, no farming script. A logout goes out only from it, a moment after the switch, so
+                                                         -- the farming script has stopped (a logout while it talked to an NPC took the game down, 21 run #2).
+                                                         -- Not found: the profile the game was launched with; neither: the logout goes out as it is.
+local SETTLE_MS     = 5000                               -- after the switch to that profile: this long before the logout
 local PROFILE_GRACE_MS = 60000                            -- a job profile that cannot be found is waited for this long before the dashboard is told
 local HEARTBEAT_MS  = 5000
 local HELLO_MS      = 60000
@@ -753,9 +758,58 @@ local function park_login_slot()
     if ok and cur == want then return true end
     if due("park", 3000) then
         local ok2, res = pcall(core.set_setting, "autos.auto_login.char_index", want)
-        log("Auto Login character slot -> " .. tostring(want) .. " (empty slot: the worker picks the character) " .. tostring(ok2 and res))
+        -- saved into the active profile too (that one key only): a game started fresh with this profile must not log an old character in
+        local saved = ok2 and res and core.profiles.save and select(2, pcall(core.profiles.save, { keys = { "autos.auto_login.char_index" } }))
+        log("Auto Login character slot -> " .. tostring(want) .. " (empty slot: the worker picks the character) " .. tostring(ok2 and res) ..
+            ", saved in the profile " .. tostring(saved))
     end
     return false
+end
+
+-- The settings profile for the login screens and the logout (HOME_PROFILE, else the one the game was launched with); nil: none found.
+local function home_profile()
+    if HOME_PROFILE and HOME_PROFILE ~= "" then
+        local p = find_profile(HOME_PROFILE)
+        if p then return p end
+    end
+    local okc, gp = pcall(function() return core.game_profiles and core.game_profiles.get_current and core.game_profiles.get_current() end)
+    local sid = okc and type(gp) == "table" and gp.settings_profile_id or nil
+    if sid then
+        for _, p in ipairs(core.profiles.list() or {}) do
+            if p.id == sid then return p.name end
+        end
+    end
+    return nil
+end
+
+local function on_profile(name)
+    local ap = core.profiles.get_active()
+    return ap ~= nil and same_name(ap.name, name)
+end
+
+-- Out of the field, the safe way: the home profile first (the farming script stops; this script restarts with it), SETTLE_MS on it,
+-- Auto Login parked (and saved), then ONE logout; another only if the game is still in the field 20 s later.
+local function safe_logout(why)
+    local home = home_profile()
+    if home and not on_profile(home) then
+        st.home_seen = nil
+        if due("home_sw", 15000) then
+            local ok = core.profiles.switch(home)
+            log("field: " .. why .. ": settings profile " .. home .. " first (the farming script stops before the logout) " .. tostring(ok))
+        end
+        return
+    end
+    if not home then
+        log_once("no_home", "no '" .. tostring(HOME_PROFILE) .. "' settings profile: logging out with the farming script still on", 60000)
+    else
+        st.home_seen = st.home_seen or now_ms()
+        if now_ms() - st.home_seen < SETTLE_MS then return end
+    end
+    if not park_login_slot() then return end
+    if due("logout", 20000) then
+        log("field: " .. why .. ": logging out")
+        pcall(core.logout)
+    end
 end
 
 -- true when the settings profile `want` is the active one. Otherwise switches to it (the script restarts with the profile: every
@@ -945,6 +999,21 @@ local function press_box_ok(box, bh)           -- the box's OK: Enter (its contr
     return "enter"
 end
 
+local function any_box()
+    if not (core.game_ui and core.game_ui.get_windows) then return nil end
+    local okw, ws = pcall(core.game_ui.get_windows)
+    if not okw or type(ws) ~= "table" then return nil end
+    for _, w in ipairs(ws) do
+        local okk, k = pcall(function() return w:get_kind() end)
+        local oks, sz = pcall(function() return w:get_size() end)
+        if okk and (k == "dialog" or k == "message_box") and oks and type(sz) == "table"
+            and sz.width >= 150 and sz.width <= 520 and sz.height >= 80 and sz.height <= 420 then
+            return w, sz
+        end
+    end
+    return nil
+end
+
 local function cc_reset(why)
     if why then log("create: " .. why) end
     st.cc = nil
@@ -991,6 +1060,7 @@ local function click_create(cmd, step, n)
     local plan = STAT_PLAN[cmd.class or ""] or { 0, 1 }
 
     if cc.phase == "select" then
+        if type(n) ~= "number" then return end                -- character select only (another login page also has 2001-2003)
         local _, have = find_page({ 2001, 2002, 2003 })
         if not have then return end
         if click(have[2002]) then cc.phase, cc.t = "form", t end
@@ -1000,7 +1070,12 @@ local function click_create(cmd, step, n)
     local page, have = find_page({ 5000, 2000, 4000, 4001, 4006, 4007 })
     if cc.phase == "form" then
         if not page then
-            if t - cc.t > 15000 then cc.phase, cc.t = "select", t end   -- the click did not take: press Create again
+            if t - cc.t > 15000 then                                 -- the click did not take: press Create again (at character select)
+                local box, bsz = any_box()
+                log("create: no creation screen 15 s after Create (step " .. tostring(step) .. ", characters " .. tostring(n) ..
+                    (box and (", a " .. tostring(bsz.width) .. "x" .. tostring(bsz.height) .. " box open") or ", no box") .. ")")
+                cc.phase, cc.t = "select", t
+            end
             return
         end
         cc.phase, cc.t = "down", t
@@ -1129,21 +1204,6 @@ end
 -- switch_character does not get through Classic's character select: "Select a character" (2001) opens a pick box (check boxes +
 -- OK 2001 / Cancel 2000) that is answered with Enter like every box after it. The character goes to the front first, so the
 -- box's default (the first one) is it.
-local function any_box()
-    if not (core.game_ui and core.game_ui.get_windows) then return nil end
-    local okw, ws = pcall(core.game_ui.get_windows)
-    if not okw or type(ws) ~= "table" then return nil end
-    for _, w in ipairs(ws) do
-        local okk, k = pcall(function() return w:get_kind() end)
-        local oks, sz = pcall(function() return w:get_size() end)
-        if okk and (k == "dialog" or k == "message_box") and oks and type(sz) == "table"
-            and sz.width >= 150 and sz.width <= 520 and sz.height >= 80 and sz.height <= 420 then
-            return w, sz
-        end
-    end
-    return nil
-end
-
 local function click_login(cmd, n)
     local t = now_ms()
     local lg = st.lg
@@ -1178,6 +1238,7 @@ local function click_login(cmd, n)
         return
     end
     if lg.phase == "select" then
+        if type(n) ~= "number" then return end                -- character select only
         local _, have = find_page({ 2001, 2002, 2003 })
         if have and enabled(have[2001]) and click(have[2001]) then
             lg.phase, lg.t = "answer", t
@@ -1216,6 +1277,15 @@ end
 
 local function play_login(cmd)
     local step = core.login.get_step()
+    if CREATE_MODE == "click" and not st.cc and not st.lg then   -- the login screens belong to the home profile (Auto Login on, no farming)
+        local home = home_profile()
+        if home and not on_profile(home) then
+            if due("home_sw", 15000) then
+                log("login screen: settings profile " .. home .. " (Auto Login on, slot parked, no farming script) " .. tostring(core.profiles.switch(home)))
+            end
+            return
+        end
+    end
     if step == 1 and type(core.get_setting) == "function" then
         local ok, on = pcall(core.get_setting, "autos.auto_login.enabled")
         if ok and on == false then log_once("al_off", "Auto Login is off: turn it on in this settings profile (it picks the world and channel)", 120000) end
@@ -1316,7 +1386,8 @@ local function play_field(cmd)
     if cmd.action == "level" and cmd.needCreate then
         -- next character: its CREATION profile goes on HERE (in the field Auto Login does nothing while the script restarts), Auto Login
         -- is parked on an empty slot so it cannot log the old character back in, then log out to character select and create
-        if CREATE_MODE ~= "click" and not job_profile_ready(cmd.createProfile or cmd.profile) then return end   -- clicks set the stats themselves
+        if CREATE_MODE == "click" then safe_logout("next character"); return end   -- clicks set the stats themselves: no creation profile
+        if not job_profile_ready(cmd.createProfile or cmd.profile) then return end
         if not park_login_slot() then return end
         if due("logout", RETRY_MS) then core.logout() end
         return
@@ -1324,7 +1395,7 @@ local function play_field(cmd)
     st.lg = nil
     if cmd.charName and cmd.charName ~= "" and not same_name(name, cmd.charName) then
         if LOGIN_BY_CLICKS then                              -- another character: to character select, it is logged in from there
-            if park_login_slot() and due("logout_sw", RETRY_MS) then core.logout() end
+            safe_logout("in the game as " .. tostring(name) .. ", wanted " .. tostring(cmd.charName))
         elseif due("switch_char", RETRY_MS) then core.login.switch_character(cmd.charName) end
         return
     end
@@ -1654,7 +1725,10 @@ local function act(stage)
                 return "stage=" .. tostring(st.stage_names[stage] or stage) .. " step=" .. tostring(core.login.get_step()) ..
                     " empty=" .. tostring(core.login.get_empty_slot_count()) .. " chars=" .. tostring(core.login.get_char_count()) ..
                     " needCreate=" .. tostring(cmd.needCreate) .. " autochar=" .. tostring(as and as.request or "n/a") .. " ambient=" .. tostring(as and as.enabled) ..
-                    " state=" .. tostring(st.create_state) .. " cc=" .. tostring(st.cc and st.cc.phase)
+                    " state=" .. tostring(st.create_state) .. " cc=" .. tostring(st.cc and st.cc.phase) ..
+                    " profile=" .. tostring((core.profiles.get_active() or {}).name) ..
+                    " autologin=" .. tostring(type(core.get_setting) == "function" and select(2, pcall(core.get_setting, "autos.auto_login.enabled"))) ..
+                    "/" .. tostring(type(core.get_setting) == "function" and select(2, pcall(core.get_setting, "autos.auto_login.char_index")))
             end)
             log("login: " .. tostring(info))
         end
