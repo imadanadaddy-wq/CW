@@ -21,6 +21,8 @@ check(not g.calls(), "tower: an allow list in the reply (an old server) sets no 
 hello = [b for b in g.bodies() if "profiles" in b]
 check(hello and all("classes" not in b for b in hello), "the hello carries no class list (the jobs are the server's own four)")
 
+SRC_CLICK = ns["SRC"]
+ns["SRC"] = ns["SRC"].replace('local CREATE_MODE   = "click"', 'local CREATE_MODE   = "autochar"', 1)     # Violet's Auto Char path
 # character creation: no class is passed to Violet's Auto Char (Classic: a new character is a Beginner)
 g = Game(cmd={"action": "level", "needCreate": True, "class": "어쌔신", "profile": "어쌔신", "charName": None, "target": 15})
 g.lua.execute("""
@@ -150,4 +152,92 @@ check(qs and qs[-1] == {"1001": 2, "1002": 1}, f"quest states are reported for t
 g = Game(cmd={"action": "level", "needCreate": False, "class": "궁수", "profile": "궁수", "charName": "Kim", "target": 15, "quests": []})
 g.run(12)
 check(not any("quests" in b for b in g.beats()), "no quest ids: no quest part in the report")
+
+# ---- creation by clicks (Classic World login screens, ids as the ui_dump showed them)
+ns["SRC"] = SRC_CLICK
+UI = r"""
+W.step = 3; W.chars = 0; W.stats = {10, 6, 5, 4}; W.pool = 0; W.box = nil; W.made = nil; W.checks = 0; W.reject = W.reject or 1
+W.ac_cancel = 0; W.ac_created = 0
+core.autochar.create = function() W.ac_created = W.ac_created + 1; return true end
+core.autochar.cancel = function() W.ac_cancel = W.ac_cancel + 1; W.acreq = "none"; return true end
+core.autochar.get_status = function() return { request = W.acreq or "none", enabled = false } end
+core.login.get_step = function() return W.step end
+core.login.get_char_count = function() if W.step == 3 then return W.chars end; return nil end
+core.login.get_empty_slot_count = function() if W.step == 3 then return 3 - W.chars end; return nil end
+local function C(id, en, on, extra)
+  local c = { id = id }
+  function c:get_id() return self.id end
+  function c:is_enabled() return en() end
+  function c:is_visible() return true end
+  function c:click() if not en() then return false, "disabled" end; on(); return true end
+  if extra then for k, v in pairs(extra) do c[k] = v end end
+  return c
+end
+local function Win(x, y, w, h, kind, ctls, extra)
+  local o = { ctls = ctls }
+  function o:get_position() return { x = x, y = y } end
+  function o:get_size() return { width = w, height = h } end
+  function o:get_kind() return kind end
+  function o:get_controls() return self.ctls end
+  if extra then for k, v in pairs(extra) do o[k] = v end end
+  return o
+end
+local T = function() return true end
+local name_box = { text = "" }
+core.game_ui = { get_windows = function()
+  local ws = {}
+  -- a page of the same scene off screen (must never be used)
+  ws[#ws + 1] = Win(112, -779, 800, 600, "window", { C(2002, T, function() W.offscreen_click = true end), C(2001, T, T), C(2003, T, T) })
+  if W.step == 3 then
+    ws[#ws + 1] = Win(112, 36, 800, 600, "window", { C(2001, function() return W.chars > 0 end, T), C(2002, T, function() W.step = 4; W.stats = {10, 6, 5, 4}; W.pool = 0 end), C(2003, T, T) })
+  elseif W.step == 4 then
+    local cs = {
+      C(5000, T, T, { set_text = function(self, v) name_box.text = v; return true end, get_text = function(self) return name_box.text end }),
+      C(2000, T, function() W.checks = W.checks + 1; if W.checks <= W.reject then W.box = "taken" else W.box = "avail" end end),
+      C(2001, T, T), C(2002, T, T) }
+    for i = 0, 3 do
+      cs[#cs + 1] = C(4000 + 2 * i, function() return W.stats[i + 1] > 4 end, function() W.stats[i + 1] = W.stats[i + 1] - 1; W.pool = W.pool + 1 end)
+      cs[#cs + 1] = C(4001 + 2 * i, function() return W.pool > 0 and W.stats[i + 1] < 13 end, function() W.stats[i + 1] = W.stats[i + 1] + 1; W.pool = W.pool - 1 end)
+    end
+    ws[#ws + 1] = Win(112, 36, 800, 600, "window", cs)
+    if W.box == "taken" then
+      ws[#ws + 1] = Win(388, 289, 249, 142, "dialog", {}, { press_key = function(self, k) if k == 13 then W.box = nil end; return true end, click_at = function() W.box = nil; return true end })
+    elseif W.box == "avail" then
+      ws[#ws + 1] = Win(386, 268, 251, 144, "dialog", { C(1000, T, function() W.box = nil; W.made = { name = name_box.text, s = { W.stats[1], W.stats[2], W.stats[3], W.stats[4] } }; W.chars = W.chars + 1; W.step = 3 end), C(1001, T, T) })
+    end
+  end
+  return ws
+end }
+"""
+g = Game(cmd={"action": "level", "needCreate": True, "class": "궁수", "profile": "궁수", "createProfile": "생성-궁수", "charName": None, "target": 15})
+g.lua.execute("W.stage = 1; W.acreq = 'pending'" + UI)
+g.run(40)
+made = g.W.made
+rep = [b for b in g.bodies() if b.get("event") == "char_created"]
+check(made is not None and list(made.s.values()) == [5, 12, 4, 4] and g.W.checks == 2,
+      f"clicks, 궁수: Create -> stats STR 5 / DEX 12 / INT 4 / LUK 4 -> a taken name is closed and another tried -> OK ({dict(made.s) if made else None}, checks {g.W.checks})")
+check(rep and rep[0].get("charName") == made.name and 4 <= len(made.name) <= 10, f"clicks: char_created carries the typed name ({made.name if made else None})")
+check(g.W.ac_cancel >= 1 and g.W.ac_created == 0 and not g.W.offscreen_click, "clicks: Violet's own Auto Char run is cancelled and never started; off-screen pages are never clicked")
+for job, want in (("전사", [12, 5, 4, 4]), ("어쌔신", [4, 5, 4, 12])):
+    g = Game(cmd={"action": "level", "needCreate": True, "class": job, "profile": job, "charName": None, "target": 15})
+    g.lua.execute("W.stage = 1; W.reject = 0" + UI)
+    g.run(30)
+    check(g.W.made is not None and list(g.W.made.s.values()) == want, f"clicks, {job}: stats {list(g.W.made.s.values()) if g.W.made else None}")
+# no slot left: nothing is clicked, the server hears no_slot
+g = Game(cmd={"action": "level", "needCreate": True, "class": "궁수", "profile": "궁수", "charName": None, "target": 15})
+g.lua.execute("W.stage = 1" + UI + "\nW.chars = 3")
+g.run(10)
+err = [b for b in g.bodies() if b.get("event") == "error"]
+check(g.W.step == 3 and err and err[0].get("code") == "no_slot", "clicks: all slots used -> no_slot, nothing clicked")
+# after a run in the field (click mode): no profile switch, Auto Login parked, then logout
+g = Game(cmd={"action": "level", "needCreate": True, "class": "궁수", "profile": "궁수", "createProfile": "생성-DEX", "charName": None, "target": 15})
+g.lua.execute("""W.stage = 2; W.order = {}; W.idx = 0
+core.profiles.switch = function(n) W.order[#W.order + 1] = "switch:" .. n; return true end
+core.get_setting = function(k) if k == "autos.auto_login.char_index" then return W.idx end; return true end
+core.set_setting = function(k, v) W.order[#W.order + 1] = "set"; if k == "autos.auto_login.char_index" then W.idx = v end; return true end
+core.logout = function() W.order[#W.order + 1] = "logout"; return true end""")
+g.run(15)
+order = list(g.W.order.values())
+check("logout" in order and not any(x.startswith("switch") for x in order) and order.index("set") < order.index("logout"),
+      f"clicks, field: parked then logout, no profile switch for the creation ({order[:4]})")
 raise SystemExit(0 if ns["ok_all"] else 1)
