@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Tower",
-    version = "0.7.4",
+    version = "0.7.5",
     author = "VXNQR",
     description = "Control tower: reads / edits Violet profiles for the dashboard, reports its position. It never follows close / switch / level commands.",
     load = true,
@@ -11,6 +11,9 @@ plugin = {
 local SERVER        = "https://hcw.up.railway.app"        -- the CW dashboard (Railway); http://127.0.0.1:8787 when run locally
 local TOKEN         = "PASTE_PROXYCHECK_TOKEN"            -- same value as the PROXYCHECK_TOKEN service variable
 local PC_ID         = 1                                   -- the PC number of the MAIN computer (1..999, not 0). One tower for all PCs. Same number as "PC" in the dashboard's profile creation.
+local PROFILE_FIRST = false                               -- true: the job's settings profile is switched on BEFORE the character is made, so its Auto Char stat
+                                                         -- target is used (every job profile must have Farm Worker switched on: the script restarts on each switch).
+                                                         -- false: the character is made with the active profile, the job profile goes on after it exists
 local HEARTBEAT_MS  = 5000
 local HELLO_MS      = 60000
 local HTTP_TIMEOUT  = 15000
@@ -747,7 +750,7 @@ local function create_flow(cmd)
         else
             -- Auto Char takes the stat target, the job and the look from the ACTIVE settings profile, so the character's job profile
             -- goes on BEFORE the character is made (otherwise the previous character's profile decides how this one is built).
-            local want = cmd.profile
+            local want = PROFILE_FIRST and cmd.profile or nil
             if want then
                 local ap = core.profiles.get_active()
                 if not ap or not same_name(ap.name, want) then
