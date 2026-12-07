@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Controller",
-    version = "0.9.2",
+    version = "0.9.3",
     author = "VXNQR",
     description = "Account cycle controller: create char, job profile, level to target, WAIT, switch account. Reports to the local dashboard.",
     load = true,
@@ -911,6 +911,48 @@ local function click(c)
     return ok and done
 end
 
+-- A question box of the login screens takes no click from core.game_ui ("a dialog box is waiting for an answer", even for its own
+-- OK): it gets a real mouse click instead, as the game's window would from the mouse - WM_MOUSEMOVE + WM_LBUTTONDOWN, then
+-- WM_LBUTTONUP on a later tick, at the button's spot (client coordinates, the same ones get_position gives).
+local function ctl_center(c)
+    local okp, p = pcall(function() return c:get_position() end)
+    local oks, z = pcall(function() return c:get_size() end)
+    if okp and type(p) == "table" and oks and type(z) == "table" then return p.x + math.floor(z.width / 2), p.y + math.floor(z.height / 2) end
+    return nil
+end
+
+local function mouse_click(x, y)              -- queues it; click_create sends it over two ticks
+    if not (core.input and core.input.call_wndproc) or not x or not y then return false end
+    st.cc.mouse = { x = math.floor(x), y = math.floor(y) }
+    return true
+end
+
+local function mouse_step(t)                  -- true while a mouse click is being sent
+    local m = st.cc and st.cc.mouse
+    if not m then return false end
+    local lp = (m.y % 65536) * 65536 + (m.x % 65536)
+    if not m.down then
+        pcall(core.input.call_wndproc, 0x0200, 0, lp)       -- WM_MOUSEMOVE
+        pcall(core.input.call_wndproc, 0x0201, 1, lp)       -- WM_LBUTTONDOWN (MK_LBUTTON)
+        m.down = t
+        return true
+    end
+    if t - m.down < 80 then return true end
+    pcall(core.input.call_wndproc, 0x0202, 0, lp)           -- WM_LBUTTONUP
+    st.cc.mouse = nil
+    st.cc.t = t
+    return true
+end
+
+local function press_box_ok(box, bh)           -- the box's OK: its control, else the mouse on it
+    if bh[1000] and click(bh[1000]) then return "click" end
+    if bh[1000] then
+        local x, y = ctl_center(bh[1000])
+        if mouse_click(x, y) then return "mouse" end
+    end
+    return nil
+end
+
 local function cc_reset(why)
     if why then log("create: " .. why) end
     st.cc = nil
@@ -923,6 +965,7 @@ local function click_create(cmd, step, n)
         if due("created_report", 3000) then report({ event = "char_created", charName = cc.name, class = cmd.class }) end
         return
     end
+    if cc and mouse_step(t) then return end
     if cc and t - cc.t < CLICK_GAP_MS then return end
     if not cc then
         if type(n) ~= "number" then return end              -- starts at character select only
@@ -1048,9 +1091,9 @@ local function click_create(cmd, step, n)
             cc.box_at = cc.box_at or t
             if t - cc.box_at < 800 then return end           -- a box gets its buttons a moment after it opens: decide after that
             if bh[1000] then                                 -- "available - create this character?" -> OK (in either phase)
-                click(bh[1000])
+                local how = press_box_ok(box, bh)
                 cc.phase, cc.t, cc.box_at = "wait_done", t, nil
-                log("create: name available -> OK")
+                log("create: name available -> OK (" .. tostring(how) .. ")")
                 return
             end
             -- no buttons: "already in use" / "cannot use". Enter, then its OK by position, then try another name
@@ -1060,9 +1103,12 @@ local function click_create(cmd, step, n)
                 log("create: name " .. tostring(cc.name) .. " refused")
             elseif t - cc.t > 1000 then
                 cc.closes = (cc.closes or 0) + 1
-                local spots = { { 110, 91 }, { 124, 118 }, { 95, 119 }, { 124, 100 } }
+                local spots = { { 110, 91 }, { 124, 118 }, { 110, 100 }, { 124, 91 } }   -- its OK (by hand: 110, 91 from its corner)
                 local p = spots[(cc.closes - 1) % #spots + 1]
-                pcall(function() return box:click_at(p[1], p[2]) end)
+                local okp, bp = pcall(function() return box:get_position() end)
+                if not (okp and type(bp) == "table" and mouse_click(bp.x + p[1], bp.y + p[2])) then
+                    pcall(function() return box:click_at(p[1], p[2]) end)
+                end
                 cc.t = t
             end
             return
@@ -1079,7 +1125,7 @@ local function click_create(cmd, step, n)
     if cc.phase == "wait_done" then
         local box, bh = find_box()
         if box and bh[1000] then
-            if t - cc.t > 2500 then click(bh[1000]); cc.t = t; cc.oks = cc.oks + 1 end
+            if t - cc.t > 2500 then press_box_ok(box, bh); cc.t = t; cc.oks = cc.oks + 1 end
         elseif t - cc.t > 4000 then                          -- the box closed but no character: the big OK once more
             cc.oks = cc.oks + 1
             if cc.oks > 4 then cc.phase, cc.t = "name", t; return end
