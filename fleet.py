@@ -80,7 +80,7 @@ GATHER_CTL = 3                 # controllers from this version on know the `gath
 BOOT_GRACE_MS = 5 * 60_000     # after a server start, games without a seat are left alone this long (time to switch 수동 시험 back on)
 HOLD_CTL = 7                   # controllers from this version on report their meso and their bag (보유 현황)
 NAMES_CTL = 8                  # ... and from this one they also count the items the server lists by NAME, and send an equip's option lines
-HOLD_MAX_MIN = 60             # 수동 시험: the longest the server may be told not to close games (it ends by itself)
+HOLD_MAX_MIN = 360            # 수동 시험: the longest the server may be told not to close games (it ends by itself)
 EXTRA_CTL = 11                 # controllers from this version on also list the profiles past Violet's 512 cut (tower, v0.7.2)
 SHOP_CTL = 10                  # controllers from this version on know `shopxfer` (메소 이전: the worker buys from the tower's FM shop)
 XFER_CTL = 5                   # controllers from this version on know the `dropxfer` action; they also report x / y, and a tower loots when told to
@@ -1964,8 +1964,9 @@ class Fleet:
         return out
 
     def hold_set(self, body: dict) -> dict:
-        """수동 시험: for some minutes no game is told to close for not_seated / off_shift / daily_cap (a game started by hand to
-        try a script stays on). Memory only and it ends by itself: rotation needs those closes. The mass-ban stop still closes."""
+        """수동 시험: for some minutes no game is told to close (not_seated / off_shift / daily_cap / an ERROR account: a game started
+        by hand to try a script stays on), and a seated account plays even off its turn. Ends by itself: rotation needs those closes.
+        The mass-ban stop still closes."""
         m = self._whole(body.get("minutes"), 0, HOLD_MAX_MIN)
         if m is None:
             return {"error": "bad minutes"}
@@ -2951,6 +2952,8 @@ class Fleet:
             a["activity"] = "idle"
             return self._leave(aid, pc, reason="not_seated")
         now = self._now()
+        if win is None and self._hold_left(now):        # 수동 시험: a seated account plays even when it is not its turn (no close)
+            win = {"start": now, "end": now + self._hold_left(now)}
         if win is None:
             if a["activity"] == "resting":
                 a["activity"] = "idle"

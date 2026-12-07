@@ -136,7 +136,7 @@ class ManualHold(unittest.TestCase):
     def test_off_and_bad_values_and_the_mass_stop_still_closes(self):
         farm, fl, clock, _ = make()
         w = {"current": 109, "stage": "LOGIN", "classes": ["Hero"], "ctl": 4, "role": "worker"}
-        for bad in (61, -1, "x", True, None):
+        for bad in (361, -1, "x", True, None):
             self.assertEqual(fl.hold_set({"minutes": bad}), {"error": "bad minutes"})
         fl.hold_set({"minutes": 30})
         fl.f["halt"]["on"] = True
