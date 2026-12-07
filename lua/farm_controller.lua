@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Controller",
-    version = "0.9.8",
+    version = "0.9.9",
     author = "VXNQR",
     description = "Account cycle controller: create char, job profile, level to target, WAIT, switch account. Reports to the local dashboard.",
     load = true,
@@ -211,6 +211,8 @@ local st = {
     g = nil,                               -- 집결 in progress: { id, ch, map, state, why, ch_tries, ch_next, rush_tries, rush_at, failed }
     x = nil,                               -- drop transfer in progress: { id, state, why, n, drops, tx, total0, done }
     loot_until = 0,                        -- tower: pick up what lies nearby until then (set by the server's reply while a drop transfer runs)
+    wrong = {},                            -- character (lower case) -> logins that landed on another character (the next try uses the next way)
+    ways = {},                             -- character (lower case) -> the ways to select it at character select, in the order they are tried
 }
 
 -- Script timers run on the WALL clock (core.get_system_time().epoch, ms). The game's own update time (core.get_update_time) is not
@@ -1227,7 +1229,70 @@ local function click_login(cmd, n)
         for _, c in ipairs(core.login.get_characters() or {}) do
             if type(c) == "table" and same_name(c.name, cmd.charName) then target = c end
         end
-        if target and target.index ~= 0 and (lg.moves or 0) < 3 then
+        -- "Select a character" logs in the character the GAME has selected (after a logout: the one that just played), not the first
+        -- one (21 run #3 kept landing on the third character). Ways to get the right one selected, the next one after each wrong
+        -- login (st.wrong): the page's own character list (list:select moves the selection like the arrow keys), "to the front" when
+        -- it is not first already (it worked for the new characters), Violet's switch_character (its boxes get Enter below). All used
+        -- up: no more tries (login_failed), so it never loops. The order is fixed per character until it is logged in.
+        local page = find_page({ 2001, 2002, 2003 })
+        local okl, list = pcall(function() return page and page:get_list() end)
+        list = okl and list or nil
+        local key = string.lower(tostring(cmd.charName))
+        if not st.ways[key] then
+            local w, moves = {}, target and target.index ~= 0
+            if list then w[#w + 1] = "list" end
+            if moves then w[#w + 1] = "front" end
+            w[#w + 1] = "switch"
+            if not moves then w[#w + 1] = "front" end
+            st.ways[key] = w
+        end
+        local wrong = st.wrong[key] or 0
+        lg.way = lg.way or st.ways[key][wrong + 1]
+        if not lg.said then
+            lg.said = true
+            local okc, cnt = pcall(function() return list and list:get_count() end)
+            local oks, sel = pcall(function() return list and list:get_selected() end)
+            log("login: " .. tostring(cmd.charName) .. " at place " .. tostring(target and target.index) .. " of " .. tostring(n) ..
+                "; the page's list " .. (list and ("count " .. tostring(okc and cnt) .. ", selected " .. tostring(oks and sel)) or "none") ..
+                "; wrong logins so far " .. tostring(wrong) .. " -> way " .. tostring(lg.way))
+        end
+        if not lg.way then
+            if due("login_stuck", 60000) then
+                report_error("login_failed", "logged in as another character " .. tostring(wrong) .. " times instead of " .. tostring(cmd.charName) .. ": stopped")
+            end
+            return
+        end
+        if not target then lg.phase, lg.t = "select", t; return end
+        if lg.way == "list" then
+            local oks, sel = pcall(function() return list and list:get_selected() end)
+            if oks and sel == target.index then
+                log("login: " .. tostring(cmd.charName) .. " is selected (list " .. tostring(sel) .. ")")
+                lg.phase, lg.t = "select", t
+                return
+            end
+            if not lg.listed then
+                lg.listed = t
+                local ok, r, e = pcall(function() return list:select(target.index) end)
+                log("login: list select " .. tostring(sel) .. " -> " .. tostring(target.index) .. ": " .. tostring(ok and r) .. ((ok and e) and (" " .. tostring(e)) or (not ok and (" " .. tostring(r)) or "")))
+            elseif t - lg.listed > 3000 then                  -- it did not move: the next way, right away
+                log("login: the list selection did not move (" .. tostring(sel) .. "): the next way")
+                st.wrong[key] = wrong + 1
+                st.lg = nil
+            end
+            return
+        end
+        if lg.way == "switch" then
+            if not lg.switched then
+                lg.switched = true
+                local ok, r, e = pcall(core.login.switch_character, target.name)
+                log("login: switch_character " .. tostring(target.name) .. ": " .. tostring(ok and r) .. ((ok and e) and (" " .. tostring(e)) or ""))
+                lg.phase, lg.t = "answer", t                      -- Violet logs in; the boxes on the way get Enter
+                return
+            end
+            lg.phase, lg.t = "select", t
+            return
+        end
+        if target.index ~= 0 and (lg.moves or 0) < 3 then
             if t - (lg.moved or -1e9) > 3000 then
                 pcall(core.login.move_character_to_front, target)
                 lg.moved, lg.moves = t, (lg.moves or 0) + 1
@@ -1235,7 +1300,6 @@ local function click_login(cmd, n)
             end
             return
         end
-        lg.pick = target and target.index or 0                -- (if it would not move: its check box in the pick box is ticked)
         lg.phase, lg.t = "select", t
         return
     end
@@ -1253,12 +1317,6 @@ local function click_login(cmd, n)
     if lg.phase == "answer" then                         -- every box on the way in (pick, confirm, notice) gets Enter
         local box, sz = any_box()
         if box then
-            if (lg.pick or 0) > 0 and not lg.picked then       -- the pick box: tick the character's own check box (3000 + its place)
-                lg.picked = true
-                local hv = ctl_map(box)
-                local cb = hv[3000 + lg.pick]
-                if cb then pcall(function() return cb:set_checked(true) end) end
-            end
             if t - lg.t >= 1000 then
                 if lg.enters >= 8 then st.lg = nil; report_error("login_failed", "boxes kept coming after Select a character"); return end
                 lg.enters = lg.enters + 1
@@ -1396,11 +1454,18 @@ local function play_field(cmd)
     end
     st.lg = nil
     if cmd.charName and cmd.charName ~= "" and not same_name(name, cmd.charName) then
+        if LOGIN_BY_CLICKS and not st.wrong_seen then        -- this script's login landed on another character: the next try another way
+            st.wrong_seen = true
+            local k = string.lower(tostring(cmd.charName))
+            st.wrong[k] = (st.wrong[k] or 0) + 1
+            log("login landed on " .. tostring(name) .. " instead of " .. tostring(cmd.charName) .. " (" .. tostring(st.wrong[k]) .. ")")
+        end
         if LOGIN_BY_CLICKS then                              -- another character: to character select, it is logged in from there
             safe_logout("in the game as " .. tostring(name) .. ", wanted " .. tostring(cmd.charName))
         elseif due("switch_char", RETRY_MS) then core.login.switch_character(cmd.charName) end
         return
     end
+    if cmd.charName then st.wrong[string.lower(tostring(cmd.charName))], st.ways[string.lower(tostring(cmd.charName))] = nil, nil end
     if st.created_name or st.create_state then
         st.created_name, st.create_state = nil, nil
         core.autochar.cancel()
@@ -1720,7 +1785,7 @@ local function act(stage)
         do_switch(cmd)
     elseif a == "level" or a == "rest" then
         park_login_slot()
-        if stage == core.stage.LOGIN then st.field_since, st.field_enters, st.field_keyup = nil, 0, nil end
+        if stage == core.stage.LOGIN then st.field_since, st.field_enters, st.field_keyup, st.wrong_seen = nil, 0, nil, nil end
         if (stage ~= core.stage.FIELD) and due("stage_diag", 15000) then      -- why nothing happens at the login screen: one line per 15 s
             local okd, info = pcall(function()
                 local as = core.autochar and core.autochar.get_status and core.autochar.get_status() or nil
