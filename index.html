@@ -622,6 +622,7 @@
           <label class="fkv" style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="cut-lock" checked> 합계를 목표에 맞추기</label>
           <button type="button" class="go" id="cut-copy">고른 것 복사</button>
           <button type="button" id="cut-rest">남은 것 복사</button>
+          <button type="button" id="cut-dl" title="고른 줄과 남은 줄을 각각 TXT 파일로 저장해요">TXT로 저장 (고른 것 + 남은 것)</button>
           <button type="button" id="cut-use" title="고른 줄을 위의 계정 붙여넣기 칸에 넣어요 (등록은 따로 눌러요)">고른 것을 붙여넣기 칸에</button>
         </div>
         <div class="fkv msg" id="cut-msg" role="status"></div>
@@ -2107,6 +2108,17 @@
       const v = Math.max(0, Math.min(target, parseInt(a.value, 10) || 0));
       a.value = v; b.value = target - v;
     },
+    save(arr, name) {                                // a plain .txt download, made in the browser
+      const a = document.createElement("a"), u = URL.createObjectURL(new Blob([arr.join("\r\n") + "\r\n"], {type: "text/plain;charset=utf-8"}));
+      a.href = u; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 2000);
+    },
+    saveBoth() {
+      const p = cut.pick();
+      if (!p.sel.length) return cut.show("저장할 줄이 없어요");
+      cut.save(p.sel, "고른것-" + p.sel.length + "줄.txt");
+      if (p.rest.length) setTimeout(() => cut.save(p.rest, "남은것-" + p.rest.length + "줄.txt"), 300);
+      cut.show("TXT 저장: 고른 것 " + p.sel.length + "줄" + (p.rest.length ? " + 남은 것 " + p.rest.length + "줄" : ""));
+    },
     async copy(arr, what) {
       if (!arr.length) return cut.show(what + "이 없어요");
       try { await navigator.clipboard.writeText(arr.join("\n")); cut.show(what + " " + arr.length + "줄을 복사했어요"); }
@@ -2120,6 +2132,7 @@
   $("cut-lock").addEventListener("change", () => { cut.fit("top"); cut.show(); });
   $("cut-copy").addEventListener("click", () => cut.copy(cut.pick().sel, "고른 것"));
   $("cut-rest").addEventListener("click", () => cut.copy(cut.pick().rest, "남은 것"));
+  $("cut-dl").addEventListener("click", () => cut.saveBoth());
   $("cut-use").addEventListener("click", () => { const s = cut.pick().sel; $("raw").value = s.join("\n"); cut.show("붙여넣기 칸에 " + s.length + "줄을 넣었어요"); });
   $("pxa-stop").addEventListener("click", async () => { try { await fleetPost("/api/fleet/pxapply", { action: "stop" }); fleetRefresh(true); } catch (e) { $("pxa-status").textContent = e.message; } });
   $("prov-stop").addEventListener("click", async () => { try { await fleetPost("/api/fleet/prov", { action: "stop" }); } catch (e) { $("prov-status").textContent = e.message; } });

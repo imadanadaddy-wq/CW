@@ -283,6 +283,11 @@ try:
         pg.click("#cut-use")
         got = pg.input_value("#raw").split("\n")
         check(len(got) == 8 and got[0].startswith("u0@") and got[4].startswith("u4@") and got[5].startswith("u18@") and got[7] == "u3@x.com:zz", "목록 나누기: the first 5 and the last 3 lines land in the paste box")
+        with pg.expect_download() as d1:
+            pg.click("#cut-dl")
+        dl1 = d1.value
+        txt1 = open(dl1.path(), encoding="utf-8").read().splitlines()
+        check(dl1.suggested_filename == "고른것-8줄.txt" and len(txt1) == 8 and txt1[0].startswith("u0@") and txt1[7] == "u3@x.com:zz", "목록 나누기: TXT download of the picked lines")
         pg.fill("#raw", ""); pg.fill("#cut-raw", "")
         pg.click('button[data-sub="profiles"]')
         n_hidden = pg.locator("#pm-rows tr").count()
