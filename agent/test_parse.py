@@ -80,3 +80,42 @@ dump["computers"].append({"name": "3", "online": True, "expected": 3, "profiles"
 bp = v.build_payload(dump)
 assert bp["complete"] is True and [p["name"] for p in bp["profiles"]] == ["a1", "a2", "a3"], bp      # the computer with the full count wins
 print("OK: English and Korean pages -> computers (with links), slots, profiles, proxy, Auto, on-PC badge, ban text, login check")
+
+# --proxy: Edit on the named card -> pick the proxy -> Save; the card then shows the address (native <select> and a custom list)
+EDIT_PAGE = """<body><div class=grid>
+<div class=card><div>1-1-A</div><small>a***@x.com</small><span class=px></span><div><button>Edit</button><button>Delete</button><button>Launch</button></div></div>
+<div class=card><div>1-1-B</div><small>b***@x.com</small><span class=px>9.9.9.9:10</span><div><button>Edit</button><button>Delete</button><button>Launch</button></div></div>
+</div><div id=host></div><script>
+let target = null;
+document.querySelectorAll('.card button').forEach((b) => { if (b.innerText === 'Edit') b.onclick = () => { target = b.closest('.card'); open_(); }; });
+function close_() { document.getElementById('host').innerHTML = ''; }
+function save(v) { target.querySelector('.px').innerText = v; close_(); }
+function open_() {
+  const h = document.getElementById('host');
+  if (window.CUSTOM) {
+    h.innerHTML = '<div role=dialog><label>Name</label><input value=x><div><span>Proxy</span><button id=trig aria-haspopup=listbox>None</button></div><div id=lst></div><button id=sv>Save</button><button>Cancel</button></div>';
+    let pick = '';
+    document.getElementById('trig').onclick = () => { document.getElementById('lst').innerHTML = '<div role=listbox><div role=option>None</div><div role=option>home (1.2.3.4:80)</div><div role=option>5.6.7.8:81</div></div>';
+      document.querySelectorAll('[role=option]').forEach((o) => o.onclick = () => { pick = (o.innerText.match(/[\\d.]+:\\d+/) || [''])[0]; document.getElementById('lst').innerHTML = ''; }); };
+    document.getElementById('sv').onclick = () => save(pick);
+  } else {
+    h.innerHTML = '<div role=dialog><label>Proxy</label><select id=s><option value=0>None</option><option value=7>1.2.3.4:80</option></select><button id=sv>Save</button></div>';
+    document.getElementById('sv').onclick = () => { const s = document.getElementById('s'); save(s.value === '7' ? '1.2.3.4:80' : ''); };
+  }
+}
+</script></body>"""
+with sync_playwright() as p:
+    b = p.chromium.launch(); pg = b.new_page()
+    v.time.sleep = lambda s: None
+    v.settle = lambda page: None
+    for custom in (False, True):
+        pg = b.new_page()                               # a fresh page: the mock's script declares its variables once
+        pg.set_content(EDIT_PAGE.replace("<script>", f"<script>window.CUSTOM = {str(custom).lower()};"))
+        ok, err = v.edit_proxy(pg, {"profile": "1-1-A", "proxy": "1.2.3.4:80", "proxyName": "home"})
+        assert ok and v.card_proxy(pg, "1-1-A") == "1.2.3.4:80" and v.card_proxy(pg, "1-1-B") == "9.9.9.9:10", (custom, err)
+        ok, err = v.edit_proxy(pg, {"profile": "nobody", "proxy": "1.2.3.4:80"})
+        assert not ok and err == "card:nocard", err
+        ok, err = v.edit_proxy(pg, {"profile": "1-1-B", "proxy": "4.4.4.4:4"})      # not in the list: nothing is saved, the form is closed
+        assert not ok and err.startswith("proxy:") and v.card_proxy(pg, "1-1-B") == "9.9.9.9:10", err
+    b.close()
+print("OK: proxy edit on a named card (native select and custom list), unknown card and unknown proxy refused")

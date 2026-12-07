@@ -24,6 +24,9 @@ def parse_line(line, stats):
     if "Launch 눌렀음" in line:
         stats["launches"] = stats.get("launches", 0) + 1
         return "acc"
+    if "프록시 바꿈:" in line:
+        stats["proxies"] = stats.get("proxies", 0) + 1
+        return "acc"
     if any(w in line for w in ("실패", "없음", "오류", "Traceback", "Error", "건너뜀")):
         return "bad"
     if "로그인" in line:
@@ -42,7 +45,7 @@ class App:
             root.iconbitmap(os.path.join(HERE, "violet.ico"))
         except Exception:
             pass
-        cfg = {"server": "https://hcw.up.railway.app", "token": "", "launch": True, "hide": True, "loop": 20}
+        cfg = {"server": "https://hcw.up.railway.app", "token": "", "launch": True, "proxy": True, "hide": True, "loop": 20}
         try:
             with open(SETTINGS, encoding="utf-8") as fh:
                 cfg.update(json.load(fh))
@@ -64,14 +67,15 @@ class App:
         self.token = self.field(form, "토큰", cfg["token"], 1, show="•")
         opts = tk.Frame(form, bg=CARD); opts.grid(row=2, column=0, columnspan=2, sticky="w", padx=14, pady=(2, 12))
         self.v_launch, self.v_hide = tk.BooleanVar(value=cfg["launch"]), tk.BooleanVar(value=cfg["hide"])
-        for var, text in ((self.v_launch, "스케줄대로 Launch 자동으로 누르기"), (self.v_hide, "로그인 뒤 창 숨기기 (백그라운드)")):
+        self.v_proxy = tk.BooleanVar(value=cfg.get("proxy", True))
+        for var, text in ((self.v_launch, "스케줄대로 Launch 자동으로 누르기"), (self.v_proxy, "프록시 적용도 웹에서 하기"), (self.v_hide, "로그인 뒤 창 숨기기 (백그라운드)")):
             tk.Checkbutton(opts, text=text, variable=var, bg=CARD, fg=TEXT, selectcolor=BG, activebackground=CARD, activeforeground=TEXT,
                            font=(FONT, 10), bd=0, highlightthickness=0).pack(side="left", padx=(0, 18))
         form.columnconfigure(1, weight=1)
 
         tiles = tk.Frame(root, bg=BG); tiles.pack(fill="x", padx=22, pady=4)
         self.tile = {}
-        for i, (key, label) in enumerate((("last", "마지막 읽기"), ("pcs", "켜진 PC"), ("profiles", "프로필"), ("bans", "밴"), ("launches", "Launch 누름"))):
+        for i, (key, label) in enumerate((("last", "마지막 읽기"), ("pcs", "켜진 PC"), ("profiles", "프로필"), ("bans", "밴"), ("launches", "Launch 누름"), ("proxies", "프록시 바꿈"))):
             f = tk.Frame(tiles, bg=CARD, highlightbackground=EDGE, highlightthickness=1)
             f.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 8, 0)); tiles.columnconfigure(i, weight=1)
             tk.Label(f, text=label, bg=CARD, fg=DIM, font=(FONT, 9)).pack(anchor="w", padx=12, pady=(8, 0))
@@ -115,7 +119,7 @@ class App:
         token, server = self.token.get().strip(), self.server.get().strip()
         if not token or not server:
             return messagebox.showwarning("DASH 에이전트", "서버 주소와 토큰을 넣어 주세요.")
-        self.cfg.update(server=server, token=token, launch=self.v_launch.get(), hide=self.v_hide.get())
+        self.cfg.update(server=server, token=token, launch=self.v_launch.get(), proxy=self.v_proxy.get(), hide=self.v_hide.get())
         try:
             with open(SETTINGS, "w", encoding="utf-8") as fh:        # holds the token: agent_settings.json is in .gitignore, keep it on this PC
                 json.dump(self.cfg, fh, ensure_ascii=False)
@@ -140,6 +144,8 @@ class App:
             cmd = [py, "-u", "violet_read.py", "--server", server, "--all", "--loop", str(int(self.cfg.get("loop", 20)))]
             if self.cfg["launch"]:
                 cmd.append("--launch")
+            if self.cfg.get("proxy"):
+                cmd.append("--proxy")
             if self.cfg["hide"]:
                 cmd.append("--auto-headless")
             self.proc = subprocess.Popen(cmd, cwd=HERE, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=flags,
@@ -187,6 +193,7 @@ class App:
         self.tile["profiles"].configure(text=("%s/%s" % (s["profiles"], s["of"])) if "profiles" in s else "-")
         self.tile["bans"].configure(text=str(s["bans"]) if "bans" in s else "-", fg=BAD if s.get("bans") else TEXT)
         self.tile["launches"].configure(text=str(s.get("launches", 0)))
+        self.tile["proxies"].configure(text=str(s.get("proxies", 0)))
         self.root.after(300, self.pump)
 
     def close(self):
