@@ -765,6 +765,25 @@ class GroupsFromProfiles(unittest.TestCase):
         self.assertEqual((ck["bankUnsure"], ck["profileNoBank"]), (["cobra@yahoo.com"], 2))
         self.assertEqual(ck["poolNotInViolet"], ["10.0.0.1:80"])
 
+    def test_profiles_past_the_cut_come_from_the_accounts_list_and_can_be_grouped(self):
+        clock = Clock()
+        fl = Fleet(FarmStore(None, clock=clock), SecretStore(os.path.join(tempfile.mkdtemp(), "secrets.enc"), "tok"))
+        fl.set_pc({"pc": 1, "sessions": 1})
+        fl.secrets_import({"accounts": [], "proxies": [{"ip": "10.0.0.1", "port": "80"}]})
+        profs = [{"id": 1, "name": "a***@x.com", "running": False, "proxyId": None, "game": "classic"}]
+        extra = [{"id": 900 + i, "name": f"b{i}***@x.com", "running": False} for i in range(3)] + [{"id": 1, "name": "dup", "running": False}]
+        fl.hello({"pc": 1, "role": "tower", "profiles": profs, "profilesCut": True, "profilesExtra": extra, "classes": [], "stage": "FIELD",
+                  "proxies": [{"id": 7, "name": "", "ip": "10.0.0.1", "port": 80}]})
+        self.assertEqual(sorted(p["id"] for p in fl.f["profiles"]), [1, 900, 901, 902])
+        self.assertTrue({r["id"]: r for r in fl.pm.view(clock.t)["rows"]}[900].get("extra"))
+        r = fl.group_action({"action": "create", "ids": [900, 901, 902]})
+        self.assertTrue(r["ok"])
+        login = fl.f["groups"][0]["accounts"][0]
+        fl._op_result(1, {"op": "proxy", "ok": True, "login": login})
+        self.assertEqual(fl.f["extraPx"]["900"], 7)
+        fl.hello({"pc": 1, "role": "tower", "profiles": profs, "profilesCut": True, "profilesExtra": extra, "classes": [], "stage": "FIELD"})
+        self.assertEqual(next(p for p in fl.f["profiles"] if p["id"] == 900)["proxyId"], 7)    # remembered across lists
+
     def test_violet_proxies_join_the_group_pool(self):
         fl = Fleet(FarmStore(None, clock=Clock()), None)
         self.assertEqual(fl.set_proxy_pool({"from": "violet"})["error"], "no violet proxy list")

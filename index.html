@@ -2216,7 +2216,7 @@
     put("pm-note", notes.map((n) => '<div class="pm-warn" style="margin:0 0 8px">' + esc(n) + "</div>").join(""));
     const shown = pmShown();
     putKeyed("pm-rows", shown.map((r) => [r.id, '<tr data-id="' + r.id + '"><td><input type="checkbox" class="pm-cb" aria-label="선택"></td><td class="fkv">' + r.id + '</td>' +
-      '<td><span class="nm" title="' + esc(r.name) + '">' + esc(r.name) + "</span>" + (r.unnamed ? ' <span class="fkv">(이름 없음)</span>' : "") + (r.group ? ' <span class="pill-o" title="대시보드 그룹의 계정과 연결된 프로필이에요. 이름을 바꾸면 연결도 같이 따라가요.">그룹 ' + esc(r.group) + "</span>" : r.linked ? ' <span class="pill-o" title="대시보드에 등록된 계정과 연결된 프로필이에요.">연결됨</span>' : "") + "</td>" +
+      '<td><span class="nm" title="' + esc(r.name) + '">' + esc(r.name) + "</span>" + (r.unnamed ? ' <span class="fkv">(이름 없음)</span>' : "") + (r.extra ? ' <span class="pill-o" title="Violet 목록(512개) 밖이라 계정 목록으로 읽었어요. 프록시와 설정 프로필은 보이지 않아요.">512 밖</span>' : "") + (r.group ? ' <span class="pill-o" title="대시보드 그룹의 계정과 연결된 프로필이에요. 이름을 바꾸면 연결도 같이 따라가요.">그룹 ' + esc(r.group) + "</span>" : r.linked ? ' <span class="pill-o" title="대시보드에 등록된 계정과 연결된 프로필이에요.">연결됨</span>' : "") + "</td>" +
       '<td><input class="pm-in" type="text" maxlength="100" autocomplete="off" spellcheck="false" aria-label="새 이름" placeholder="새 이름"></td>' +
       "<td>" + (r.proxy ? esc(r.proxy) + (r.managed ? ' <span class="pill-o" title="Violet이 준 프록시예요. 받은 게임 계정의 프로필에만 달 수 있어요.">Violet 프록시</span>' : "") : '<span class="c-dim">없음</span>') + "</td>" +
       "<td>" + (r.settings ? esc(r.settings) : '<span class="c-dim">지정 안 함</span>') + "</td>" +

@@ -60,7 +60,7 @@ PROV_PER_HOUR = 25               # Violet: >30 profile creates (or >30 proxy cre
 PROV_MAX_TRY = 5                 # a profile that was asked for this often without success is left alone until provisioning is started again
 PROV_MAX_PROFILES = 5000         # no fixed cap here: Violet answers "limit" itself (accounts hold more than 500, and list() shows only 512)
 MAX_OPS = 5                      # Violet allows 5 requests at once, then 1 per second
-MAX_PROFILES = 600
+MAX_PROFILES = 2000
 MAX_ROSTER = 5000
 MAX_GROUPS = 2000
 MAX_AUDIT = 200
@@ -2615,6 +2615,14 @@ class Fleet:
                         ent["settingsId"] = int(p["settingsId"]) if isinstance(p.get("settingsId"), (int, float)) else None
                     profs.append(ent)
             got_list = bool(profs or body.get("profiles") == [])
+            if got_list and body.get("profilesCut") and isinstance(body.get("profilesExtra"), list):
+                have, xp = {p["id"] for p in profs}, self.f.setdefault("extraPx", {})
+                for p in body["profilesExtra"][:MAX_PROFILES]:      # past Violet's 512 cut, named by the tower's saved accounts list
+                    if isinstance(p, dict) and isinstance(p.get("id"), (int, float)) and int(p["id"]) not in have:
+                        pid = int(p["id"])
+                        profs.append({"id": pid, "name": str(p.get("name") or "")[:120], "running": bool(p.get("running")),
+                                      "proxyId": xp.get(str(pid)), "game": "classic", "settingsId": None, "extra": True})
+                        have.add(pid)
             if got_list:
                 self.f["profiles"] = profs
                 self.f["profilesCut"] = bool(body.get("profilesCut"))
@@ -2685,6 +2693,14 @@ class Fleet:
             ent = self.f["roster"].get(login)
             if ok:
                 if ent is not None:
+                    pid, label = ent.get("profileId"), ent.get("proxyFix") or ent.get("proxy")
+                    if any(p["id"] == pid and p.get("extra") for p in self.f["profiles"]):   # its proxy is not shown by Violet's list: remembered here
+                        vid = next((x["id"] for x in self.f["proxies"] if f"{x['ip']}:{x['port']}" == label), None)
+                        if vid is not None:
+                            self.f.setdefault("extraPx", {})[str(pid)] = vid
+                            for p in self.f["profiles"]:
+                                if p["id"] == pid:
+                                    p["proxyId"] = vid
                     ent.pop("proxyFix", None)
                 pa = self.f.get("pxApply")
                 if pa and pa.get("on"):
