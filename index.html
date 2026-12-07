@@ -463,6 +463,12 @@
   .st-table { white-space: nowrap; } .st-table td.num, .st-table th.num, #view-stats td.num, #view-stats th.num { text-align: right; }
   .st-table th.grp { text-align: center; color: var(--text); border-bottom: 1px solid var(--line); }
   .mx-row { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--hair); } .mx-k { display: inline-flex; align-items: center; gap: 6px; font-weight: 650; font-size: 13px; } .mx-k .px { width: 18px; height: 18px; }
+.ck-list{display:grid;gap:6px}
+.ck summary{display:flex;justify-content:space-between;gap:12px;cursor:pointer;padding:8px 12px;border-radius:10px;background:rgba(255,255,255,.03)}
+.ck summary b{font-variant-numeric:tabular-nums}
+.ck-bad summary b{color:#ff8a8a}
+.ck-items{padding:8px 12px;display:flex;flex-wrap:wrap;gap:6px;max-height:160px;overflow:auto}
+.ck-items code{font-size:12px;opacity:.85}
 </style>
 </head>
 <body>
@@ -697,6 +703,10 @@
           <button type="button" class="go" id="pg-go">그룹 만들기</button>
         </div>
         <div class="fkv msg" id="pg-msg" role="status"></div>
+      </div>
+      <div class="panel" id="ck-panel">
+        <div class="list-head"><b>중복·연결 검사</b><span class="hint" tabindex="0" title="계정 뱅크(대시보드)와 Violet 프로필·프록시를 맞춰 봐요. 아무것도 만들거나 지우지 않아요.">?</span></div>
+        <div id="ck-list" class="ck-list"></div>
       </div>
       <div class="panel pm-form" id="pm-form">
         <div class="list-head"><b>선택한 프로필 바꾸기</b><span class="fkv" id="pm-sel"></span></div>
@@ -2178,6 +2188,20 @@
   function pmRender() {
     const d = pm.data;
     if (!d) return;
+    if (d.check) {
+      const c = d.check, line = (label, arr, n, bad) => {
+        const k = arr ? arr.length : n;
+        return '<details class="ck' + (k && bad ? " ck-bad" : "") + '"' + (arr && k ? "" : " ") + '><summary><span>' + label + '</span><b>' + k + (arr && k >= 200 ? "+" : "") + "</b></summary>" +
+          (arr && k ? '<div class="ck-items">' + arr.map((x) => "<code>" + esc(x) + "</code>").join(" ") + "</div>" : "") + "</details>";
+      };
+      const html = line("Violet 프록시 중복 (같은 IP:포트가 둘 이상)", c.violetPxTwice, 0, true) +
+        line("뱅크 계정 중 어느 프로필인지 못 정한 것 (가려진 이메일이 겹침)", c.bankUnsure, 0, true) +
+        line("뱅크 계정 중 Violet 프로필이 없는 것", c.bankNoProfile, 0, false) +
+        line("Violet 프로필 중 뱅크 계정이 없는 것", null, c.profileNoBank, false) +
+        line("Violet에는 있고 그룹 프록시 목록에 없는 것", c.violetNotInPool, 0, false) +
+        line("그룹 프록시 목록에는 있고 Violet에 없는 것", c.poolNotInViolet, 0, false);
+      if ($("ck-list").dataset.h !== html) { const open = Array.from($("ck-list").querySelectorAll("details")).map((x) => x.open); $("ck-list").innerHTML = html; $("ck-list").dataset.h = html; $("ck-list").querySelectorAll("details").forEach((x, i) => { x.open = !!open[i]; }); }
+    }
     const t = d.tower, ids = new Set(d.rows.map((r) => r.id));
     pm.sel.forEach((id) => { if (!ids.has(id)) pm.sel.delete(id); });
     put("nav-profiles", String(d.rows.length));

@@ -58,7 +58,7 @@ HALT_BANS = 5                    # this many NEW bans within HALT_WINDOW_MS stop
 HALT_WINDOW_MS = 3_600_000
 PROV_PER_HOUR = 25               # Violet: >30 profile creates (or >30 proxy creates) per account per hour -> rate_limited
 PROV_MAX_TRY = 5                 # a profile that was asked for this often without success is left alone until provisioning is started again
-PROV_MAX_PROFILES = 495          # Violet: 500 profiles per account
+PROV_MAX_PROFILES = 5000         # no fixed cap here: Violet answers "limit" itself (accounts hold more than 500, and list() shows only 512)
 MAX_OPS = 5                      # Violet allows 5 requests at once, then 1 per second
 MAX_PROFILES = 600
 MAX_ROSTER = 5000
@@ -2309,6 +2309,7 @@ class Fleet:
 
         def todo(g):                      # accounts of the group that still need a profile
             return [login for login in g["accounts"] if (ent := self.f["roster"].get(login)) and ent.get("profileId") is None
+                    and ent.get("match") != "ambiguous"       # its profile may already exist (masked email fits more than one): never a second one
                     and int(ent.get("provTry") or 0) < PROV_MAX_TRY and self.sec.account_credentials(login)]
 
         def pending(g):                   # ... and were not asked for a moment ago
@@ -2519,6 +2520,8 @@ class Fleet:
             fit = [(l, e) for l, e in holders if l in self.f["roster"] and (e.get("maskName") or "").lower() == login.lower()
                    or ("***" in (e.get("maskName") or "") and mask_match(e["maskName"], login))]
             fit = [x for x in fit if x[0] in self.f["roster"]]
+            if len(fit) > 1:
+                ent["match"] = "ambiguous"
             if len(fit) != 1:
                 continue
             old, oe = fit[0]
