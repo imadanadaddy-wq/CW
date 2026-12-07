@@ -54,10 +54,10 @@ g.run(60)
 err = [b for b in g.bodies() if b.get("event") == "error"]
 check(len(g.W.created) == 0 and not early and err and err[0].get("code") == "profile_missing",
       f"a missing job profile: no character is made, profile_missing only after the grace minute (early {len(early)}, later {len(err)})")
-# after a run (in the field): job profile first, Auto Login parked on an empty slot, then the logout - in that order
-g = Game(cmd={"action": "level", "needCreate": True, "class": "궁수", "profile": "궁수", "charName": None, "target": 15})
+# after a run (in the field): creation profile first, Auto Login parked on an empty slot, then the logout - in that order
+g = Game(cmd={"action": "level", "needCreate": True, "class": "궁수", "profile": "궁수", "createProfile": "생성-DEX", "charName": None, "target": 15})
 g.lua.execute("""W.stage = 2; W.order = {}; W.active = "전사"; W.set = {}; W.idx = 0
-core.profiles.list = function() return { {id=3,name="전사"}, {id=4,name="궁수"} } end
+core.profiles.list = function() return { {id=3,name="전사"}, {id=4,name="궁수"}, {id=5,name="생성-DEX"} } end
 core.profiles.get_active = function() return { id = 3, name = W.active } end
 core.profiles.switch = function(n) W.order[#W.order + 1] = "switch:" .. n; W.active = n; W.idx = 0; return true end   -- the profile brings its own saved slot
 core.get_setting = function(k) if k == "autos.auto_login.char_index" then return W.idx end; return true end
@@ -66,9 +66,27 @@ core.logout = function() W.order[#W.order + 1] = "logout"; return true end""")
 g.run(30)
 order = list(g.W.order.values())
 lo = order.index("logout") if "logout" in order else -1
-sw = order.index("switch:궁수") if "switch:궁수" in order else 99
-check(lo > sw and "set:autos.auto_login.char_index=6" in order[sw:lo],
-      f"field, next character: job profile -> Auto Login slot parked again (6) -> only then logout ({order[:5]})")
+sw = order.index("switch:생성-DEX") if "switch:생성-DEX" in order else 99
+check(lo > sw and "set:autos.auto_login.char_index=6" in order[sw:lo] and "switch:궁수" not in order,
+      f"field, next character: creation profile -> Auto Login slot parked again (6) -> only then logout ({order[:5]})")
+# the new character in the game: the LEVELING profile goes on (the creation profile was only for making it)
+g = Game(cmd={"action": "level", "needCreate": False, "class": "궁수", "profile": "궁수", "createProfile": "생성-DEX", "charName": "Kim", "target": 15})
+g.lua.execute("""W.stage = 2; W.active = "생성-DEX"; W.sw = {}
+core.profiles.list = function() return { {id=4,name="궁수"}, {id=5,name="생성-DEX"} } end
+core.profiles.get_active = function() return { id = 5, name = W.active } end
+core.profiles.switch = function(n) W.sw[#W.sw + 1] = n; W.active = n; return true end""")
+g.run(15)
+ps = [b for b in g.bodies() if b.get("event") == "profile_set"]
+check(list(g.W.sw.values()) == ["궁수"] and ps and ps[0].get("profile") == "궁수", f"in the game: creation profile -> leveling profile ({list(g.W.sw.values())})")
+# a brand-new account at character select (워커 profile): the creation profile goes on before the character is made
+g = Game(cmd={"action": "level", "needCreate": True, "class": "전사", "profile": "전사", "createProfile": "생성-STR", "charName": None, "target": 15})
+g.lua.execute("""W.stage = 1; W.active = "워커"; W.sw = {}; W.created = {}
+core.profiles.list = function() return { {id=1,name="워커"}, {id=3,name="전사"}, {id=6,name="생성-STR"} } end
+core.profiles.get_active = function() return { id = 1, name = W.active } end
+core.profiles.switch = function(n) W.sw[#W.sw + 1] = n; W.active = n; return true end
+core.autochar.create = function(...) W.created[#W.created + 1] = W.active; return true end""")
+g.run(15)
+check(list(g.W.sw.values()) == ["생성-STR"] and list(g.W.created.values())[:1] == ["생성-STR"], f"new account: 워커 -> 생성-STR, then the character is made ({list(g.W.sw.values())}, {list(g.W.created.values())})")
 # at character select: the slot index is raised past the account's characters (index >= count is empty), then the worker picks by name
 g = Game(cmd={"action": "level", "needCreate": False, "class": "궁수", "profile": "궁수", "charName": "Kim", "target": 15})
 g.lua.execute("""W.stage = 1; W.idx = 0; W.sw = {}
