@@ -2141,6 +2141,10 @@ class Fleet:
         return {"ok": True, "added": added, "updated": updated, "removed": removed, "total": len(roster)}
 
     def set_proxy_pool(self, body: dict) -> dict:
+        if body.get("from") == "violet":       # the proxies already on the Violet account (web menu: Proxies); Violet keeps their logins
+            if not self.f["proxies"]:
+                return {"error": "no violet proxy list"}
+            body = {"proxies": [f"{x['ip']}:{x['port']}" for x in self.f["proxies"] if not x.get("managed")], "mode": "add"}
         items = body.get("proxies")
         if not isinstance(items, list):
             return {"error": "proxies must be a list"}

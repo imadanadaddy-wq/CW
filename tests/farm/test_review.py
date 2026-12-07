@@ -741,6 +741,15 @@ class GroupsFromProfiles(unittest.TestCase):
         fl.hello({"pc": 1, "role": "tower", "current": 19941, "profiles": profs[3:], "proxies": [], "classes": [], "stage": "FIELD", "profilesCut": True})
         self.assertEqual(fl.f["roster"][g["accounts"][0]]["profileId"], 39559)    # kept even when a cut list leaves it out
 
+    def test_violet_proxies_join_the_group_pool(self):
+        fl = Fleet(FarmStore(None, clock=Clock()), None)
+        self.assertEqual(fl.set_proxy_pool({"from": "violet"})["error"], "no violet proxy list")
+        fl.set_pc({"pc": 1, "sessions": 1})
+        fl.hello({"pc": 1, "role": "tower", "profiles": [], "classes": [], "stage": "FIELD",
+                  "proxies": [{"id": 1, "name": "", "ip": "1.2.3.4", "port": 80}, {"id": 2, "name": "", "ip": "5.6.7.8", "port": 81, "managed": True}]})
+        r = fl.set_proxy_pool({"from": "violet"})
+        self.assertEqual((r["added"], fl.f["proxyPool"]), (1, ["1.2.3.4:80"]))     # a Violet-offered (managed) proxy only fits its own account
+
 
 class Secrets(unittest.TestCase):
     def test_a_failed_write_does_not_disable_the_store_for_good(self):
