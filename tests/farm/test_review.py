@@ -784,32 +784,35 @@ class GroupsFromProfiles(unittest.TestCase):
         fl.hello({"pc": 1, "role": "tower", "profiles": profs, "profilesCut": True, "profilesExtra": extra, "classes": [], "stage": "FIELD"})
         self.assertEqual(next(p for p in fl.f["profiles"] if p["id"] == 900)["proxyId"], 7)    # remembered across lists
 
-    def test_the_browser_agent_takes_proxy_changes_too_and_reports_back(self):
+    def test_the_browser_agent_takes_only_what_the_tower_cannot_and_never_before_launches(self):
         clock = Clock()
         fl = Fleet(FarmStore(None, clock=clock), SecretStore(os.path.join(tempfile.mkdtemp(), "secrets.enc"), "tok"))
         fl.set_pc({"pc": 1, "sessions": 2})
         fl.secrets_import({"accounts": [], "proxies": [{"ip": "10.0.0.1", "port": "80"}, {"ip": "10.0.0.2", "port": "80"}]})
         profs = [{"id": 10 + i, "name": f"p{i}", "running": False, "proxyId": None, "game": "classic"} for i in range(6)]
         vpx = [{"id": 7, "name": "a", "ip": "10.0.0.1", "port": 80}, {"id": 8, "name": "b", "ip": "10.0.0.2", "port": 80}]
-        fl.hello({"pc": 1, "role": "tower", "profiles": profs, "proxies": vpx, "classes": [], "stage": "FIELD"})
+        tower = lambda: fl.hello({"pc": 1, "role": "tower", "profiles": profs, "proxies": vpx, "classes": [], "stage": "FIELD", "ctl": 10})
+        tower()
         self.assertTrue(fl.group_action({"action": "create", "ids": [10, 11, 12, 13, 14, 15], "rename": False})["ok"])
-        self.assertEqual(fl.web_sync({"ask": True})["proxy"], [])                     # 프록시 적용 is off
         fl.pxapply_set({"action": "start", "pc": 1, "type": "socks5"})
         web = [{"name": f"p{i}", "email": "", "proxy": ""} for i in range(6)] + [{"name": "p5", "email": "", "proxy": ""}]
-        r = fl.web_sync({"computers": [{"name": "1", "online": True}], "profiles": web, "complete": True})
-        tasks = r["proxy"]
-        self.assertEqual(sorted(x["profile"] for x in tasks), ["p0", "p1", "p2", "p3", "p4"])     # p5: two cards with that name
-        self.assertEqual({x["proxyName"] for x in tasks}, {"a", "b"})
-        self.assertEqual([o["profile"] for o in fl._proxy_ops(1)], [15])          # the tower works next to it: only what the agent was not handed
-        done = [{"login": x["login"], "proxy": x["proxy"], "ok": x["profile"] != "p1", "error": "proxy:nooption"} for x in tasks]
-        fl.web_sync({"ask": True, "pxDone": done})
-        ok = [x for x in tasks if x["profile"] != "p1"]
-        self.assertTrue(all(not fl.f["roster"][x["login"]].get("proxyFix") for x in ok))
-        bad = next(x for x in tasks if x["profile"] == "p1")
+        sync = lambda: fl.web_sync({"computers": [{"name": "1", "online": True}], "profiles": web, "complete": True})
+        self.assertEqual(sync()["proxy"], [])                                   # the tower is on: it goes first
+        login0 = next(l for l, e in fl.f["roster"].items() if e["profileId"] == 10)
+        for _ in range(2):
+            fl._op_result(1, {"op": "proxy", "ok": False, "login": login0, "error": "failed"})
+        self.assertEqual([x["profile"] for x in fl.web_sync({"ask": True})["proxy"]], ["p0"])   # the tower failed twice on it
+        clock.t += 61_000                                                     # the tower went quiet
+        tasks = fl.web_sync({"ask": True})["proxy"]
+        self.assertEqual(len(tasks), 3)                                       # a few per look
+        self.assertNotIn("p5", [x["profile"] for x in tasks])                 # two cards with that name: never
+        fl.f["forceLaunch"].append({"t": clock.t, "pc": 1, "profile": "p4", "login": "x"})
+        r = fl.web_sync({"ask": True})
+        self.assertTrue(r["launch"]) ; self.assertEqual(r["proxy"], [])       # launches first: no proxy work in that reply
+        bad = tasks[0]
+        fl.web_sync({"ask": True, "pxDone": [{"login": x["login"], "proxy": x["proxy"], "ok": x is not bad, "error": "proxy:nooption"} for x in tasks]})
+        self.assertTrue(all(not fl.f["roster"][x["login"]].get("proxyFix") for x in tasks[1:]))
         self.assertEqual(fl.f["roster"][bad["login"]]["pxWebFail"], 1)
-        self.assertEqual(next(p for p in fl.f["profiles"] if p["id"] == 10)["proxyId"] in (7, 8), True)
-        clock.t += 10_000
-        self.assertEqual([o["profile"] for o in fl._proxy_ops(1)], [11])          # a failed card goes back to the tower at once
 
     def test_violet_proxies_join_the_group_pool(self):
         fl = Fleet(FarmStore(None, clock=Clock()), None)
