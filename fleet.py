@@ -43,6 +43,8 @@ SPREAD_MIN_MS = 3_000            # load spreading (Violet rate limits: 5 request
 SPREAD_MAX_MS = 60_000           # launch / close is moved by a fixed per-account, per-day delay between these two
 PROV_GAP_MIN_MS = 15_000         # same for profile / proxy requests handed to a tower: never two in the same moment
 PROV_GAP_MAX_MS = 75_000
+PXSET_GAP_MIN_MS = 3_000         # 프록시 적용: putting a proxy Violet already has on a profile (an update, no create): one per 3-8 s
+PXSET_GAP_MAX_MS = 8_000
 PLAY_GAP_MS = 90_000             # two reports of a client further apart than this are not counted as play time in between
 CTL_GRACE_MS = 300_000           # a profile the site shows as active should have a reporting controller after this long
 WEB_TRY_ALERT = 3                # this many Launch presses without the site showing the profile active -> alert, slower retries
@@ -588,16 +590,20 @@ class Fleet:
     def _free_accounts(self) -> list:
         grouped = self._grouped()
         free = [x for x in self.f["order"] if x in self.f["roster"] and x not in grouped and not self._acct_bad(x)]
-        if self.sec and self.sec.ready:      # new groups should be made of accounts that can actually be created: stored password, no Violet profile yet
-            free.sort(key=lambda x: 0 if self.sec.account_credentials(x) and self.f["roster"][x].get("profileId") is None
-                      else 1 if self.sec.account_credentials(x) else 2)
+        ids = {p["id"] for p in self.f["profiles"]}
+        if self.sec and self.sec.ready:      # accounts whose Violet profile already exists first (made on the site), then ones that can be created
+            free.sort(key=lambda x: 0 if self.f["roster"][x].get("profileId") in ids
+                      else 1 if self.sec.account_credentials(x) and self.f["roster"][x].get("profileId") is None
+                      else 2 if self.sec.account_credentials(x) else 3)
+        else:
+            free.sort(key=lambda x: 0 if self.f["roster"][x].get("profileId") in ids else 1)
         return free
 
     def _free_proxies(self) -> list:
         taken = {g["proxy"] for g in self.f["groups"]}
         free = [p for p in self.f["proxyPool"] if p not in taken and not self._px_blocked(p)]
-        if self.sec and self.sec.ready:      # prefer proxies whose login is stored
-            free.sort(key=lambda p: 0 if self.sec.proxy_credentials(p) else 1)
+        have = {f"{x['ip']}:{x['port']}" for x in self.f["proxies"]}
+        free.sort(key=lambda p: (0 if p in have else 1, 0 if self.sec and self.sec.ready and self.sec.proxy_credentials(p) else 1))   # Violet already has it, then login stored
         return free
 
     def _set_group_proxy(self, g: dict, label: str) -> None:
@@ -2303,16 +2309,75 @@ class Fleet:
         cred = (self.sec.proxy_credentials(label) if self.sec else None) or {}
         return {"ip": host, "port": int(port), "type": self.f["prov"]["type"], "user": cred.get("user", ""), "pw": cred.get("pw", "")}
 
+    # -------- 프록시 적용: profiles that already exist (e.g. made on the Violet site from the account bank) get their group's proxy
+    def pxapply_set(self, body: dict) -> dict:
+        a = self.f.setdefault("pxApply", {"on": False})
+        if body.get("action") == "stop":
+            a["on"] = False
+            self._audit("프록시 적용 중지")
+        elif body.get("action") == "start":
+            try:
+                pc = int(body.get("pc"))
+            except (TypeError, ValueError):
+                return {"error": "bad pc/count"}
+            kind = body.get("type")
+            if pc < 1 or kind not in ("socks5", "http"):
+                return {"error": "pc >= 1, count 1..500, type socks5|http"}
+            if not self.f["groups"]:
+                return {"error": "no groups: make groups first (profiles are created per group)"}
+            a.update(on=True, pc=pc, type=kind, t=self._now(), done=0, err="")
+            self._mark_pxfix()
+            self._audit(f"프록시 적용 시작: PC{pc} · {kind} · {sum(1 for e in self.f['roster'].values() if e.get('proxyFix'))}개")
+        else:
+            return {"error": "unknown action"}
+        self._save()
+        return {"ok": True}
+
+    def _mark_pxfix(self) -> None:
+        """Every linked group member whose Violet profile does not carry the group's proxy gets proxyFix (pushed by _proxy_ops)."""
+        profs = {x["id"]: x for x in self.f["profiles"]}
+        labels = {x["id"]: f"{x['ip']}:{x['port']}" for x in self.f["proxies"]}
+        for g in self.f["groups"]:
+            if not g.get("proxy") or self._px_blocked(g["proxy"]):
+                continue
+            for login in g["accounts"]:
+                ent = self.f["roster"].get(login)
+                prof = profs.get((ent or {}).get("profileId"))
+                if ent is not None and prof is not None and labels.get(prof.get("proxyId")) != g["proxy"]:
+                    ent["proxyFix"] = g["proxy"]
+
+    def _pxapply_view(self) -> dict:
+        a = self.f.get("pxApply") or {"on": False}
+        profs = {x["id"]: x for x in self.f["profiles"]}
+        labels = {x["id"]: f"{x['ip']}:{x['port']}" for x in self.f["proxies"]}
+        members = [(l, g["proxy"]) for g in self.f["groups"] for l in g["accounts"]]
+        linked = [(l, px) for l, px in members if (self.f["roster"].get(l) or {}).get("profileId") in profs]
+        ok = sum(1 for l, px in linked if px and labels.get(profs[self.f["roster"][l]["profileId"]].get("proxyId")) == px)
+        return {"on": bool(a.get("on")), "pc": a.get("pc"), "type": a.get("type"), "members": len(members), "linked": len(linked), "ok": ok,
+                "left": sum(1 for l, _ in linked if self.f["roster"][l].get("proxyFix")), "inViolet": len(self.f["proxies"]),
+                "missing": len({px for _, px in members if px and px not in set(labels.values())}), "err": a.get("err", "")}
+
     def _proxy_ops(self, pc: int) -> list:
-        """A group's proxy was replaced (by hand or by autoRefill) but its existing Violet profiles still carry the old one: hand the
-        tower one "proxy" op at a time (create_proxy if Violet does not have it yet, then update the profile). Only for profiles
-        whose proxy WE changed, only while provisioning is armed on that PC (the proxy type was chosen there), never for a profile
-        that is running."""
+        """A group's proxy is not (yet) on its existing Violet profiles - replaced by hand / autoRefill, or 프록시 적용 for profiles made
+        elsewhere: hand the tower one "proxy" op at a time (create_proxy if Violet does not have it yet, then update the profile).
+        Only while provisioning or 프록시 적용 is armed on that PC (the proxy type was chosen there), never for a running profile.
+        An update with a proxy Violet already has goes out every PXSET_GAP; one that needs a new Violet proxy keeps the creation pace."""
         p, now = self.f["prov"], self._now()
-        if self.f["halt"]["on"] or not p.get("armed") or p["pc"] != pc or not self.sec or not self.sec.ready or not self._prov_gap_ok(now):
+        pa = self.f.get("pxApply") or {}
+        on = (p.get("armed") and p["pc"] == pc) or (pa.get("on") and pa.get("pc") == pc)
+        if self.f["halt"]["on"] or not on or not self.sec or not self.sec.ready:
+            return []
+        if pa.get("on") and pa.get("pc") == pc and now - (pa.get("marked") or 0) > 60_000:
+            pa["marked"] = now
+            self._mark_pxfix()                                         # profiles linked later (the tower's list grows) join in
+        last = pa.get("last") or 0
+        quick_ok = now - last >= spread_ms(self.f["seed"], "pxset", last, PXSET_GAP_MIN_MS, PXSET_GAP_MAX_MS)
+        slow_ok = self._prov_gap_ok(now) and len([t for t in p["times"] if now - t < 3_600_000]) < PROV_PER_HOUR
+        if not quick_ok:
             return []
         profs = {x["id"]: x for x in self.f["profiles"]}
         labels = {x["id"]: f"{x['ip']}:{x['port']}" for x in self.f["proxies"]}
+        have = set(labels.values())
         for login, ent in self.f["roster"].items():
             label = ent.get("proxyFix")
             if not label:
@@ -2332,9 +2397,17 @@ class Fleet:
             rec = self.f["issued"].get("x:" + login)
             if rec and now - rec["t"] < LAUNCH_RETRY_MS:
                 continue
+            if label not in have and not slow_ok:
+                continue                                               # needs a new Violet proxy: at the creation pace only
             self.f["issued"]["x:" + login] = {"t": now}
-            p["last"] = now
-            return [{"op": "proxy", "login": login, "profile": prof["id"], "proxy": self._proxy_payload(label)}]
+            pa["last"] = now
+            if label not in have:
+                p["last"] = now
+                p["times"].append(now)
+            payload = self._proxy_payload(label)
+            if pa.get("on") and pa.get("pc") == pc and pa.get("type"):
+                payload["type"] = pa["type"]
+            return [{"op": "proxy", "login": login, "profile": prof["id"], "proxy": payload}]
         return []
 
     def roster_action(self, body: dict) -> dict:
@@ -2534,10 +2607,15 @@ class Fleet:
             if ok:
                 if ent is not None:
                     ent.pop("proxyFix", None)
+                pa = self.f.get("pxApply")
+                if pa and pa.get("on"):
+                    pa["done"] = int(pa.get("done") or 0) + 1
                 self.farm._log("info", f"PC{pc} profile proxy updated: {login}")
                 return
             err, text = str(body.get("error") or "?")[:40], str(body.get("message") or "")[:200]
             self.f["prov"]["err"] = f"{login}: 프록시 변경 실패 {err}" + (f" | {text}" if text else "")
+            if self.f.get("pxApply"):
+                self.f["pxApply"]["err"] = self.f["prov"]["err"]
             self.farm._log("warn", f"PC{pc} proxy update {login} failed: {err}" + (f" | {text}" if text else ""))
             if err in ("rate_limited", "busy"):
                 self.f["issued"].pop("x:" + login, None)
@@ -2980,6 +3058,7 @@ class Fleet:
                                  for g in sorted(self.f["groups"], key=lambda g: (g["bundle"], g["n"]))]
                 out["groupTally"] = self._group_tally()
                 out["prov"] = self._prov_status()
+                out["pxApply"] = self._pxapply_view()
                 out["groupMode"] = self.f["groupMode"]
                 out["autoRefill"] = bool(self.f.get("autoRefill"))
                 u = self._undo_live()

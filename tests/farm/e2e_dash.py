@@ -58,7 +58,9 @@ try:
         pg.wait_for_selector(".fleet-pc")
 
         # ---- 관리 › 계정: paste, counts only ----
-        pg.click('.tab[data-view="profile"]'); pg.fill("#raw", LINES)
+        pg.click('.tab[data-view="profile"]'); pg.wait_for_selector("#pxa-panel")
+        check(pg.locator("#pxa-go").is_visible() and pg.locator("#pxa-stop").is_visible(), "PROFILE › 계정: the panel that puts group proxies on existing profiles is there")
+        pg.fill("#raw", LINES)
         pg.press("#raw", "Control+Enter"); pg.wait_for_selector("#fleet-import-msg:has-text('총 7')", timeout=6000)
         pg.wait_for_selector("#acct-tiles .tile")
         check([t.inner_text() for t in pg.locator("#acct-tiles .tile b").all()] == ["7", "0", "7", "0", "0"], "계정: 5 summary counts (registered / grouped / unplaced / banned / linked)")
@@ -175,6 +177,7 @@ try:
         pg.wait_for_selector("#main-rail:has-text('/ 1 켜짐')")
         rail = [c.inner_text().split("\n")[0] for c in pg.locator("#main-rail .cell").all()]
         check(rail == ["타워", "워커", "컴퓨터", "세션"], f"MAIN: the status rail is tower / workers / computers / sessions ({rail})")
+        pg.wait_for_selector("#main-prog .runs")
         prog = pg.inner_text("#main-prog").replace("\n", " ")
         check("진척도" in prog and "계정 6개" in prog and all(k in prog for k in ("NEW", "WAIT", "READY", "COMPLETE", "New run", "Ready waiting", "21 run")) and pg.locator("#main-prog .key.em").count() == 2, "MAIN: progress shows the States (WAIT and READY large) and the Runs playing now")
         pg.wait_for_selector("#main-grid .gt")
@@ -396,8 +399,13 @@ try:
         pg.wait_for_selector("#xf-batch-st:has-text('1 / 1')", timeout=8000)
         check("7" in pg.inner_text("#xf-batch-st"), "일괄 이전 끝: done count and moved items")
         api("/api/fleet/items", {"action": "unwatch", "id": 4000000})
+        api("/api/fleet/hold", {"minutes": 30})                      # (the worker may be off shift at the wall-clock time the test runs: hold it on, as the owner would)
         pg.fill("#mx-keep", "100000"); dialogs.clear(); pg.click("#mx-start"); pg.wait_for_selector("#xf-result:has-text('상점')", timeout=6000)
-        xv = api("/api/fleet/state?v=main")["gather"]["xfer"]
+        for _ in range(30):
+            xv = api("/api/fleet/state?v=main")["gather"]["xfer"]
+            if xv.get("kind") == "meso" and xv.get("on"):
+                break
+            time.sleep(.2)
         cmd = api("/api/fleet/report", dict(WK, ctl=10))["cmd"]
         check(len(dialogs) == 1 and xv["kind"] == "meso" and xv["keep"] == 100000 and cmd["action"] == "shopxfer" and cmd["target"] == "TowerChar", "메소 이전: asks once, the worker is told to buy from the tower's shop, keeping 100,000")
         api("/api/fleet/report", dict(WK, ctl=10, xfer={"id": xv["t"], "st": "done", "n": 2300000, "drops": 3}))

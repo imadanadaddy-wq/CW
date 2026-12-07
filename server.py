@@ -171,7 +171,7 @@ class HeaderStore:
 FARM_POST_ROUTES = {"/api/farm/hello", "/api/farm/report", "/api/farm/account", "/api/farm/settings"}
 FLEET_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/import", "/api/fleet/pc", "/api/fleet/roster", "/api/fleet/proxies",
                      "/api/fleet/group", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/undo", "/api/fleet/layout", "/api/fleet/web",
-                     "/api/fleet/secrets", "/api/fleet/prov", "/api/fleet/halt", "/api/fleet/force", "/api/fleet/chain", "/api/fleet/webhook", "/api/fleet/secrets/export",
+                     "/api/fleet/secrets", "/api/fleet/prov", "/api/fleet/pxapply", "/api/fleet/halt", "/api/fleet/force", "/api/fleet/chain", "/api/fleet/webhook", "/api/fleet/secrets/export",
                      "/api/fleet/profiles", "/api/fleet/gather", "/api/fleet/hold", "/api/fleet/xfer", "/api/fleet/items"}
 AGENT_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/web", "/api/farm/hello", "/api/farm/report"}
 LIST_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/profiles", "/api/fleet/import", "/api/fleet/proxies", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/layout", "/api/fleet/web", "/api/fleet/secrets"}
@@ -403,6 +403,8 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                             return self._send(200, fleet.halt_set(payload))
                         if path == "/api/fleet/prov":
                             return self._send(200, fleet.prov_set(payload))
+                        if path == "/api/fleet/pxapply":
+                            return self._send(200, fleet.pxapply_set(payload))
                         if path == "/api/fleet/web":
                             return self._send(200, fleet.web_sync(payload))
                         if path == "/api/fleet/undo":

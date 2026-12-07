@@ -648,6 +648,54 @@ class AutoRefill(unittest.TestCase):
         self.assertNotIn(before[0], g["accounts"])
 
 
+class ExistingProfilesProxy(unittest.TestCase):
+    """Profiles made on the Violet site (Bulk From Bank): the dashboard links them, groups them and puts each group's proxy on them."""
+    def test_group_proxies_go_onto_the_linked_profiles_quickly_when_violet_has_them(self):
+        clock = Clock()
+        farm = FarmStore(None, clock=clock)
+        fl = Fleet(farm, SecretStore(os.path.join(tempfile.mkdtemp(), "secrets.enc"), "tok"))
+        fl.set_pc({"pc": 1, "sessions": 3})
+        fl.secrets_import({"accounts": [{"id": f"acc{i}", "pw": f"PW{i}"} for i in range(9)],
+                           "proxies": [{"ip": f"10.0.0.{i}", "port": "80"} for i in range(4)]})
+        profs = [{"id": 500 + i, "name": f"acc{i}", "running": False, "proxyId": None} for i in range(7)]     # acc7, acc8 have no profile
+        hello = {"pc": 1, "role": "tower", "profiles": profs, "proxies": [{"id": 10 + i, "name": "", "ip": f"10.0.0.{i}", "port": 80} for i in range(3)],
+                 "classes": [], "stage": "FIELD"}
+        fl.hello(dict(hello))
+        self.assertTrue(fl.group_action({"action": "create", "b1": 2})["ok"])
+        grouped = [a for g in fl.f["groups"] for a in g["accounts"]]
+        self.assertTrue(all(fl.f["roster"][a].get("profileId") is not None for a in grouped))           # linked accounts are grouped first
+        self.assertEqual({g["proxy"] for g in fl.f["groups"]} <= {f"10.0.0.{i}:80" for i in range(3)}, True)   # proxies Violet has first
+        self.assertEqual(fl.pxapply_set({"action": "start", "pc": 1, "type": "bad"})["error"][:5], "pc >=")
+        self.assertEqual(fl.pxapply_set({"action": "start", "pc": 1, "type": "socks5"}), {"ok": True})
+        v = fl._pxapply_view()
+        self.assertEqual((v["members"], v["linked"], v["ok"], v["left"], v["missing"]), (6, 6, 0, 6, 0))
+        got, times = [], []
+        for _ in range(200):
+            ops = [o for o in fl._ops(1) if o["op"] == "proxy"]
+            if ops:
+                op = ops[0]
+                times.append(clock.t)
+                gp = next(g["proxy"] for g in fl.f["groups"] if op["login"] in g["accounts"])
+                self.assertEqual(op["proxy"]["ip"] + ":" + str(op["proxy"]["port"]), gp)
+                got.append(op["login"])
+                fl.report({"pc": 1, "event": "op_result", "op": "proxy", "login": op["login"], "ok": True})
+                for p in profs:
+                    if p["name"] == op["login"]:
+                        p["proxyId"] = next(x["id"] for x in hello["proxies"] if f"{x['ip']}:80" == gp)
+            if len(got) == 6:
+                break
+            clock.t += 1000
+        self.assertEqual(sorted(got), sorted(grouped))
+        self.assertTrue(all(b - a >= fleet.PXSET_GAP_MIN_MS for a, b in zip(times, times[1:])))
+        self.assertLess(times[-1] - times[0], 5 * fleet.PXSET_GAP_MAX_MS + 1)                          # 3-8 s apart, not the 15-75 s creation pace
+        fl.hello(dict(hello))
+        self.assertEqual(fl._pxapply_view()["ok"], 6)
+        clock.t += 60_000
+        self.assertEqual([o for o in fl._ops(1) if o["op"] == "proxy"], [])
+        fl.pxapply_set({"action": "stop"})
+        self.assertFalse(fl._pxapply_view()["on"])
+
+
 class Secrets(unittest.TestCase):
     def test_a_failed_write_does_not_disable_the_store_for_good(self):
         d = tempfile.mkdtemp()
