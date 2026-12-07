@@ -597,6 +597,17 @@
         </div>
         <div class="fkv msg" id="prov-status" role="status"></div>
       </div>
+      <div class="panel" id="pxa-panel">
+        <div class="list-head"><b>기존 프로필에 그룹 프록시 적용</b><span class="hint" tabindex="0" title="바이올렛 웹(Bulk From Bank)처럼 다른 곳에서 이미 만든 프로필에, 대시보드 그룹의 프록시를 달아요. 대시보드와 연결된 프로필(기존 프로필 탭에서 '연결됨')만 바꿔요. Violet에 이미 있는 프록시는 3~8초에 하나씩, 없는 프록시는 새로 만들어야 해서 프로필 만들기와 같은 속도(시간당 25개)로 해요. 켜져 있는 게임은 건드리지 않아요. 타워가 떠 있어야 해요.">?</span><span class="fkv" id="pxa-head"></span></div>
+        <div class="fleet-add">
+          <label class="fkv" for="pxa-pc">타워 PC</label><input id="pxa-pc" class="findin" type="number" min="1" value="1" style="width:70px">
+          <label class="fkv" for="pxa-type">프록시 종류</label><select id="pxa-type"><option value="socks5">socks5</option><option value="http">http</option></select>
+          <button id="pxa-go" class="go" type="button">적용 시작</button>
+          <button id="pxa-stop" type="button">중지</button>
+        </div>
+        <div class="seg-bar" id="pxa-bar" style="margin-top:10px"></div>
+        <div class="fkv msg" id="pxa-status" role="status"></div>
+      </div>
       <div class="tiles" id="acct-tiles"></div>
       <div class="panel">
         <div class="list-head"><b>계정 찾아서 지우기</b></div>
@@ -1951,6 +1962,15 @@
         if ((pv.settingsList || []).includes(keep)) sel.value = keep;
       }
     }
+    const pa = st.pxApply;
+    if (pa) {
+      put("pxa-head", pa.on ? '<span class="st good"><i></i>적용 중 · PC' + pa.pc + "</span>" : "");
+      put("pxa-bar", pa.members ? '<div style="flex:' + pa.ok + ';background:var(--good)"></div><div style="flex:' + Math.max(0, pa.linked - pa.ok) + ';background:var(--warn)"></div><div style="flex:' + Math.max(0, pa.members - pa.linked) + ';background:var(--line)"></div>' : "");
+      put("pxa-status", pa.members ? "그룹 계정 " + pa.members + "개 · 연결된 프로필 " + pa.linked + "개 · <b class=\"c-good\">그룹 프록시 달림 " + pa.ok + "</b> · 남음 " + (pa.linked - pa.ok) +
+        (pa.members > pa.linked ? ' · <span class="c-warn">연결 안 된 계정 ' + (pa.members - pa.linked) + "개 (기존 프로필 탭에서 확인)</span>" : "") +
+        (pa.missing ? ' · <span class="c-warn">Violet에 없는 프록시 ' + pa.missing + "개 (새로 만듦, 시간당 25개)</span>" : "") + (pa.err ? '<br><span class="c-bad">' + esc(pa.err) + "</span>" : "")
+        : "그룹을 먼저 만들어 주세요.");
+    }
     if (pv) put("prov-status", !pv.store.ready ? "비밀 저장소 사용 불가: " + esc(pv.store.error || "?") :
       "저장된 계정 " + pv.store.accounts + " · 프록시 " + pv.store.proxies + " · 그룹 " + pv.groups + "개 · 그룹 안 프로필 없는 저장 계정 " + pv.waiting +
       " · " + (pv.on ? "진행 중: PC" + pv.pc + " 남은 그룹 " + pv.left + (pv.settings ? " · 설정 프로필 " + esc(pv.settings) : "") : pv.armed && pv.auto ? "자동 보충 대기 (PC" + pv.pc + ")" : "멈춤") +
@@ -2002,6 +2022,15 @@
       if (r.error) $("prov-status").textContent = "시작하지 못했어요: " + r.error;
     } catch (e) { $("prov-status").textContent = e.message; }
   });
+  $("pxa-go").addEventListener("click", async () => {
+    if (!confirm("그룹 프록시를 연결된 기존 프로필에 달아요. 켜져 있는 게임은 건너뛰어요. 시작할까요?")) return;
+    try {
+      const r = await fleetPost("/api/fleet/pxapply", { action: "start", pc: Number($("pxa-pc").value), type: $("pxa-type").value });
+      $("pxa-status").textContent = r.error ? "시작하지 못했어요: " + (r.error.indexOf("no groups") === 0 ? "그룹을 먼저 만들어 주세요." : r.error) : "시작했어요.";
+      fleetRefresh(true);
+    } catch (e) { $("pxa-status").textContent = e.message; }
+  });
+  $("pxa-stop").addEventListener("click", async () => { try { await fleetPost("/api/fleet/pxapply", { action: "stop" }); fleetRefresh(true); } catch (e) { $("pxa-status").textContent = e.message; } });
   $("prov-stop").addEventListener("click", async () => { try { await fleetPost("/api/fleet/prov", { action: "stop" }); } catch (e) { $("prov-status").textContent = e.message; } });
   $("acct-file").addEventListener("change", (event) => {
     const file = event.target.files[0];
