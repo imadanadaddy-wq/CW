@@ -696,6 +696,32 @@ class ExistingProfilesProxy(unittest.TestCase):
         self.assertFalse(fl._pxapply_view()["on"])
 
 
+class GroupsFromProfiles(unittest.TestCase):
+    def test_selected_profiles_become_groups_take_group_names_and_get_the_proxies(self):
+        clock = Clock()
+        farm = FarmStore(None, clock=clock)
+        fl = Fleet(farm, SecretStore(os.path.join(tempfile.mkdtemp(), "secrets.enc"), "tok"))
+        fl.set_pc({"pc": 1, "sessions": 3})
+        fl.secrets_import({"accounts": [{"id": f"acc{i}", "pw": f"PW{i}"} for i in range(8)],
+                           "proxies": [{"ip": f"10.0.0.{i}", "port": "80"} for i in range(4)]})
+        profs = [{"id": 500 + i, "name": f"acc{i}", "running": False, "proxyId": None, "game": "classic"} for i in range(8)]
+        fl.hello({"pc": 1, "role": "tower", "profiles": profs, "proxies": [{"id": 10 + i, "name": "", "ip": f"10.0.0.{i}", "port": 80} for i in range(4)],
+                  "classes": [], "stage": "FIELD", "profilesCut": True})
+        self.assertEqual(fl.group_action({"action": "create", "ids": [999]})["error"], "no linked profiles")
+        r = fl.group_action({"action": "create", "ids": [507, 506, 505, 504, 503, 502, 501], "bundle": 10, "rename": True, "proxy": True, "pc": 1, "type": "socks5"})
+        self.assertEqual((r["ok"], r["created"], r["left"], r["rename"], r["proxy"]), (True, 2, 1, {"queued": 6}, {"ok": True}))
+        g1, g2 = sorted(fl.f["groups"], key=lambda g: g["n"])
+        self.assertEqual((g1["accounts"], g2["accounts"]), (["acc7", "acc6", "acc5"], ["acc4", "acc3", "acc2"]))     # in the order chosen
+        ops = []
+        for _ in range(40):
+            ops += [o for o in fl._ops(1, True, True) if o["op"] == "update"]
+            clock.t += 1200
+        names = {o["profile"]: o["name"] for o in ops}
+        self.assertEqual((names[507], names[506], names[505], names[504]), ("1-1-A", "1-1-B", "1-1-C", "1-2-A"))   # renamed even on a cut list
+        self.assertTrue(fl._pxapply_view()["on"])
+        self.assertEqual(fl.group_action({"action": "create", "ids": [507, 506, 505]})["error"], "no linked profiles")   # already grouped
+
+
 class Secrets(unittest.TestCase):
     def test_a_failed_write_does_not_disable_the_store_for_good(self):
         d = tempfile.mkdtemp()

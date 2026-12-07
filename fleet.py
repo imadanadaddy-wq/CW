@@ -644,8 +644,21 @@ class Fleet:
     def create_groups(self, body: dict) -> dict:
         """Make exactly the requested bundles: {"b10": n, "b3": n, "b1": n}. A bundle of k = k sessions, every
         session its own group of 3 accounts + 1 proxy. Nothing is created when accounts or proxies are short."""
-        want = []
-        for size in BUNDLE_SIZES:
+        want, picked = [], None
+        if isinstance(body.get("ids"), list):            # 기존 프로필 탭: groups from these profiles, three by three in the order given
+            by_pid = {e["profileId"]: login for login, e in self.f["roster"].items() if e.get("profileId") is not None}
+            grouped = self._grouped()
+            picked, seen = [], set()
+            for raw in body["ids"][:MAX_ROSTER]:
+                login = by_pid.get(raw) if isinstance(raw, int) and not isinstance(raw, bool) else None
+                if login and login not in grouped and login not in seen and not self._acct_bad(login):
+                    picked.append(login); seen.add(login)
+            sessions = len(picked) // PER_SLOT
+            if not sessions:
+                return {"error": "no linked profiles", "usable": len(picked)}
+            size = body.get("bundle") if body.get("bundle") in BUNDLE_SIZES else max(BUNDLE_SIZES)
+            want = [size] * (sessions // size) + ([sessions % size] if sessions % size else [])
+        for size in BUNDLE_SIZES if picked is None else ():
             try:
                 n = int(body.get(f"b{size}") or 0)
             except (TypeError, ValueError):
@@ -658,7 +671,7 @@ class Fleet:
             return {"error": "nothing to create"}
         if len(self.f["groups"]) + sessions > MAX_GROUPS:
             return {"error": f"at most {MAX_GROUPS} groups"}
-        accts, proxies = self._free_accounts(), self._free_proxies()
+        accts, proxies = (picked if picked is not None else self._free_accounts()), self._free_proxies()
         need = {"sessions": sessions, "accounts": sessions * PER_SLOT, "proxies": sessions}
         short = {"accounts": max(0, need["accounts"] - len(accts)), "proxies": max(0, need["proxies"] - len(proxies))}
         if short["accounts"] or short["proxies"]:
@@ -666,18 +679,31 @@ class Fleet:
         self._snapshot(f"그룹 만들기 (세션 {sessions}개)")
         gid = max([g["id"] for g in self.f["groups"]] + [0]) + 1
         bundle = max([g["bundle"] for g in self.f["groups"]] + [0]) + 1
-        k = 0
+        k, made = 0, []
         for size in want:
             for n in range(1, size + 1):
                 g = {"id": gid, "bundle": bundle, "n": n, "accounts": accts[k * PER_SLOT:(k + 1) * PER_SLOT], "proxy": ""}
                 self.f["groups"].append(g)
                 self._set_group_proxy(g, proxies[k])
+                made.append(g)
                 gid += 1; k += 1
             bundle += 1
         self.f["groupMode"] = self.f["groupsUsed"] = True
-        self._audit(f"그룹 만들기: 묶음 {len(want)}개 · 세션 {sessions}개")
+        self._audit(f"그룹 만들기: 묶음 {len(want)}개 · 세션 {sessions}개" + (" (기존 프로필)" if picked is not None else ""))
         self._after_groups()
-        return {"ok": True, "created": sessions, "bundles": len(want)}
+        out = {"ok": True, "created": sessions, "bundles": len(want)}
+        if picked is not None:
+            out["left"] = len(picked) - sessions * PER_SLOT
+            if body.get("rename"):                       # the profiles take their group's name: "<bundle>-<n>-A|B|C"
+                each = {}
+                for g in made:
+                    for i, login in enumerate(g["accounts"]):
+                        each[str(self.f["roster"][login]["profileId"])] = f"{self._gname(g)}-{'ABC'[i]}"
+                r = self.pm.apply({"ids": [int(x) for x in each], "name": {"each": each}}, self._now())
+                out["rename"] = {"queued": r.get("queued", 0)} if r.get("ok") else {"error": r.get("error"), "errors": r.get("errors", [])[:5]}
+            if body.get("proxy") and isinstance(body.get("pc"), int):
+                out["proxy"] = self.pxapply_set({"action": "start", "pc": body["pc"], "type": body.get("type")})
+        return out
 
     def _group_by_id(self, raw):
         try:

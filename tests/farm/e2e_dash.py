@@ -273,6 +273,7 @@ try:
             return done
         tower()
         pg.click('.tab[data-view="profile"]'); pg.click('button[data-sub="profiles"]'); pg.wait_for_selector("#pm-rows tr")
+        check(pg.locator("#pg-go").is_visible() and pg.locator("#pg-pick").is_visible(), "기존 프로필: the make-groups-from-these-profiles panel is there")
         check(pg.locator("#sub-profiles").is_visible() and pg.locator("#sub-groups").is_hidden(), "기존 프로필: its own sub-panel under 관리")
         check(pg.locator("#pm-rows tr").count() == 12 and "gms profile" not in pg.inner_text("#pm-rows") and "GMS" in pg.inner_text("#pm-head"), "기존 프로필: every Classic profile is listed, the GMS one is not")
         row = lambda pid: pg.locator(f'#pm-rows tr[data-id="{pid}"]')
