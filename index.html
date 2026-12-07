@@ -612,6 +612,20 @@
         </div>
         <div class="fkv msg" id="prov-status" role="status"></div>
       </div>
+      <div class="panel" id="cut-panel">
+        <div class="list-head"><b>목록 나누기</b><span class="hint" tabindex="0" title="계정 목록을 붙여넣고 위에서 몇 줄, 아래에서 몇 줄을 고를지 정해 목표 개수(기본 512)에 맞춰요. 이 브라우저 안에서만 계산하고 서버로 보내지 않아요.">?</span><span class="fkv" id="cut-head"></span></div>
+        <textarea id="cut-raw" class="slim" spellcheck="false" placeholder="계정 목록 (한 줄에 하나)"></textarea>
+        <div class="fleet-add">
+          <label class="fkv" for="cut-target">목표</label><input id="cut-target" type="number" min="1" max="100000" value="512" style="width:90px">
+          <label class="fkv" for="cut-top">위에서</label><input id="cut-top" type="number" min="0" value="512" style="width:90px">
+          <label class="fkv" for="cut-bot">아래에서</label><input id="cut-bot" type="number" min="0" value="0" style="width:90px">
+          <label class="fkv" style="display:flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" id="cut-lock" checked> 합계를 목표에 맞추기</label>
+          <button type="button" class="go" id="cut-copy">고른 것 복사</button>
+          <button type="button" id="cut-rest">남은 것 복사</button>
+          <button type="button" id="cut-use" title="고른 줄을 위의 계정 붙여넣기 칸에 넣어요 (등록은 따로 눌러요)">고른 것을 붙여넣기 칸에</button>
+        </div>
+        <div class="fkv msg" id="cut-msg" role="status"></div>
+      </div>
       <div class="panel" id="pxa-panel">
         <div class="list-head"><b>기존 프로필에 그룹 프록시 적용</b><span class="hint" tabindex="0" title="바이올렛 웹(Bulk From Bank)처럼 다른 곳에서 이미 만든 프로필에, 대시보드 그룹의 프록시를 달아요. 대시보드와 연결된 프로필(기존 프로필 탭에서 '연결됨')만 바꿔요. Violet에 이미 있는 프록시는 3~8초에 하나씩, 없는 프록시는 새로 만들어야 해서 프로필 만들기와 같은 속도(시간당 25개)로 해요. 켜져 있는 게임은 건드리지 않아요. 타워나 웹 에이전트('프록시 적용도 웹에서 하기')가 떠 있어야 해요. 타워가 먼저 하고, 에이전트는 타워가 못 하는 것(타워가 꺼졌을 때, 512개 밖 프로필, 타워가 두 번 실패한 것)만 맡아요. 에이전트는 세션 켜기가 우선이라 켤 게 없을 때만 해요. 에이전트는 Violet에 이미 있는 프록시만 골라요.">?</span><span class="fkv" id="pxa-head"></span></div>
         <div class="fleet-add">
@@ -2070,6 +2084,43 @@
       fleetRefresh(true);
     } catch (e) { $("pxa-status").textContent = e.message; }
   });
+  // 목록 나누기: all in this browser, nothing is sent
+  const cut = {
+    lines() { return $("cut-raw").value.split(/\r?\n/).map((x) => x.trim()).filter(Boolean); },
+    pick() {
+      const L = cut.lines(), n = L.length;
+      const top = Math.max(0, Math.min(n, parseInt($("cut-top").value, 10) || 0));
+      const bot = Math.max(0, Math.min(n - top, parseInt($("cut-bot").value, 10) || 0));      // never the same line twice
+      return { L, n, top, bot, sel: L.slice(0, top).concat(bot ? L.slice(n - bot) : []), rest: L.slice(top, n - bot) };
+    },
+    show(note) {
+      const p = cut.pick(), target = parseInt($("cut-target").value, 10) || 0, sum = p.top + p.bot;
+      const ids = p.L.map((x) => x.split(":")[0].toLowerCase()), dup = ids.length - new Set(ids).size;
+      put("cut-head", p.n ? "전체 " + p.n + "줄" + (dup ? ' · <span class="c-bad">중복 ID ' + dup + "</span>" : "") : "");
+      $("cut-msg").innerHTML = !p.n ? "" : "위 " + p.top + " + 아래 " + p.bot + " = <b class=\"" + (sum === target ? "c-good" : "c-bad") + "\">" + sum + "</b> / 목표 " + target +
+        " · 남는 줄 " + p.rest.length + (p.rest.length ? " (" + (p.top + 1) + "~" + (p.n - p.bot) + "번째)" : "") + (p.n < target ? " · 목록이 목표보다 적어요" : "") + (note ? " · " + note : "");
+    },
+    fit(changed) {                                   // the other side follows so that top + bottom = target
+      if (!$("cut-lock").checked) return;
+      const n = cut.lines().length, target = Math.min(parseInt($("cut-target").value, 10) || 0, n);
+      const a = $(changed === "bot" ? "cut-bot" : "cut-top"), b = $(changed === "bot" ? "cut-top" : "cut-bot");
+      const v = Math.max(0, Math.min(target, parseInt(a.value, 10) || 0));
+      a.value = v; b.value = target - v;
+    },
+    async copy(arr, what) {
+      if (!arr.length) return cut.show(what + "이 없어요");
+      try { await navigator.clipboard.writeText(arr.join("\n")); cut.show(what + " " + arr.length + "줄을 복사했어요"); }
+      catch (e) { cut.show("복사하지 못했어요"); }
+    },
+  };
+  $("cut-raw").addEventListener("input", () => { cut.fit("top"); cut.show(); });
+  $("cut-target").addEventListener("input", () => { cut.fit("top"); cut.show(); });
+  $("cut-top").addEventListener("input", () => { cut.fit("top"); cut.show(); });
+  $("cut-bot").addEventListener("input", () => { cut.fit("bot"); cut.show(); });
+  $("cut-lock").addEventListener("change", () => { cut.fit("top"); cut.show(); });
+  $("cut-copy").addEventListener("click", () => cut.copy(cut.pick().sel, "고른 것"));
+  $("cut-rest").addEventListener("click", () => cut.copy(cut.pick().rest, "남은 것"));
+  $("cut-use").addEventListener("click", () => { const s = cut.pick().sel; $("raw").value = s.join("\n"); cut.show("붙여넣기 칸에 " + s.length + "줄을 넣었어요"); });
   $("pxa-stop").addEventListener("click", async () => { try { await fleetPost("/api/fleet/pxapply", { action: "stop" }); fleetRefresh(true); } catch (e) { $("pxa-status").textContent = e.message; } });
   $("prov-stop").addEventListener("click", async () => { try { await fleetPost("/api/fleet/prov", { action: "stop" }); } catch (e) { $("prov-status").textContent = e.message; } });
   $("acct-file").addEventListener("change", (event) => {
