@@ -97,6 +97,15 @@ class FarmCycleTest(unittest.TestCase):
         st["profiles"] = []
         self.assertIn(self.store._choose_class(), ["전사", "씨프", "어쌔신", "궁수"])    # no list yet: every job
 
+    def test_a_deleted_character_is_made_again(self):
+        self.hello(1)
+        a = self.store.s["accounts"]["1"]
+        a.update(charName="Gone", needCreate=False, mainChar="Gone", activity="leveling")
+        self.report(1, "char_missing", charName="Other")                     # not its character: nothing changes
+        self.assertEqual(a["charName"], "Gone")
+        self.report(1, "char_missing", charName="gone")
+        self.assertEqual((a["charName"], a["needCreate"], a["mainChar"]), (None, True, None))
+
     def test_dashboard_actions_and_settings(self):
         self.hello(1)
         self.store.account_action({"id": "2", "action": "mark_banned"})
