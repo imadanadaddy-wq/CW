@@ -216,6 +216,13 @@ try:
         check(pg.locator("#sub-timeline table").count() == 0, "스케줄: no table")
         pg.locator(".tl-row").first.click(); pg.wait_for_selector(".part-d")
         check("교대 1" in pg.inner_text("#part-detail") and "@mail.com" in pg.inner_text("#part-detail"), "스케줄: row click shows the session's 3 accounts")
+        pg.once("dialog", lambda d: d.accept())
+        pg.click('#part-detail button[data-fast="on"]')
+        pg.wait_for_selector("#part-detail :text('시험 교대 중')", timeout=8000)
+        check("10분씩" in pg.inner_text("#part-detail") and "이 세션만 켬" in pg.inner_text("#part-detail"), "스케줄: 시험 교대 starts on the chosen seat (10 min blocks, this seat only)")
+        pg.click('#part-detail button[data-fast="off"]')
+        pg.wait_for_selector('#part-detail button[data-fast="on"]', timeout=8000)
+        check(True, "스케줄: 시험 교대 off again")
         shot(pg, "part")
 
         # ---- light polling: unchanged views answer 304 and the DOM is left alone ----

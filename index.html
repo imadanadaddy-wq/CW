@@ -366,6 +366,7 @@
   .bar { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 14px; min-height: 32px; font-size: 12.5px; }
   .bar-right { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .hold { display: inline-flex; align-items: center; gap: 8px; }
+  .fast-box { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
   .rail { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
   .rail .cell { position: relative; overflow: hidden; background: var(--panel); border: 1px solid var(--hair); border-radius: 16px; padding: 15px 18px 14px; min-width: 0; }
   .rail .cell:first-child::after { content: ""; position: absolute; right: -60px; top: -70px; width: 190px; height: 190px; border-radius: 50%; background: radial-gradient(closest-side, rgba(138, 66, 218, .28), transparent); pointer-events: none; }
@@ -1939,6 +1940,7 @@
     return (m.noCtl ? '<div class="c-warn">사이트에는 켜져 있는데 컨트롤러 신호가 없어요 (레벨·WAIT 전환·교대 종료를 서버가 못 해요)</div>' : m.web ? '<div class="fkv">사이트 표시로만 확인됨 (컨트롤러 신호 대기)</div>' : "") +
       (m.launchFail ? '<div class="c-warn">Launch를 ' + m.launchFail + "번 눌렀지만 켜진 걸 못 봤어요 (10분마다 다시 시도)</div>" : "");
   }
+  let fastMin = 10, fastOnly = true;          // 시험 교대: the block length and "this seat only" picked in the seat's detail
   function partDetail() {
     const st = fleet.state, s = st && st.view === "part" ? st.slots.find((x) => x.key === partSel.key) : null;
     if (!s) return put("part-detail", "");
@@ -1952,8 +1954,27 @@
       const info = [m.bad ? "밴 표시" : (ST_KO[m.state] || m.state || "미연결"), m.bad ? "" : runKo(m), m.level ? "Lv " + m.level : "", m.online ? "접속 중" : ""].filter(Boolean).join(" · ");
       const warn = (m.match === "ok" ? "" : '<div class="c-warn">' + (m.match === "ambiguous" ? "Violet 프로필이 여러 개 맞아요" : "Violet 프로필을 못 찾았어요") + "</div>") + runWarn(m);
       return '<div class="' + (cur ? "now" : "") + '"><span class="fkv">' + s.key + " · " + SHIFT[i][2] + (cur ? " · 지금" + (own ? "" : " (오늘 끝난 계정 대신)") : "") + (s.group ? " · 그룹 " + s.group : "") + '</span><div class="lg" title="' + esc(m.login) + '">' + esc(m.login) + '</div><div class="fkv">' + esc(info) + "</div>" + day + warn + '<div class="fkv">' + wins + "</div></div>";
-    }).join("") + "</div>");
+    }).join("") + "</div>" +
+      '<div class="fast-box" title="이 세션을 짧은 블록으로 돌려요: ' + SHIFT[0][2] + " → " + SHIFT[1][2] + " → " + SHIFT[2][2] + ' 순서로, 차례가 끝난 게임은 닫히고 다음 계정은 Firefox 에이전트가 켜요 (실제 교대와 같은 방식). 최대 6시간 뒤 원래 일정으로 돌아가요. 시험 모드(자동 종료 멈춤)는 꺼 둬야 닫혀요.">' +
+      (s.fast ? '<span class="c-good">시험 교대 중</span> <span class="fkv">' + s.fast.min + "분씩 · " + Math.ceil(s.fast.left / 60000) + "분 남음" + (s.fast.only ? " · 이 세션만 켬" : "") + '</span> <button type="button" data-fast="off">시험 교대 끄기</button>'
+        : '<span class="fkv">시험 교대</span> <select data-fast="min" aria-label="블록 길이">' + [5, 10, 20, 30].map((v) => '<option value="' + v + '"' + (v === fastMin ? " selected" : "") + ">" + v + "분씩</option>").join("") + '</select>' +
+          ' <label class="fkv"><input type="checkbox" data-fast="only"' + (fastOnly ? " checked" : "") + ' style="width:auto"> 이 세션만 켜기</label> <button type="button" data-fast="on">' + SHIFT[0][2] + " → " + SHIFT[1][2] + " → " + SHIFT[2][2] + " 빨리 돌리기</button>") +
+      ' <span class="fkv" id="fast-msg"></span></div>');
   }
+  $("part-detail").addEventListener("change", (event) => {
+    const el = event.target.closest("[data-fast]"); if (!el) return;
+    if (el.dataset.fast === "min") fastMin = Number(el.value) || 10;
+    if (el.dataset.fast === "only") fastOnly = el.checked;
+  });
+  $("part-detail").addEventListener("click", async (event) => {
+    const b = event.target.closest("button[data-fast]"); if (!b || !partSel.key) return;
+    const on = b.dataset.fast === "on";
+    if (on && !confirm("세션 " + partSel.key + " 을(를) " + fastMin + "분씩 " + SHIFT[0][2] + " → " + SHIFT[1][2] + " → " + SHIFT[2][2] + " 로 돌릴까요?\n지금 켜진 다른 계정 게임은 닫히고, 차례인 계정을 Firefox 에이전트가 켜요." + (fastOnly ? "\n그동안 다른 세션은 새로 켜지 않아요." : ""))) return;
+    try {
+      const r = await fleetPost("/api/fleet/fast", on ? { seat: partSel.key, minutes: fastMin, only: fastOnly } : { minutes: 0 });
+      setTimeout(() => { if ($("fast-msg")) $("fast-msg").textContent = r.error ? "안 돼요: " + r.error : on ? "시작했어요." : "껐어요."; }, 80);
+    } catch (e) { if ($("fast-msg")) $("fast-msg").textContent = e.message; }
+  });
   function partRender() {
     const st = fleet.state;
     put("part-counts", "계정 " + st.counts.total + " · 프로필 연결 " + st.counts.matched + " · 자리 배정 " + st.counts.seated + " · 대기 " + st.counts.queued);
