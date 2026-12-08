@@ -21,6 +21,8 @@ check(not g.calls(), "tower: an allow list in the reply (an old server) sets no 
 hello = [b for b in g.bodies() if "profiles" in b]
 check(hello and all("classes" not in b for b in hello), "the hello carries no class list (the jobs are the server's own four)")
 
+import re as _re0
+ns["SRC"] = _re0.sub(r'local SLOT_POS      = "[^"]*"', 'local SLOT_POS      = ""', ns["SRC"], count=1)   # the old ways, unless a test sets it
 SRC_CLICK = ns["SRC"]
 ns["SRC"] = ns["SRC"].replace('local CREATE_MODE   = "click"', 'local CREATE_MODE   = "autochar"', 1).replace(
     "local LOGIN_BY_CLICKS = true", "local LOGIN_BY_CLICKS = false", 1)     # Violet's Auto Char path and switch_character
@@ -511,7 +513,8 @@ check(len(sent) == 2 and sent[0] == sent[1] and g.W.made is not None and any("ch
       f"name answer 0x7C: the same name once more after the gap, then made; the sent stats are logged ({sent})")
 # SLOT_POS set: the character is picked by CLICKING its place (no move_character_to_front / switch_character), and the game's own login
 # request (0x0079) names who goes in
-ns["SRC"] = SRC_CLICK.replace('local SLOT_POS      = ""', 'local SLOT_POS      = "312,330;462,330;612,330"', 1)
+import re as _re
+ns["SRC"] = _re.sub(r'local SLOT_POS      = "[^"]*"', 'local SLOT_POS      = "312,330;462,330;612,330"', SRC_CLICK, count=1)
 assert ns["SRC"] != SRC_CLICK
 g = Game(cmd=cmd3)
 g.lua.execute(SEL_UI + PK + """

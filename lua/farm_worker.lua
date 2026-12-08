@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Worker",
-    version = "0.10.0",
+    version = "0.10.1",
     author = "VXNQR",
     description = "Farm session: creates the character, levels, reports to the dashboard, follows its commands (gather, close, switch).",
     load = true,
@@ -25,7 +25,7 @@ local HOME_PROFILE  = "워커"                              -- the settings prof
                                                          -- the farming script has stopped (a logout while it talked to an NPC took the game down, 21 run #2).
                                                          -- Not found: the profile the game was launched with; neither: the logout goes out as it is.
 local SETTLE_MS     = 5000                               -- after the switch to that profile: this long before the logout
-local SLOT_POS      = ""                                 -- character select: where characters 1, 2, 3 stand, game screen "x,y;x,y;x,y" (Name
+local SLOT_POS      = "337,392;468,386;654,377"          -- character select: where characters 1, 2, 3 stand, game screen "x,y;x,y;x,y" (Name
                                                          -- Check Click › 슬롯 위치 학습). Set: a character is picked by clicking it (click_at),
                                                          -- no Violet login call; empty: the old ways (to the front / switch_character)
 local NAME_GAP_MS   = 2500                               -- between two name checks (a quicker one is answered 0x7C)
