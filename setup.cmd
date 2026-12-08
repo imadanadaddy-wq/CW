@@ -60,8 +60,8 @@ $WindowsGeoId = 244
 #
 # Url         where the installer is downloaded from. '' means unset: the file must
 #             then already be in the "installers" folder or next to this script.
-# UrlSource   where the URL points. Files in the repository are the exact ones uploaded
-#             on 2026-12-05, so those are pinned versions, not the vendors' latest.
+# UrlSource   where the URL points. The repository's installers folder was removed on
+#             2026-12-08, so those packages need their file placed locally first.
 # Signer      text that must appear in the signing certificate subject. Read from the
 #             certificates inside the installer files uploaded on 2026-12-05.
 # SilentArgs  switch for an install without windows. Jump Desktop Connect's is from
@@ -77,8 +77,8 @@ $Packages = @(
        File = 'vcredist_2013_x64.exe'
        Installed = 'Microsoft Visual C++ 2013 Redistributable (x64)*'
        LogArg = '/log "{0}"'
-       Url = 'https://raw.githubusercontent.com/imadanadaddy-wq/CW/main/installers/vcredist_2013_x64.exe'
-       UrlSource = 'own GitHub repository, installers folder: the file uploaded on 2026-12-05'
+       Url = ''
+       UrlSource = 'none: removed from the repository on 2026-12-08. Put the file in the installers folder next to this script'
        Signer = 'Microsoft Corporation'
        SilentArgs = '/install /quiet /norestart'
        OkCodes = @(0, 3010, 1641, 1638); PerUser = $false },
@@ -87,8 +87,8 @@ $Packages = @(
        File = 'VC_redist.x64.exe'
        Installed = 'Microsoft Visual C++ v14 Redistributable (x64)*'
        LogArg = '/log "{0}"'
-       Url = 'https://raw.githubusercontent.com/imadanadaddy-wq/CW/main/installers/VC_redist.x64.exe'
-       UrlSource = 'own GitHub repository, installers folder: the file uploaded on 2026-12-05'
+       Url = ''
+       UrlSource = 'none: removed from the repository on 2026-12-08. Put the file in the installers folder next to this script'
        Signer = 'Microsoft Corporation'
        SilentArgs = '/install /quiet /norestart'
        OkCodes = @(0, 3010, 1641, 1638); PerUser = $false },
@@ -96,8 +96,8 @@ $Packages = @(
     @{ Name = 'Nexon Launcher'
        File = 'NexonLauncherSetup.exe'
        Installed = 'Nexon Launcher'
-       Url = 'https://raw.githubusercontent.com/imadanadaddy-wq/CW/main/installers/NexonLauncherSetup.exe'
-       UrlSource = 'own GitHub repository, installers folder: the file uploaded on 2026-12-05'
+       Url = ''
+       UrlSource = 'none: removed from the repository on 2026-12-08. Put the file in the installers folder next to this script'
        Signer = 'NEXON Korea Corporation'
        SilentArgs = '/S'
        OkCodes = @(0); PerUser = $false },
@@ -105,8 +105,8 @@ $Packages = @(
     @{ Name = 'Jump Desktop Connect'
        File = 'JumpDesktopConnect.exe'
        Installed = 'Jump Desktop Connect'
-       Url = 'https://raw.githubusercontent.com/imadanadaddy-wq/CW/main/installers/JumpDesktopConnect.exe'
-       UrlSource = 'own GitHub repository, installers folder: the file uploaded on 2026-12-05'
+       Url = ''
+       UrlSource = 'none: removed from the repository on 2026-12-08. Put the file in the installers folder next to this script'
        Signer = 'PHASEFIVE SYSTEMS'
        SilentArgs = '/qn'
        OkCodes = @(0, 3010, 1641); PerUser = $false },
@@ -114,8 +114,8 @@ $Packages = @(
     @{ Name = 'FixPing'
        File = 'FixPingSetup.exe'
        Installed = 'FixPing*'
-       Url = 'https://raw.githubusercontent.com/imadanadaddy-wq/CW/main/installers/FixPingSetup.exe'
-       UrlSource = 'own GitHub repository, installers folder: the file uploaded on 2026-12-05'
+       Url = ''
+       UrlSource = 'none: removed from the repository on 2026-12-08. Put the file in the installers folder next to this script'
        Signer = 'Kinasov Anton Vladimirovich'
        SilentArgs = '/S'
        OkCodes = @(0); PerUser = $false },
