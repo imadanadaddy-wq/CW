@@ -128,6 +128,16 @@ class T(unittest.TestCase):
         st["accounts"]["7"]["run"] = None
         self.assertEqual(rename(naming, row_for(st, 7, {}, "login7", 2))["trait"], "순항파")
 
+    def test_run_end_level_goes_to_its_skill(self):
+        import time as _t
+        now = int(_t.time() * 1000)
+        st = {"accounts": {"7": {"name": "acc7", "level": None, "state": "ON", "activity": "idle", "class": "궁수", "runs": 1,
+              "run": {"n": 2, "main": False, "class": "궁수"}, "lastRun": {"n": 1, "main": False, "class": "전사", "doneAt": now}, "quests": {}}}}
+        x = rename(dict(NAMING, traits={"전사": "승부사"}), row_for(st, 7, {"level": 22}, "login7", 2))
+        self.assertEqual((x["level"], x["level_to"], x["trait"]), (22, "speed", "승부사"))
+        st["accounts"]["7"]["lastRun"]["doneAt"] = now - 60_000                     # later reports: the new run has no level yet
+        self.assertIsNone(rename(NAMING, row_for(st, 7, {"level": 22}, "login7", 2))["level"])
+
     def test_waits_for_naming(self):
         sent, table = [], [None]
         def g(url):
