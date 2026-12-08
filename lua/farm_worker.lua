@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Worker",
-    version = "0.9.10",
+    version = "0.10.0",
     author = "VXNQR",
     description = "Farm session: creates the character, levels, reports to the dashboard, follows its commands (gather, close, switch).",
     load = true,
@@ -25,6 +25,10 @@ local HOME_PROFILE  = "워커"                              -- the settings prof
                                                          -- the farming script has stopped (a logout while it talked to an NPC took the game down, 21 run #2).
                                                          -- Not found: the profile the game was launched with; neither: the logout goes out as it is.
 local SETTLE_MS     = 5000                               -- after the switch to that profile: this long before the logout
+local SLOT_POS      = ""                                 -- character select: where characters 1, 2, 3 stand, game screen "x,y;x,y;x,y" (Name
+                                                         -- Check Click › 슬롯 위치 학습). Set: a character is picked by clicking it (click_at),
+                                                         -- no Violet login call; empty: the old ways (to the front / switch_character)
+local NAME_GAP_MS   = 2500                               -- between two name checks (a quicker one is answered 0x7C)
 local PROFILE_GRACE_MS = 60000                            -- a job profile that cannot be found is waited for this long before the dashboard is told
 local HEARTBEAT_MS  = 5000
 local HELLO_MS      = 60000
@@ -210,6 +214,9 @@ local st = {
     x = nil,                               -- drop transfer in progress: { id, state, why, n, drops, tx, total0, done }
     loot_until = 0,                        -- tower: pick up what lies nearby until then (set by the server's reply while a drop transfer runs)
     wrong = {},                            -- character (lower case) -> logins that landed on another character (the next try uses the next way)
+    pk = {},                               -- what the game sent / got at the login screens (read only, never sent or blocked): name_check
+                                           -- {name, code, t} (in 0x0013), check_sent {name, t} (out 0x0081), create_sent {name, st, t} (out
+                                           -- 0x008A), created_t (in 0x0014), login {name, t} (out 0x0079). Opcodes from Name Check Click 3.8
     ways = {},                             -- character (lower case) -> the ways to select it at character select, in the order they are tried
 }
 
@@ -1016,6 +1023,37 @@ local function any_box()
     return nil
 end
 
+local function slot_xy(index)               -- SLOT_POS for a character's place on screen (0-based), or nil
+    local i = 0
+    for part in string.gmatch(SLOT_POS or "", "[^;]+") do
+        if i == index then
+            local x, y = string.match(part, "^%s*(%-?%d+)%s*,%s*(%-?%d+)%s*$")
+            if x then return tonumber(x), tonumber(y) end
+            return nil
+        end
+        i = i + 1
+    end
+    return nil
+end
+
+local function window_at(x, y)              -- the smallest window (child windows too) that covers a point of the game screen
+    local best, area
+    local function walk(w, depth)
+        local okp, p = pcall(function() return w:get_position() end)
+        local oks, sz = pcall(function() return w:get_size() end)
+        if okp and oks and p and sz and x >= p.x and y >= p.y and x < p.x + sz.width and y < p.y + sz.height then
+            local a = sz.width * sz.height
+            if not area or a < area then best, area = w, a end
+        end
+        if depth < 5 then
+            local okk, kids = pcall(function() return w:get_child_windows() end)
+            if okk and type(kids) == "table" then for _, c in ipairs(kids) do walk(c, depth + 1) end end
+        end
+    end
+    for _, w in ipairs(core.game_ui.get_windows() or {}) do walk(w, 0) end
+    return best
+end
+
 local function cc_reset(why)
     if why then log("create: " .. why) end
     st.cc = nil
@@ -1083,9 +1121,16 @@ local function click_create(cmd, step, n)
         cc.phase, cc.t = "down", t
         return
     end
+    if cc.phase == "wait_done" and st.pk.created_t and st.pk.created_t >= cc.t - 2000 and not cc.made_seen then
+        cc.made_seen = true                                  -- the server made it (in 0x0014); what was sent (out 0x008A) is logged
+        local cs = st.pk.create_sent
+        if cs and cs.st then
+            log(string.format("create: the server made %s, STR %d DEX %d INT %d LUK %d", tostring(cs.name), cs.st[1], cs.st[2], cs.st[3], cs.st[4]))
+        end
+    end
     if not page then
         if cc.phase == "wait_done" and type(n) == "number" then       -- back at character select
-            if n > cc.before then
+            if n > cc.before or cc.made_seen then
                 cc.phase = "done"
                 st.created_name, st.create_state = cc.name, "reported"
                 log("character made: " .. tostring(cc.name))
@@ -1141,6 +1186,8 @@ local function click_create(cmd, step, n)
         return
     end
     if cc.phase == "name" then
+        local last = st.pk.check_sent
+        if last and t - last.t < NAME_GAP_MS then return end   -- a name check quicker than this is answered 0x7C
         cc.tries = cc.tries + 1
         if cc.tries > 12 then cc_reset("no name was accepted"); report_error("create_failed", "12 names refused in a row"); return end
         local want = gen_name(cc.tries > 2)
@@ -1150,11 +1197,23 @@ local function click_create(cmd, step, n)
         if not (okt and done) then log_once("cc_name", "the name box refused the text", 10000) end
         -- the big OK asks "available - create?" itself (that is how a character was made by hand); CHECK is the fallback
         click(have[2001])
-        cc.phase, cc.t, cc.asked, cc.oks, cc.enters = "verdict", t, false, 0, 0
+        cc.phase, cc.t, cc.asked, cc.oks, cc.enters, cc.coded, cc.again = "verdict", t, false, 0, 0, nil, nil
         log("create: name " .. tostring(cc.name) .. " -> OK")
         return
     end
     if cc.phase == "verdict" or cc.phase == "closing" then
+        local nc = st.pk.name_check                          -- the server's answer to the name (in 0x0013), when it came after the OK
+        if cc.phase == "verdict" and nc and nc.t >= cc.t and same_name(nc.name, cc.name) and not cc.coded then
+            cc.coded = true
+            if nc.code == 0 then
+                log("create: name " .. tostring(cc.name) .. " available (0x00)")
+            elseif nc.code == 0x7C then                      -- too quick: the same name again after the gap, not a new one
+                log("create: name " .. tostring(cc.name) .. " checked too quickly (0x7C): again in a moment")
+                cc.again = true
+            else
+                log(string.format("create: name %s refused (0x%02X)", tostring(cc.name), nc.code))
+            end
+        end
         local box, bh = find_box()
         if box then
             cc.box_at = cc.box_at or t
@@ -1179,7 +1238,19 @@ local function click_create(cmd, step, n)
             return
         end
         cc.box_at = nil
-        if cc.phase == "closing" then cc.phase, cc.t = "name", t; return end
+        if cc.phase == "closing" then
+            if cc.again then                                 -- 0x7C: the same name once the gap has passed
+                local last = st.pk.check_sent
+                if last and t - last.t < NAME_GAP_MS then return end
+                cc.again, cc.coded = nil, nil
+                click(have[2001])
+                cc.phase, cc.t = "verdict", t
+                log("create: name " .. tostring(cc.name) .. " -> OK again")
+                return
+            end
+            cc.phase, cc.t, cc.coded = "name", t, nil
+            return
+        end
         if t - cc.t > 6000 and not cc.asked then             -- OK gave no answer: CHECK asks too
             click(have[2000]); cc.asked, cc.t = true, t
         elseif t - cc.t > 6000 then
@@ -1238,10 +1309,14 @@ local function click_login(cmd, n)
         local key = string.lower(tostring(cmd.charName))
         if not st.ways[key] then
             local w, moves = {}, target and target.index ~= 0
-            if list then w[#w + 1] = "list" end
-            if moves then w[#w + 1] = "front" end
-            w[#w + 1] = "switch"
-            if not moves then w[#w + 1] = "front" end
+            if target and slot_xy(target.index) then
+                w = { "slot", "slot" }                       -- picked by clicking it; two tries, then stop (no Violet login call)
+            else
+                if list then w[#w + 1] = "list" end
+                if moves then w[#w + 1] = "front" end
+                w[#w + 1] = "switch"
+                if not moves then w[#w + 1] = "front" end
+            end
             st.ways[key] = w
         end
         local wrong = st.wrong[key] or 0
@@ -1261,6 +1336,22 @@ local function click_login(cmd, n)
             return
         end
         if not target then lg.phase, lg.t = "select", t; return end
+        if lg.way == "slot" then
+            if not lg.slotted then
+                local x, y = slot_xy(target.index)
+                local w = x and window_at(x, y)
+                local okw, wp = pcall(function() return w and w:get_position() end)
+                if not (w and okw and wp) then log_once("slot_win", "login: nothing on screen at the slot of " .. tostring(cmd.charName), 10000); return end
+                local okc, r, e = pcall(function() return w:click_at(x - wp.x, y - wp.y) end)
+                lg.slotted = t
+                log("login: " .. tostring(cmd.charName) .. " clicked at place " .. tostring(target.index + 1) .. " (" .. tostring(x) .. "," .. tostring(y) ..
+                    "): " .. tostring(okc and r) .. ((okc and e) and (" " .. tostring(e)) or ""))
+                return
+            end
+            if t - lg.slotted < 500 then return end
+            lg.phase, lg.t = "select", t
+            return
+        end
         if lg.way == "list" then
             local oks, sel = pcall(function() return list and list:get_selected() end)
             if oks and sel == target.index then
@@ -2003,6 +2094,49 @@ local function tick(stage)
     if FLEET then run_ops() end
     tower_loot(stage)
     act(stage)
+end
+
+-- Packets at the login screens: READ ONLY. Nothing is ever sent or blocked (always true). Opcodes and layouts as Name Check Click
+-- 3.8 reads them: out 0x0079 log in a character (int, name), out 0x0081 name check (name), out 0x008A create (name, 14 bytes, STR DEX
+-- INT LUK as ints), in 0x0013 name check answer (name, code: 0x00 free, 0x7A taken, 0x79 / 0x7B refused, 0x7C too quick), in 0x0014
+-- character made.
+function on_packet_send(packet)
+    pcall(function()
+        local op = packet:get_opcode()
+        if op == 0x0079 then
+            packet:set_offset(4); packet:decode_4()
+            st.pk.login = { name = packet:decode_string(), t = now_ms() }
+            local want = st.cmd and st.cmd.charName                 -- the game asks to log in a character: the right one?
+            if want and want ~= "" and not same_name(st.pk.login.name, want) then
+                log("login: the game logs in " .. tostring(st.pk.login.name) .. ", not " .. tostring(want) .. " (it is logged out again in the field)")
+            else
+                log("login: the game logs in " .. tostring(st.pk.login.name))
+            end
+        elseif op == 0x0081 then
+            packet:set_offset(4)
+            st.pk.check_sent = { name = packet:decode_string(), t = now_ms() }
+        elseif op == 0x008A then
+            packet:set_offset(4)
+            local name = packet:decode_string()
+            packet:decode_buffer(14)
+            st.pk.create_sent = { name = name, st = { packet:decode_4(), packet:decode_4(), packet:decode_4(), packet:decode_4() }, t = now_ms() }
+            st.pk.check_sent = { name = name, t = now_ms() }
+        end
+    end)
+    return true
+end
+
+function on_packet_recv(packet)
+    pcall(function()
+        local op = packet:get_opcode()
+        if op == 0x0013 then
+            local name = packet:decode_string()
+            st.pk.name_check = { name = name, code = packet:decode_1(), t = now_ms() }
+        elseif op == 0x0014 then
+            st.pk.created_t = now_ms()
+        end
+    end)
+    return true
 end
 
 function on_tick(stage)
