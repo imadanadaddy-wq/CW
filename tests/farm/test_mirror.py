@@ -36,6 +36,20 @@ class T(unittest.TestCase):
         self.assertEqual((out["state"], out["state_label"], out["x"]), ("BROKEN", "고장", None))
         self.assertNotRegex(json.dumps(out, ensure_ascii=False), "(?i)ban|밴")
 
+    def test_unchanged_rows_wait(self):
+        import mirror as M
+        sent = []
+        m = Mirror("http://h1", "", 999, post=lambda url, body: sent.append(body) or {"ok": True}, get=get)
+        st = {"accounts": {"7": {"name": "acc7", "level": 18, "state": "ON"}}}
+        row = lambda t, lv=18: dict(row_for(dict(accounts={"7": dict(st["accounts"]["7"], level=lv)}), 7, {}, "login7", 1), t=t)
+        m.note(row(1)); m.flush()
+        m.note(row(2)); m.flush()                                    # only the time changed: not sent
+        m.note(row(3, 19)); m.flush()                                # level changed: sent
+        self.assertEqual([len(b["rows"]) for b in sent], [1, 1])
+        m._last_sent["login7"] = (m._last_sent["login7"][0], m._last_sent["login7"][1] - M.RESEND_S)
+        m.note(row(4, 19)); m.flush()                                # unchanged, but RESEND_S passed: sent so V1 sees it alive
+        self.assertEqual(len(sent), 3)
+
     def test_points_and_pass(self):
         from mirror import points
         nm = dict(NAMING, points={"mesoPerPoint": 1000, "itemWeight": 0.5}, **{"pass": ["hp", "inv", "nope"]})
