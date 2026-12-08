@@ -114,6 +114,30 @@ class T(unittest.TestCase):
         self.assertEqual(rename(NAMING, dict(r, state="ERROR"))["state_label"], "ERROR")     # not in the table: kept
         self.assertEqual(rename(NAMING, dict(r, state="BANNED"))["state_label"], "고장")      # but never a ban word
 
+    def test_trait_from_job_profile(self):
+        naming = dict(NAMING, traits={"_help": "x", "전사": "승부사", "궁수": "순항파"})
+        st = {"accounts": {"7": {"name": "acc7", "level": 9, "state": "ON", "activity": "leveling", "class": "궁수",
+              "run": {"n": 1, "main": False, "class": "전사"}, "quests": {}}}}
+        r = row_for(st, 7, {}, "login7", 2)
+        x = rename(naming, r)
+        self.assertEqual((x["level_to"], x["trait"]), ("speed", "승부사"))          # the run's job, as a personality
+        self.assertNotIn("전사", json.dumps(x, ensure_ascii=False))                 # the job name never reaches V1
+        self.assertIsNone(rename(naming, dict(r, cls="씨프"))["trait"])            # not in the table: nothing
+        self.assertIsNone(rename(naming, dict(r, cls="_help"))["trait"])
+        self.assertIsNone(rename(NAMING, r)["trait"])                             # no table: nothing
+        st["accounts"]["7"]["run"] = None
+        self.assertEqual(rename(naming, row_for(st, 7, {}, "login7", 2))["trait"], "순항파")
+
+    def test_run_end_level_goes_to_its_skill(self):
+        import time as _t
+        now = int(_t.time() * 1000)
+        st = {"accounts": {"7": {"name": "acc7", "level": None, "state": "ON", "activity": "idle", "class": "궁수", "runs": 1,
+              "run": {"n": 2, "main": False, "class": "궁수"}, "lastRun": {"n": 1, "main": False, "class": "전사", "doneAt": now}, "quests": {}}}}
+        x = rename(dict(NAMING, traits={"전사": "승부사"}), row_for(st, 7, {"level": 22}, "login7", 2))
+        self.assertEqual((x["level"], x["level_to"], x["trait"]), (22, "speed", "승부사"))
+        st["accounts"]["7"]["lastRun"]["doneAt"] = now - 60_000                     # later reports: the new run has no level yet
+        self.assertIsNone(rename(NAMING, row_for(st, 7, {"level": 22}, "login7", 2))["level"])
+
     def test_waits_for_naming(self):
         sent, table = [], [None]
         def g(url):
