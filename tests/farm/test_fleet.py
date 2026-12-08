@@ -567,7 +567,8 @@ class WebSync(unittest.TestCase):
         got = []
         fl.on_ban = got.extend
         fl.web_sync({"profiles": [{"name": "user0@mail.com", "banned": True, "ban": "Game account blocked"}], "complete": True})
-        self.assertEqual([(b["car"], b["why"]) for b in got], [("user0@mail.com", "Game account blocked")])
+        self.assertEqual([b["car"] for b in got], ["user0@mail.com"])
+        self.assertNotIn("why", got[0])                                    # the site's ban text stays in the hub
         fl.web_sync({"profiles": [{"name": "user0@mail.com", "banned": True, "ban": "Game account blocked"}], "complete": True})
         self.assertEqual(len(got), 1)                                      # the same ban is passed on once
 

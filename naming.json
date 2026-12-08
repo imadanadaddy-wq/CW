@@ -12,6 +12,10 @@
     "BANNED": "OUT",
     "ERROR": "PIT STOP"
   },
+  "codes": {
+    "_help": "게임 State 코드를 V1에 보낼 때 바꾸는 표. BANNED는 항상 BROKEN으로 가요 (밴이라는 말은 V1에 보내지 않음).",
+    "BANNED": "BROKEN"
+  },
   "activity": {
     "idle": "대기",
     "leveling": "러닝",
@@ -33,6 +37,12 @@
     "_help": "메소와 주문서(시세로 매긴 메소 값)를 점수로 바꾸는 기준. mesoPerPoint 메소 = 1점. itemWeight는 아이템 값에 곱하는 수 (1 = 메소와 같게).",
     "mesoPerPoint": 10000,
     "itemWeight": 1
+  },
+  "fault": {
+    "_help": "에이전트가 본 밴을 V1에는 고장 신호로 보내요. 종류별 V1 문구 (밴이라는 말은 들어가면 고장으로 바뀜).",
+    "perma": "고장",
+    "temp": "고장",
+    "unknown": "고장"
   },
   "pass": [],
   "_pass_help": "게임 보고에서 허브가 그대로 넘겨줄 칸 이름. 예: [\"hp\", \"charName\"]. V1의 live 줄 x 안에 들어가요."
