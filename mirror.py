@@ -7,9 +7,15 @@ POST {MIRROR_URL}/api/feed {"rows": [...]}, with Authorization: Bearer MIRROR_TO
 Nothing here can slow down or break the game side: rows wait in memory (the newest row per game wins) and a failed send is tried
 again with the next batch.
 
-Names: V1 keeps the naming table (naming.json: worker -> RACER, State -> NEWBIE / READY ..., level -> 퍼포먼스 / 스피드 / 안전).
-This side reads it from GET {MIRROR_URL}/api/naming (again every NAMING_TTL_S) and sends rows that are already renamed, in the
-shape V1 stores (role_label, state_label, level_to ...), so V1 only saves them. Until the table has been read once, rows wait.
+Names: the hub keeps the naming table itself (naming.json next to this file, or NAMING_FILE: worker -> RACER, State -> NEWBIE /
+READY ..., level -> 퍼포먼스 / 스피드 / 안전; owner, 2026-12-08). It is read again every NAMING_TTL_S, and rows go to V1 already
+renamed, in the shape V1 stores (role_label, state_label, level_to ...), so V1 only saves them. Until the table is read, rows wait.
+
+Points: meso and the watched items (scrolls ...) valued in meso at the market price are not sent as meso. They become 점수 with
+the rate in naming.json ("points": {"mesoPerPoint", "itemWeight"}).
+
+Pass-through: naming.json may list "pass": [report keys]. Those keys of a controller's report (numbers, short text, true/false)
+go along as "x": {...} without any code change, so a new field a controller already sends reaches V1 by editing naming.json only.
 
 Proxies are COMPONENTS on the other side: a row names its account's proxy (ip:port) and group, and the proxy list itself
 (ip:port:user:password from the secret store) goes along in the same POST as "components" whenever it changed. The account
@@ -25,8 +31,43 @@ import urllib.request
 
 MAX_PENDING = 2000      # rows kept while the other side is down (one per game, so this is plenty)
 TIMEOUT_S = 8
-NAMING_TTL_S = 300      # read V1's naming.json again after this long
+NAMING_TTL_S = 10       # read naming.json again after this long (a small local file)
+NAMING_FILE = os.environ.get("NAMING_FILE", "").strip() or os.path.join(os.path.dirname(os.path.abspath(__file__)), "naming.json")
 SKILLS = ("perf", "speed", "safety")
+MESO_PER_POINT = 10_000  # default rate when naming.json has no "points" section
+PASS_MAX = 40            # report keys passed through as "x" at most
+
+
+def points(naming: dict, meso, items_meso) -> dict:
+    """meso + item value (meso) -> 점수, with V1's rate. Whole points, rounded down."""
+    pt = naming.get("points") if isinstance(naming.get("points"), dict) else {}
+    per = pt.get("mesoPerPoint")
+    per = per if isinstance(per, (int, float)) and not isinstance(per, bool) and per > 0 else MESO_PER_POINT
+    w = pt.get("itemWeight")
+    w = w if isinstance(w, (int, float)) and not isinstance(w, bool) and w >= 0 else 1
+    pm = int((_num(meso) or 0) // per)
+    pi = int((_num(items_meso) or 0) * w // per)
+    return {"points": pm + pi, "points_meso": pm, "points_items": pi}
+
+
+def raw_of(body: dict) -> dict:
+    """The plain values of a report (numbers, short text, true/false), for naming.json's "pass" list."""
+    out = {}
+    for k, v in body.items():
+        if len(out) >= 200 or not isinstance(k, str) or len(k) > 40:
+            continue
+        if isinstance(v, bool) or _num(v) is not None:
+            out[k] = v
+        elif isinstance(v, str) and len(v) <= 120:
+            out[k] = v
+    return out
+
+
+def passed(naming: dict, row: dict) -> dict | None:
+    keys = naming.get("pass") if isinstance(naming.get("pass"), list) else []
+    raw = row.get("raw") or {}
+    x = {k: raw[k] for k in keys[:PASS_MAX] if isinstance(k, str) and k in raw}
+    return x or None
 
 
 def _num(v):
@@ -76,7 +117,7 @@ def level_to(naming: dict, row: dict) -> str:
 
 
 def rename(naming: dict, row: dict) -> dict:
-    """A row from row_for, renamed with V1's naming.json, in the shape V1 stores (snake_case, *_label, level_to)."""
+    """A row from row_for, renamed with naming.json, in the shape V1 stores (snake_case, *_label, level_to)."""
     return {
         "name": row["name"], "role": row["role"], "role_label": _label(naming, "roles", row["role"]), "t": row.get("t"),
         "level": row.get("level"), "level_to": level_to(naming, row) if row.get("level") is not None else None,
@@ -84,8 +125,10 @@ def rename(naming: dict, row: dict) -> dict:
         "activity": row.get("activity"), "activity_label": _label(naming, "activity", row.get("activity")),
         "stage": row.get("stage"), "stage_label": _label(naming, "stages", row.get("stage")),
         "run": row.get("run"), "run_main": bool(row.get("runMain")), "runs": row.get("runs"), "quests": row.get("quests"),
-        "ch": row.get("ch"), "map": row.get("map"), "map_name": row.get("mapName"), "meso": row.get("meso"), "pc": row.get("pc"),
+        "ch": row.get("ch"), "map": row.get("map"), "map_name": row.get("mapName"), "pc": row.get("pc"),
+        **points(naming, row.get("meso"), row.get("itemsMeso")),
         "proxy": row.get("proxy"), "group": row.get("group"), "group_cars": row.get("groupAccounts"),
+        "x": passed(naming, row),
     }
 
 
@@ -100,7 +143,7 @@ def row_for(farm_state: dict, account_id, body: dict, login: str | None = None, 
            "stage": str(body.get("stage") or "")[:20] or None,
            "ch": _num(body.get("ch")), "map": _num(body.get("map")),
            "mapName": str(body.get("mapName"))[:60] if isinstance(body.get("mapName"), str) else None,
-           "meso": _num(body.get("meso")), "pc": pc or None}
+           "meso": _num(body.get("meso")), "pc": pc or None, "raw": raw_of(body)}
     if a is not None:
         run = a.get("run") or {}
         quests = a.get("quests") or {}
@@ -125,8 +168,8 @@ class Mirror:
         self.token = token or ""
         self.every_s = max(1.0, float(every_s))
         self._post = post or self._http_post
-        self._get = get or self._http_get
-        self.naming: dict | None = None           # V1's naming.json, read from GET /api/naming
+        self._get = get or self._read_naming
+        self.naming: dict | None = None           # the hub's naming.json (NAMING_FILE)
         self._naming_at = 0.0
         self._pending: dict[str, dict] = {}
         self._components: list | None = None      # to send with the next POST (only when the list changed)
@@ -134,6 +177,7 @@ class Mirror:
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self.sent = 0
+        self.last_ok: float | None = None         # when the last POST went through (for the hub page)
         self.last_error: str | None = None
         self._thread = None
         if self.url:
@@ -166,11 +210,11 @@ class Mirror:
                 self._components_sig, self._components = sig, comps
 
     def refresh_naming(self, force: bool = False) -> bool:
-        """Read V1's naming.json when it is missing or older than NAMING_TTL_S. A failed read keeps the last table."""
+        """Read naming.json when it is missing or older than NAMING_TTL_S. A failed read keeps the last table."""
         if not force and self.naming is not None and time.time() - self._naming_at < NAMING_TTL_S:
             return True
         try:
-            got = self._get(self.url + "/api/naming")
+            got = self._get(NAMING_FILE)
             if not isinstance(got, dict):
                 raise ValueError("naming is not an object")
             self.naming, self._naming_at = got, time.time()
@@ -182,7 +226,7 @@ class Mirror:
     def flush(self) -> bool:
         if not self.on:
             return True
-        if not self.refresh_naming():         # no table yet: rows wait (V1 would not know how to name them)
+        if not self.refresh_naming():         # no table yet: rows wait (they could not be renamed)
             return False
         with self._lock:
             rows, self._pending = list(self._pending.values()), {}
@@ -195,7 +239,7 @@ class Mirror:
         try:
             self._post(self.url + "/api/feed", body)
             self.sent += len(rows)
-            self.last_error = None
+            self.last_ok, self.last_error = time.time(), None
             return True
         except Exception as error:          # noqa: BLE001 - the other side being down must never reach the game side
             self.last_error = str(error)[:200]
@@ -206,6 +250,15 @@ class Mirror:
                     self._components = comps
             return False
 
+    def status(self) -> dict:
+        with self._lock:
+            pending = len(self._pending)
+        pt = (self.naming or {}).get("points") if isinstance((self.naming or {}).get("points"), dict) else {}
+        return {"on": self.on, "sent": self.sent, "pending": pending, "lastOk": self.last_ok, "error": self.last_error,
+                "naming": self.naming is not None, "namingAt": self._naming_at or None,
+                "mesoPerPoint": pt.get("mesoPerPoint") or MESO_PER_POINT, "itemWeight": pt.get("itemWeight", 1),
+                "pass": len((self.naming or {}).get("pass") or []) if isinstance((self.naming or {}).get("pass"), list) else 0}
+
     def _http_post(self, url: str, body: dict) -> None:
         data = json.dumps(body, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(url, data=data, method="POST", headers={"Content-Type": "application/json"})
@@ -214,12 +267,10 @@ class Mirror:
         with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
             resp.read()
 
-    def _http_get(self, url: str):
-        req = urllib.request.Request(url, method="GET")
-        if self.token:
-            req.add_header("Authorization", "Bearer " + self.token)
-        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+    @staticmethod
+    def _read_naming(path: str):
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
 
     def _loop(self) -> None:
         while True:

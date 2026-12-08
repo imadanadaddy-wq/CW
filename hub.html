@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>HERV DASH</title>
+<style>
+  /* 허브 화면 = 배선도 한 장. 게임 · 허브 · V1 세 칸과 그 사이 네 갈래 선. 선마다 지금 흐르는지(색)와 마지막 시각. */
+  :root { --bg: #07080b; --panel: #0d0f14; --line: #252c3b; --text: #f4f5f8; --muted: #8a93a6; --accent: #b98ef5;
+    --good: #34d399; --warn: #f2b544; --bad: #f2677b; --off: #3a4150; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: radial-gradient(800px 460px at 50% 0%, rgba(138, 66, 218, .18), transparent 65%), var(--bg);
+    color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 980px; margin: 0 auto; padding: 28px 18px; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 18px; }
+  header img { width: 34px; height: 34px; }
+  h1 { font-size: 18px; margin: 0; letter-spacing: .04em; }
+  header small { color: var(--muted); margin-left: auto; }
+  svg { width: 100%; height: auto; display: block; }
+  .node { fill: var(--panel); stroke: var(--line); stroke-width: 2; }
+  .t1 { fill: var(--text); font-size: 22px; font-weight: 700; text-anchor: middle; }
+  .t2 { fill: var(--muted); font-size: 12.5px; text-anchor: middle; }
+  .big { fill: var(--text); font-size: 30px; font-weight: 700; text-anchor: middle; }
+  .wire { stroke-width: 4; fill: none; stroke: var(--off); }
+  .wire.ok { stroke: var(--good); } .wire.warn { stroke: var(--warn); } .wire.bad { stroke: var(--bad); }
+  .wire.ok.flow { stroke-dasharray: 10 8; animation: run 1.2s linear infinite; }
+  .wire.back.ok.flow { animation-direction: reverse; }
+  @keyframes run { to { stroke-dashoffset: -18; } }
+  @media (prefers-reduced-motion: reduce) { .wire.ok.flow { animation: none; } }
+  .wl { fill: var(--text); font-size: 13px; font-weight: 600; text-anchor: middle; }
+  .ws { fill: var(--muted); font-size: 12px; text-anchor: middle; }
+  .alert { margin: 16px 0 0; padding: 12px 14px; border: 1px solid var(--bad); border-radius: 10px; color: var(--bad); font-size: 14px; display: none; word-break: break-all; }
+  footer { margin-top: 18px; color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  footer a { color: var(--accent); cursor: pointer; text-decoration: none; }
+</style>
+</head>
+<body>
+<main>
+  <header><img src="/logo.png" alt=""><h1>HERV DASH</h1><small id="at">-</small></header>
+
+  <svg viewBox="0 0 960 440" role="img" aria-label="게임이 허브에 보고하고 허브가 점수로 바꿔 V1에 보내며, V1의 계정·그룹·스케줄을 허브가 읽어 게임에 명령으로 내려보내는 흐름과 지금 상태">
+    <defs>
+      <marker id="ah" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8a93a6"/></marker>
+    </defs>
+    <rect class="node" x="10" y="30" width="230" height="380" rx="16"/>
+    <rect class="node" x="365" y="30" width="230" height="380" rx="16"/>
+    <rect class="node" x="720" y="30" width="230" height="380" rx="16"/>
+    <text class="t1" x="125" y="72">게임</text><text class="t2" x="125" y="94">루아 워커 · 타워 · 에이전트</text>
+    <text class="t1" x="480" y="72">허브</text><text class="t2" x="480" y="94">중계만 · 판단하지 않음</text>
+    <text class="t1" x="835" y="72">V1</text><text class="t2" x="835" y="94">기준 · 설정 · 스케줄</text>
+
+    <text class="big" x="125" y="226" id="n-games">-</text><text class="t2" x="125" y="248">보고 중 (워커 · 타워)</text>
+    <text class="big" x="480" y="226" id="n-plan">-</text><text class="t2" x="480" y="248">오늘 스케줄 구간</text>
+    <text class="big" x="835" y="226" id="n-sent">-</text><text class="t2" x="835" y="248">보낸 줄</text>
+
+    <!-- 위 갈래: 보고 -->
+    <path class="wire flow" id="w1" d="M242 140 H362" marker-end="url(#ah)"/>
+    <path class="wire flow" id="w2" d="M597 140 H717" marker-end="url(#ah)"/>
+    <text class="wl" x="302" y="126">① 보고</text><text class="ws" x="302" y="162">레벨 · 메소 · 주문서</text>
+    <text class="wl" x="657" y="126">② 점수로 전송</text><text class="ws" x="657" y="162" id="s2">-</text>
+
+    <!-- 아래 갈래: 계획 -->
+    <path class="wire back flow" id="w3" d="M717 330 H597" marker-end="url(#ah)"/>
+    <path class="wire back flow" id="w4" d="M362 330 H242" marker-end="url(#ah)"/>
+    <text class="wl" x="657" y="316">③ 읽기</text><text class="ws" x="657" y="352" id="s3">-</text>
+    <text class="wl" x="302" y="316">④ 명령</text><text class="ws" x="302" y="352">지금 차례만 켜기</text>
+
+    <text class="ws" x="480" y="140">이름 바꾸기 · 점수 계산</text>
+    <text class="ws" x="480" y="330">CAR → 계정 · ENTRY → 그룹</text>
+    <text class="ws" x="480" y="385" id="s-rate">-</text>
+  </svg>
+
+  <div class="alert" id="alert"></div>
+
+  <footer><span>계정 · 그룹 · 스케줄은 V1에서, 이름 표와 점수 기준은 허브 naming.json에서 바꿔요. 이 화면은 보기만 해요.</span><a id="full">옛 대시보드</a></footer>
+</main>
+<script>
+(() => {
+  const KEY = "proxycheck-token";
+  let token = ""; try { token = localStorage.getItem(KEY) || ""; } catch (e) { /* ignore */ }
+  const H = { Authorization: "Bearer " + token };
+  const $ = (id) => document.getElementById(id);
+  const ago = (sec) => {
+    if (!sec) return "아직 없음";
+    const d = Math.max(0, Math.round(Date.now() / 1000 - sec));
+    return d < 60 ? d + "초 전" : d < 3600 ? Math.round(d / 60) + "분 전" : Math.round(d / 3600) + "시간 전";
+  };
+  const state = (on, okAt, err, staleS) => !on ? "" : err ? "bad" : okAt && Date.now() / 1000 - okAt < staleS ? "ok" : "warn";
+  const wire = (id, cls) => { $(id).setAttribute("class", "wire flow " + ($(id).classList.contains("back") ? "back " : "") + cls); };
+  async function tick() {
+    try {
+      const r = await fetch("/api/hub/status", { headers: H, cache: "no-store" });
+      if (!r.ok) throw new Error(r.status);
+      const s = await r.json(), f = s.feed || {}, y = s.sync || {}, res = y.result || {};
+      $("at").textContent = new Date().toLocaleTimeString();
+      const live = s.games.workers + s.games.towers;
+      $("n-games").textContent = s.games.workers + " · " + s.games.towers;
+      $("n-plan").textContent = y.on ? (res.plan != null ? res.plan : "-") : "꺼짐";
+      $("n-sent").textContent = f.on ? (f.sent || 0).toLocaleString() : "꺼짐";
+      wire("w1", live ? "ok" : "warn");
+      wire("w4", live && y.on && !y.error ? "ok" : y.on ? "warn" : "");
+      wire("w2", state(f.on, f.lastOk, f.error, 60));
+      wire("w3", state(y.on, y.lastAt, y.error, 120));
+      $("s2").textContent = f.on ? ago(f.lastOk) + (f.pending ? " · 대기 " + f.pending : "") : "꺼짐 (MIRROR_URL)";
+      $("s3").textContent = y.on ? ago(y.lastAt) + (res.groups != null ? " · 그룹 " + res.groups : "") : "꺼짐 (V1_SYNC)";
+      $("s-rate").textContent = f.on && f.naming ? Number(f.mesoPerPoint).toLocaleString() + " 메소 = 1점" : "";
+      const errs = [f.error && "V1로 보내기: " + f.error, y.error && "V1에서 받기: " + y.error].filter(Boolean);
+      $("alert").style.display = errs.length ? "block" : "none";
+      $("alert").textContent = errs.join(" / ");
+    } catch (e) { $("at").textContent = "연결 안 됨"; }
+  }
+  $("full").addEventListener("click", async () => {
+    const r = await fetch("/api/app/full", { headers: H, cache: "no-store" });
+    if (!r.ok) return;
+    const html = await r.text();
+    document.open(); document.write(html); document.close();
+  });
+  tick(); setInterval(tick, 5000);
+})();
+</script>
+</body>
+</html>
