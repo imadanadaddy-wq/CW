@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import threading
+import time
 import urllib.request
 
 TIMEOUT_S = 10
@@ -69,7 +70,13 @@ class V1Sync:
         self._get = get or self._http_get
         self.last: dict | None = None             # last result, for the log / state
         self.last_error: str | None = None
+        self.last_at: float | None = None         # when V1 was last read and applied
         self._secrets_sig: str | None = None      # passwords go to the encrypted store only when they changed
+
+    def status(self) -> dict:
+        last = self.last or {}
+        return {"on": self.on, "lastAt": self.last_at, "error": self.last_error,
+                "result": {k: v for k, v in last.items() if isinstance(v, (int, float, str, bool))}}
 
     def start(self) -> "V1Sync":
         if self.on:
@@ -97,7 +104,7 @@ class V1Sync:
             if "error" in out:
                 raise ValueError(out["error"])
             self._secrets_sig = sig
-            self.last, self.last_error = out, None
+            self.last, self.last_error, self.last_at = out, None, time.time()
             return out
         except Exception as error:      # noqa: BLE001 - V1 being down or odd must never stop the game side
             self.last_error = str(error)[:200]

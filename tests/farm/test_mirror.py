@@ -8,6 +8,20 @@ NAMING = {"roles": {"worker": "RACER", "tower": "TOWER"}, "states": {"ON": "CHAL
 get = lambda url: NAMING
 
 class T(unittest.TestCase):
+
+    def test_points_and_pass(self):
+        from mirror import points
+        nm = dict(NAMING, points={"mesoPerPoint": 1000, "itemWeight": 0.5}, **{"pass": ["hp", "inv", "nope"]})
+        self.assertEqual(points(nm, 12_500, 4_000), {"points": 14, "points_meso": 12, "points_items": 2})
+        self.assertEqual(points(NAMING, 25_000, None)["points"], 2)          # no "points" section: 10,000 meso = 1
+        st = {"accounts": {"7": {"name": "acc7", "level": 18, "state": "NEW"}}}
+        r = row_for(st, 7, {"meso": 5000, "hp": 77, "inv": [1, 2], "who": "x"}, "login7", 1)
+        r["itemsMeso"] = 3000
+        out = rename(nm, r)
+        self.assertEqual((out["points"], out["points_meso"], out["points_items"]), (6, 5, 1))
+        self.assertNotIn("meso", out)
+        self.assertEqual(out["x"], {"hp": 77})                              # lists are never passed, unknown keys skipped
+        self.assertIsNone(rename(NAMING, r)["x"])
     def test_row_and_flush(self):
         st = {"accounts": {"7": {"name": "acc7", "level": 18, "state": "ON", "activity": "leveling",
               "run": {"n": 2, "main": False}, "runs": 1, "quests": {"1": 2, "2": 1}, "meso": 5}}}

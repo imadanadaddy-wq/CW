@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<link rel="icon" href="/favicon.ico" sizes="any">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>HERV DASH</title>
+<style>
+  :root { --bg: #07080b; --panel: #0d0f14; --line: #252c3b; --text: #f4f5f8; --muted: #8a93a6; --accent: #8a42da; --accent-2: #b98ef5;
+    --good: #34d399; --warn: #f2b544; --bad: #f2677b; }
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; background: radial-gradient(700px 420px at 50% 0%, rgba(138, 66, 218, .18), transparent 65%), var(--bg);
+    color: var(--text); font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 640px; margin: 0 auto; padding: 32px 20px; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 24px; }
+  header img { width: 36px; height: 36px; }
+  h1 { font-size: 18px; margin: 0; letter-spacing: .04em; }
+  header small { color: var(--muted); margin-left: auto; }
+  .flow { display: grid; grid-template-columns: 1fr auto 1fr auto 1fr; align-items: center; gap: 8px; margin-bottom: 20px; text-align: center; }
+  .node { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 8px; }
+  .node b { display: block; font-size: 22px; }
+  .node span { color: var(--muted); font-size: 12px; }
+  .arrow { color: var(--muted); font-size: 12px; }
+  .card { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; }
+  .card h2 { font-size: 13px; color: var(--muted); font-weight: 600; margin: 0 0 8px; display: flex; gap: 8px; align-items: center; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); display: inline-block; }
+  .dot.ok { background: var(--good); } .dot.warn { background: var(--warn); } .dot.bad { background: var(--bad); }
+  .row { display: flex; justify-content: space-between; padding: 3px 0; }
+  .row span:first-child { color: var(--muted); }
+  .err { color: var(--bad); font-size: 13px; word-break: break-all; }
+  footer { margin-top: 24px; color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; }
+  footer a { color: var(--accent-2); cursor: pointer; text-decoration: none; }
+</style>
+</head>
+<body>
+<main>
+  <header><img src="/logo.png" alt=""><h1>HERV DASH</h1><small id="at">-</small></header>
+
+  <div class="flow">
+    <div class="node"><b id="g-games">-</b><span>게임 (워커 · 타워)</span></div>
+    <div class="arrow">→<br>점수</div>
+    <div class="node"><b>HUB</b><span>중계</span></div>
+    <div class="arrow">→<br>←</div>
+    <div class="node"><b>V1</b><span>기준 · 설정</span></div>
+  </div>
+
+  <div class="card">
+    <h2><i class="dot" id="d-feed"></i>V1로 보내기 (게임 보고 → 점수)</h2>
+    <div class="row"><span>마지막 전송</span><span id="f-ok">-</span></div>
+    <div class="row"><span>보낸 줄 / 대기</span><span id="f-sent">-</span></div>
+    <div class="row"><span>점수 기준 (V1 naming.json)</span><span id="f-rate">-</span></div>
+    <div class="err" id="f-err"></div>
+  </div>
+
+  <div class="card">
+    <h2><i class="dot" id="d-sync"></i>V1에서 받기 (CAR · COMPONENTS · ENTRY)</h2>
+    <div class="row"><span>마지막 받음</span><span id="s-ok">-</span></div>
+    <div class="row"><span>결과</span><span id="s-res">-</span></div>
+    <div class="err" id="s-err"></div>
+  </div>
+
+  <div class="card">
+    <h2><i class="dot" id="d-mk"></i>아이템 시세 (주문서 → 메소)</h2>
+    <div class="row"><span>품목 수 / 받은 시각</span><span id="m-res">-</span></div>
+  </div>
+
+  <footer><span>설정과 이름은 V1에서 바꿔요. 여기는 중계만 해요.</span><a id="full">옛 대시보드</a></footer>
+</main>
+<script>
+(() => {
+  const KEY = "proxycheck-token";
+  let token = ""; try { token = localStorage.getItem(KEY) || ""; } catch (e) { /* ignore */ }
+  const H = { Authorization: "Bearer " + token };
+  const $ = (id) => document.getElementById(id);
+  const ago = (sec) => {
+    if (!sec) return "아직 없음";
+    const d = Math.max(0, Math.round(Date.now() / 1000 - sec));
+    return d < 60 ? d + "초 전" : d < 3600 ? Math.round(d / 60) + "분 전" : Math.round(d / 3600) + "시간 전";
+  };
+  const dot = (el, on, okAt, err, staleS) => {
+    el.className = "dot " + (!on ? "" : err ? "bad" : okAt && Date.now() / 1000 - okAt < staleS ? "ok" : "warn");
+  };
+  async function tick() {
+    try {
+      const r = await fetch("/api/hub/status", { headers: H, cache: "no-store" });
+      if (!r.ok) throw new Error(r.status);
+      const s = await r.json(), f = s.feed || {}, y = s.sync || {}, m = s.market;
+      $("at").textContent = new Date().toLocaleTimeString();
+      $("g-games").textContent = s.games.workers + " · " + s.games.towers;
+      dot($("d-feed"), f.on, f.lastOk, f.error, 60);
+      $("f-ok").textContent = f.on ? ago(f.lastOk) : "꺼짐 (MIRROR_URL 없음)";
+      $("f-sent").textContent = f.on ? (f.sent || 0).toLocaleString() + " / " + (f.pending || 0) : "-";
+      $("f-rate").textContent = f.on ? (f.naming ? Number(f.mesoPerPoint).toLocaleString() + " 메소 = 1점" + (f.itemWeight !== 1 ? " · 아이템 ×" + f.itemWeight : "") : "아직 못 읽음") : "-";
+      $("f-err").textContent = f.error || "";
+      dot($("d-sync"), y.on, y.lastAt, y.error, 120);
+      $("s-ok").textContent = y.on ? ago(y.lastAt) : "꺼짐 (V1_SYNC 없음)";
+      $("s-res").textContent = y.on && y.result ? Object.entries(y.result).map(([k, v]) => k + " " + v).join(" · ") || "-" : "-";
+      $("s-err").textContent = y.error || "";
+      $("d-mk").className = "dot " + (m && m.items ? "ok" : "warn");
+      $("m-res").textContent = m ? m.items + "개 · " + (m.fetchedAt ? new Date(m.fetchedAt).toLocaleString() : "아직 없음") : "꺼짐";
+    } catch (e) { $("at").textContent = "연결 안 됨"; }
+  }
+  $("full").addEventListener("click", async () => {
+    const r = await fetch("/api/app/full", { headers: H, cache: "no-store" });
+    if (!r.ok) return;
+    const html = await r.text();
+    document.open(); document.write(html); document.close();
+  });
+  tick(); setInterval(tick, 5000);
+})();
+</script>
+</body>
+</html>

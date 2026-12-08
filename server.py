@@ -1,6 +1,6 @@
 """Dashboard page and HTTP JSON API. Standard library only.
 
-GET  /                               dashboard page (index.html)
+GET  /                               hub page (hub.html; the logo lock first when an unlock pattern is set)
 GET  /setup.cmd                      PC setup script download, no token needed
 GET  /api/health                     no token needed, used as the deploy health check
 GET  /api/headers                    parser column names, no token needed
@@ -10,7 +10,9 @@ GET  /api/scamalytics?ip=1.2.3.4     Scamalytics fraud score
 GET  /api/proxy-check?ip=1.2.3.4     both
 POST /api/proxy-check                {"targets": ["1.2.3.4", "host:port:user:pass", ...]}
 GET  /                               with FARM_UNLOCK_PATTERN set: only the logo shell; the dashboard is served by /api/app
-GET  /api/app                        the dashboard page itself (token)
+GET  /api/app                        the hub page itself (token)
+GET  /api/app/full                   the old full dashboard (index.html, token), until its pages are gone
+GET  /api/hub/status                 the hub page's numbers: feed to V1, sync from V1, games reporting (token)
 POST /api/unlock                     {"pattern": "30112"} -> {"token": ...}; 5 wrong tries lock it for 15 minutes
 GET  /api/farm/state                 farm dashboard state (token)
 GET  /api/fleet/state                PCs, sessions, 3-shift schedule, roster (token)
@@ -186,7 +188,8 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                  setup_script: bytes | None, headers_store: HeaderStore, farm: FarmStore | None = None,
                  unlock: Unlocker | None = None, shell: bytes | None = None, logo: bytes | None = None,
                  fleet: Fleet | None = None, agent_token: str | None = None, market: Market | None = None,
-                 typists: Typists | None = None, mirror: Mirror | None = None):
+                 typists: Typists | None = None, mirror: Mirror | None = None, v1sync: V1Sync | None = None,
+                 full_page: bytes | None = None):
     def mirror_note(body: dict, fleet_side: bool, hello: bool = False) -> None:
         """The same hello / report goes to the second dashboard as well (mirror.py, off without MIRROR_URL)."""
         if mirror is None or not mirror.on or farm is None:
@@ -203,12 +206,30 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 row = row_for(farm.s, aid, body, login, pc)
                 if row and fleet_side and fleet is not None and row["role"] == "worker":
                     row.update(where_of(fleet, login))
+                if row and fleet is not None and aid is not None:
+                    w = fleet.hold.worth(aid)    # meso + watched items (scrolls ...) in meso -> 점수 in mirror.rename
+                    if w:
+                        row["meso"], row["itemsMeso"] = w
                 comps = components_from(fleet) if fleet_side and fleet is not None and hello else None
             mirror.note(row)
             if comps:
                 mirror.note_components(comps)
         except Exception as exc:       # the mirror must never fail a controller request
             print(f"mirror: {type(exc).__name__}", flush=True)
+
+    def hub_status() -> dict:
+        """What the hub page shows: is the line to V1 working (both ways), and how many games are reporting."""
+        now_ms = int(time.time() * 1000)
+        games = {"workers": 0, "towers": 0}
+        if fleet is not None:
+            with farm._lock:
+                for r in fleet.hold.it["last"].values():
+                    if now_ms - (r.get("t") or 0) < 3 * 60_000:
+                        games["towers" if r.get("role") == "tower" else "workers"] += 1
+        return {"now": time.time(), "games": games,
+                "feed": mirror.status() if mirror is not None else {"on": False},
+                "sync": v1sync.status() if v1sync is not None else {"on": False},
+                "market": {"items": len(market.s["items"]), "fetchedAt": market.s["fetchedAt"]} if market is not None else None}
 
     class Handler(BaseHTTPRequestHandler):
         timeout = REQUEST_TIMEOUT_S
@@ -297,10 +318,15 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 data = _asset(name)
                 if data:
                     return self._send_bytes(200, kind, data, {"Cache-Control": "public, max-age=3600"})
-            if parsed.path == "/api/app":
+            if parsed.path in ("/api/app", "/api/app/full"):
                 if not self._authorized():
                     return self._send(401, {"error": "unauthorized"})
-                return self._send_bytes(200, "text/html; charset=utf-8", page, PAGE_HEADERS)
+                body = full_page if parsed.path == "/api/app/full" and full_page is not None else page
+                return self._send_bytes(200, "text/html; charset=utf-8", body, PAGE_HEADERS)
+            if parsed.path == "/api/hub/status":
+                if not self._authorized():
+                    return self._send(401, {"error": "unauthorized"})
+                return self._send(200, hub_status())
             if parsed.path == "/setup.cmd" and setup_script is not None:
                 # Public on purpose: the script holds no secrets and is fetched on a fresh PC.
                 return self._send_bytes(200, "application/octet-stream", setup_script,
@@ -536,8 +562,12 @@ def main() -> None:
     data_dir = os.environ.get("PROXYCHECK_DATA_DIR", "").strip() or PROJECT_DIR
     os.makedirs(data_dir, exist_ok=True)
     headers_store = HeaderStore(os.path.join(data_dir, "headers.json"))
-    with open(os.path.join(PROJECT_DIR, "index.html"), "rb") as handle:
+    # The hub page (hub.html) is the page now: the line to V1 and the games reporting, nothing to set here. The old full dashboard
+    # (index.html) stays at /api/app/full until its pages are gone.
+    with open(os.path.join(PROJECT_DIR, "hub.html"), "rb") as handle:
         page = handle.read()
+    with open(os.path.join(PROJECT_DIR, "index.html"), "rb") as handle:
+        full_page = handle.read()
     setup_path = os.path.join(PROJECT_DIR, "setup.cmd")
     setup_script = None
     if os.path.isfile(setup_path):
@@ -595,7 +625,7 @@ def main() -> None:
     print(f"v1sync: on={v1sync.on}" + (f" every={v1sync.every_s:g}s" if v1sync.on else ""), flush=True)
     server = ThreadingHTTPServer((host, port),
                                  make_handler(checker, allow_origin, token, page, setup_script, headers_store, farm,
-                                              unlock, shell, logo, fleet, agent_token, market, Typists(), mirror))
+                                              unlock, shell, logo, fleet, agent_token, market, Typists(), mirror, v1sync, full_page))
     print(f"proxycheck listening on http://{host}:{port}", flush=True)
 
     def stop(signum, frame):       # a redeploy sends SIGTERM: leave the loop so the last changes are written

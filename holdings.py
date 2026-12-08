@@ -307,6 +307,17 @@ class Holdings:
         rows.sort(key=lambda r: -r["total"])
         return rows, [{"d": h["d"], "meso": h.get("meso", 0), "items": h.get("items", 0)} for h in hist[-30:]]
 
+    def worth(self, aid) -> tuple | None:
+        """(meso, watched items at the market price in meso) of one game, for the points sent to V1 (mirror.py). None: no report yet."""
+        r = self.it["last"].get(str(aid)) if aid is not None else None
+        if not r:
+            return None
+        px, items = self._prices(), 0
+        for key, n in r["items"].items():
+            en = ((self.it["names"].get(key) or {}).get("en") or "").lower()
+            items += n * px[en]["p"] if en in px else 0
+        return (r["meso"] or 0), int(items)
+
     # -------- for the dashboard
     def _prices(self) -> dict:
         mk = getattr(self.fl, "market", None)
