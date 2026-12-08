@@ -2,8 +2,8 @@
 <html lang="ko">
 <head>
 <meta charset="utf-8">
-<link rel="icon" href="/favicon.ico" sizes="any">
-<link rel="icon" type="image/png" href="/favicon.png">
+<link rel="icon" href="favicon.ico" sizes="any">
+<link rel="icon" type="image/png" href="favicon.png">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>Hyeong dash</title>
@@ -41,10 +41,10 @@
 <body>
 <div class="wrap">
   <header>
-    <img class="mark" src="/logo.png" alt="" draggable="false">
+    <img class="mark" src="logo.png" alt="" draggable="false">
     <div><h1>Hyeong dash</h1><small>대시보드</small></div>
     <input id="token" type="password" autocomplete="off" placeholder="토큰" aria-label="토큰">
-    <img class="me" src="/hyeong.png" alt="" draggable="false">
+    <img class="me" src="hyeong.png" alt="" draggable="false">
   </header>
 
   <section class="card">
@@ -63,62 +63,5 @@
     </div>
   </section>
 </div>
-<script>
-(() => {
-  const $ = (id) => document.getElementById(id);
-  const KEY = "proxycheck-token";
-  try { $("token").value = localStorage.getItem(KEY) || ""; } catch (error) {}
-  $("token").addEventListener("change", () => {
-    try { localStorage.setItem(KEY, $("token").value); } catch (error) {}
-    loadHook();
-  });
-
-  async function api(path, body) {
-    const headers = {};
-    const token = $("token").value.trim();
-    if (token) headers["Authorization"] = "Bearer " + token;
-    const init = { headers, cache: "no-store" };
-    if (body !== undefined) {
-      init.method = "POST";
-      headers["Content-Type"] = "application/json";
-      init.body = JSON.stringify(body);
-    }
-    const response = await fetch(path, init);
-    return { status: response.status, data: await response.json().catch(() => ({})) };
-  }
-
-  async function loadHealth() {
-    try {
-      const { data } = await api("/api/health");
-      $("health-dot").className = "dot " + (data.ok ? "ok" : "bad");
-      $("health-text").textContent = data.ok ? "정상" : "응답 이상";
-    } catch (error) {
-      $("health-dot").className = "dot bad";
-      $("health-text").textContent = "연결 안 됨";
-    }
-  }
-
-  function showHook(res) {
-    if (res.status === 401) { $("hook-status").textContent = "토큰을 넣어 주세요."; return; }
-    const w = res.data.webhook || {};
-    let text = w.set ? "웹훅이 설정되어 있어요." : "웹훅이 없어요.";
-    if (w.err) text += " 마지막 오류: " + w.err;
-    if (res.data.error) text = res.data.error;
-    $("hook-status").textContent = text;
-  }
-  async function loadHook() { try { showHook(await api("/api/webhook")); } catch (error) {} }
-
-  $("hook-save").addEventListener("click", async () => {
-    showHook(await api("/api/webhook", { action: "set", url: $("hook-url").value.trim() }));
-    $("hook-url").value = "";
-  });
-  $("hook-test").addEventListener("click", async () => showHook(await api("/api/webhook", { action: "test" })));
-  $("hook-clear").addEventListener("click", async () => showHook(await api("/api/webhook", { action: "clear" })));
-
-  loadHealth();
-  loadHook();
-  setInterval(loadHealth, 30000);
-})();
-</script>
 </body>
 </html>
