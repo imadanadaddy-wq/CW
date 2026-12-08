@@ -217,6 +217,29 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
         except Exception as exc:       # the mirror must never fail a controller request
             print(f"mirror: {type(exc).__name__}", flush=True)
 
+    def checklist(now_ms: int) -> list:
+        """전체 구동 준비: the old dashboard's 시작 전 점검 plus the line to V1. Shows the state only; nothing here starts or stops anything."""
+        rows = []
+        if mirror is not None or v1sync is not None:
+            y = v1sync.status() if v1sync is not None else {"on": False}
+            f = mirror.status() if mirror is not None else {"on": False}
+            fresh = lambda at, s: bool(at) and time.time() - at < s
+            res = y.get("result") or {}
+            rows.append({"k": "v1in", "ok": y["on"] and fresh(y.get("lastAt"), 120),
+                         "text": (f"V1에서 CAR {res.get('accounts', 0)} · COMPONENTS {res.get('proxies', 0)} · ENTRY {res.get('groups', 0)} 받음"
+                                  if y["on"] and fresh(y.get("lastAt"), 120) else "V1에서 받기 꺼짐 (V1_SYNC)" if not y["on"]
+                                  else "V1에서 못 받고 있어요" + (f": {y.get('error')}" if y.get("error") else ""))})
+            plan = (fleet.v1plan or {}).get("blocks") if fleet is not None else None
+            rows.append({"k": "plan", "ok": bool(y["on"] and plan),
+                         "text": f"V1 스케줄 받음 (오늘 {len(plan)}구간)" if y["on"] and plan else "V1 스케줄 아직 없음"})
+            rows.append({"k": "v1out", "ok": f["on"] and fresh(f.get("lastOk"), 60) and (f.get("sent") or 0) > 0,
+                         "text": f"V1로 RACER 송신 확인 ({(f.get('sent') or 0):,}줄)" if f["on"] and fresh(f.get("lastOk"), 60) and f.get("sent")
+                                 else "V1로 보내기 꺼짐 (MIRROR_URL)" if not f["on"] else f"V1로 못 보내고 있어요: {f.get('error')}" if f.get("error") else "V1로 보낸 줄이 아직 없어요 (게임 보고를 기다려요)"})
+        if fleet is not None:
+            with farm._lock:
+                rows += fleet._preflight(now_ms)
+        return rows
+
     def hub_status() -> dict:
         """What the hub page shows: is the line to V1 working (both ways), and how many games are reporting."""
         now_ms = int(time.time() * 1000)
@@ -226,7 +249,7 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 for r in fleet.hold.it["last"].values():
                     if now_ms - (r.get("t") or 0) < 3 * 60_000:
                         games["towers" if r.get("role") == "tower" else "workers"] += 1
-        return {"now": time.time(), "games": games,
+        return {"now": time.time(), "games": games, "checklist": checklist(now_ms),
                 "feed": mirror.status() if mirror is not None else {"on": False},
                 "sync": v1sync.status() if v1sync is not None else {"on": False},
                 "market": {"items": len(market.s["items"]), "fetchedAt": market.s["fetchedAt"]} if market is not None else None}
