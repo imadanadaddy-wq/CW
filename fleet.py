@@ -295,6 +295,8 @@ class Fleet:
         self._by_pc = {}                 # pc -> its slots in order
         self._seat = None                # login -> (slot, idx)
         self._loc = {}                   # slot key -> (computed at, valid until, locate() result)
+        self.plan_mode = False           # V1_SYNC on (v1sync.py): whose turn it is comes from V1's schedule only, never from the own plan
+        self.v1plan = None               # the last V1 schedule: {"at", "blocks", "entryCars"}
         if f["groupsUsed"] and not f["groupMode"]:      # state saved while "last group deleted" still meant "fill the seats from the queue"
             f["groupMode"] = True
             self.assign()
@@ -347,8 +349,72 @@ class Fleet:
             return sorted(own + fast_windows(fs, lo, hi), key=lambda w: w[1])
         return windows(self._slot_seed(key), slot["offset"], lo, hi)
 
+    # -------- V1's schedule (PART 운영탭). The hub does not decide anything by itself (owner, 2026-12-08): while V1_SYNC is on, whose
+    # turn it is in a seat comes from V1 only. The seat's group = the V1 ENTRY its members belong to, and the block's car (A / B / C or a
+    # SPARE car) plays. The own 3-shift plan, daily caps and 빈 시간 채우기 are never used then, also not when V1 cannot be reached: the
+    # last schedule V1 sent is followed (it ends with its day) and the owner is told (v1sync.py). The hub's own checks (ban marks, halt,
+    # a broken / finished account, 수동 시험) are on hold in this mode: they do not stop or start a game.
+    def set_v1plan(self, blocks: list, now: int) -> None:
+        clean, entry_cars = [], {}
+        for b in blocks if isinstance(blocks, list) else []:
+            if not isinstance(b, dict) or not isinstance(b.get("car"), str) or not isinstance(b.get("entry"), str):
+                continue
+            st, en = b.get("start"), b.get("end")
+            if not isinstance(st, (int, float)) or not isinstance(en, (int, float)) or en <= st:
+                continue
+            clean.append({"entry": b["entry"], "car": b["car"], "spare": b.get("letter") == "S", "start": int(st), "end": int(en)})
+            if b.get("letter") != "S":
+                entry_cars.setdefault(b["entry"], set()).add(b["car"])
+        self.v1plan = {"at": now, "blocks": sorted(clean, key=lambda x: x["start"]), "entryCars": entry_cars}
+        self._loc.clear()
+
+    def _plan_on(self, now: int = 0) -> bool:
+        return self.plan_mode
+
+    def _plan_entry(self, slot: dict):
+        if not self.v1plan:
+            return None
+        members = {m for m in slot["members"] if m}
+        best, hit = None, 0
+        for entry, cars in self.v1plan["entryCars"].items():
+            n = len(cars & members)
+            if n > hit:
+                best, hit = entry, n
+        return best
+
+    def _plan_locate(self, slot: dict, now: int) -> dict:
+        entry = self._plan_entry(slot)
+        cur = nxt = None
+        for b in self.v1plan["blocks"] if entry else []:
+            if b["entry"] != entry:
+                continue
+            w = {"idx": slot["members"].index(b["car"]) if b["car"] in slot["members"] else None,
+                 "start": b["start"], "end": b["end"], "login": b["car"]}
+            if b["start"] <= now < b["end"]:
+                cur = w
+            elif b["start"] > now and (nxt is None or b["start"] < nxt["start"]):
+                nxt = w
+        return {"cur": cur, "next": nxt}
+
+    def _plan_turn(self, slot: dict, now: int):
+        cur = self._plan_locate(slot, now)["cur"]
+        login = cur["login"] if cur else None
+        return login if login and login in self.f["roster"] else None      # V1 decides: no ban / state check here (on hold)
+
+    def _plan_slot(self, login: str, now: int):
+        """The seat a car that has no seat of its own (a SPARE car) plays in right now by V1's schedule, or None."""
+        if not self.v1plan:
+            return None
+        b = next((b for b in self.v1plan["blocks"] if b["car"] == login and b["start"] <= now < b["end"]), None)
+        if b is None:
+            return None
+        cars = self.v1plan["entryCars"].get(b["entry"]) or set()
+        return next((sl for sl in self.f["slots"].values() if cars & {m for m in sl["members"] if m}), None)
+
     def _locate(self, slot: dict, now: int) -> dict:
         """locate() for a slot, remembered until the current block ends (or the next one starts)."""
+        if self._plan_on(now):
+            return self._plan_locate(slot, now)
         key = f"{slot['pc']}-{slot['n']}"
         fs = self.f.get("fast")
         sig = (slot["offset"], fs["t0"] if fs and fs.get("seat") == key else None)
@@ -474,6 +540,8 @@ class Fleet:
 
     def _turn(self, slot: dict, now: int, cur=None):
         """_turn_own, and when nobody of the seat may play: a NEW account of a waiting group (빈 시간 채우기, see _filler)."""
+        if self._plan_on(now):
+            return self._plan_turn(slot, now)
         cur = cur if cur is not None else self._locate(slot, now)["cur"]
         own = self._turn_own(slot, now, cur) if cur else None
         key = f"{slot['pc']}-{slot['n']}"
@@ -612,6 +680,10 @@ class Fleet:
 
     def _seat_others(self, slot: dict, login: str) -> list:
         """The other accounts that may hold this seat's one game: its members and its filler (also one that is leaving)."""
+        if self._plan_on(self._now()):
+            entry = self._plan_entry(slot)
+            spares = {b["car"] for b in self.v1plan["blocks"] if b["entry"] == entry and b["spare"]} if entry and self.v1plan else set()
+            return [m for m in slot["members"] if m and m != login] + sorted(x for x in spares if x != login and x not in slot["members"])
         fe = self.f["fill"].get(f"{slot['pc']}-{slot['n']}")
         extra = [fe["login"]] if fe and fe["login"] != login else []
         return [m for m in slot["members"] if m and m != login] + extra
@@ -1455,7 +1527,7 @@ class Fleet:
         for k in banned:
             seen.setdefault(k, now)
         recent = sum(1 for t in seen.values() if t and now - t < HALT_WINDOW_MS)
-        if recent >= HALT_BANS and not self.f["halt"]["on"]:
+        if recent >= HALT_BANS and not self.f["halt"]["on"] and not self.plan_mode:     # V1 mode: the automatic stop is on hold
             self._halt(f"최근 1시간 새 밴 {recent}건", now)
 
     def halt_set(self, body: dict) -> dict:
@@ -1842,7 +1914,7 @@ class Fleet:
                 login = self._turn(slot, now, loc["cur"])         # the block's account, or the one that plays in its place today
                 ent = self.f["roster"].get(login) if login else None
                 a = self._acct(login) if login else None
-                if not ent or ent.get("bad") or (a is not None and not self._runnable(a)):     # no farm record yet = never started = NEW
+                if not ent or (not self.plan_mode and (ent.get("bad") or (a is not None and not self._runnable(a)))):     # no farm record yet = never started = NEW
                     continue
                 if a is not None and a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS:
                     ent.pop("webTry", None)                       # its controller reports: it runs
@@ -3254,6 +3326,12 @@ class Fleet:
         block, or somebody else's whose account is done for the day (see _turn)."""
         slot, idx = self._find_member(login)
         now = self._now()
+        if self._plan_on(now):
+            slot = slot or self._plan_slot(login, now)
+            if slot is None:
+                return None, None, None
+            cur = self._plan_locate(slot, now)["cur"]
+            return slot, idx, (cur if cur and self._plan_turn(slot, now) == login else None)
         if slot is None:
             hit = self._fill_slot(login, leaving=True)         # 빈 시간 채우기: no seat of its own, filling another one's idle time
             if hit is None:
@@ -3269,7 +3347,8 @@ class Fleet:
     def _decide(self, aid: str, pc: int) -> dict:
         farm = self.farm
         farm._sweep_timers()
-        if self.f["halt"]["on"]:                       # mass-ban stop: every running client closes itself
+        plan = self._plan_on()                         # V1 mode: halt / ban / broken account / 수동 시험 are on hold (see set_v1plan)
+        if self.f["halt"]["on"] and not plan:          # mass-ban stop: every running client closes itself
             a0 = farm.s["accounts"].get(aid)
             if a0:
                 a0["activity"] = "idle"
@@ -3277,7 +3356,7 @@ class Fleet:
         a = farm.s["accounts"].get(aid)
         if not a:
             return {"action": "idle", "reason": "unknown_account"}
-        if not self._runnable(a):
+        if not self._runnable(a) and not plan:
             a["activity"] = "idle"
             return self._leave(aid, pc, reason="error" if a.get("state") == "ERROR" else "off")
         self._day_rules(a, self._now())             # (the report that reached the target level turned it to WAIT a moment ago)
@@ -3286,12 +3365,12 @@ class Fleet:
             a["activity"] = "idle"
             return self._leave(aid, pc, reason="not_seated")
         now = self._now()
-        if win is None and self._hold_left(now):        # 수동 시험: a seated account plays even when it is not its turn (no close)
+        if win is None and not plan and self._hold_left(now):        # 수동 시험: a seated account plays even when it is not its turn (no close)
             win = {"start": now, "end": now + self._hold_left(now)}
         if win is None:
             if a["activity"] == "resting":
                 a["activity"] = "idle"
-            return self._leave(aid, pc, reason="off_shift" if self._can_play(a["name"], now) else "daily_cap")
+            return self._leave(aid, pc, reason="off_shift" if plan or self._can_play(a["name"], now) else "daily_cap")
         if a["activity"] == "leveling" and farm._eligible(a):
             return farm._level_cmd(a)
         if farm._eligible(a):
@@ -3385,7 +3464,7 @@ class Fleet:
             login = self._turn(slot, now, loc["cur"])
             ent = self.f["roster"].get(login) if login else None
             a = self._acct(login) if login else None
-            if not ent or not self._runnable(a) or ent.get("profileId") is None:
+            if not ent or (not self.plan_mode and not self._runnable(a)) or ent.get("profileId") is None:
                 continue
             if LAUNCH_VIA_WEB:
                 continue

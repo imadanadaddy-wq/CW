@@ -8,7 +8,7 @@ from v1sync import V1Sync, translate
 
 
 def v1(cars=6, comps=2, entries=(("E1", "1", 1, 0), ("E2", "1", 2, 1)), check="승인"):
-    return {"leagues": [{"name": "1", "no": 1, "tower": "T"}],
+    return {"leagues": [{"name": "1", "no": 1, "tower": "T"}], "schedule": {"blocks": []},
             "cars": [{"name": f"car{i}@m.com", "secret": f"PW{i}"} for i in range(cars)],
             "components": [{"name": f"10.0.0.{i}:80:u{i}:p{i}", "a": f"10.0.0.{i}", "b": "80", "c": f"u{i}", "d": f"p{i}"} for i in range(comps)],
             "entries": [{"name": n, "league": lg, "slot": s, "tower_check": check, "cars": [f"car{3 * k + j}@m.com" for j in range(3)],
