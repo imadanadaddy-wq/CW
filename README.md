@@ -52,14 +52,16 @@ POST /api/proxy-check     {"targets": ["1.2.3.4", "host:port:user:pass"]}
 - ip-api.com 무료판은 분당 45회, HTTP 전용. 이 한도는 서버의 IP 기준이라 Railway의 공유 출구 IP에서는 더 빨리 걸릴 수 있다.
 - 결과는 IP별로 10분간 메모리에 캐시된다(`PROXYCHECK_CACHE_TTL_SECONDS`).
 
-## H1(V1 리그)로 같이 보내기 (mirror.py)
+## V1 리그로 같이 보내기 (mirror.py)
 
-컨트롤러가 보내는 hello / report를 이 서버가 처리한 뒤, 같은 내용을 H1 대시보드에도 5초마다 묶어서 보낸다 (`POST <MIRROR_URL>/api/feed`).
-켜려면 환경 변수 `MIRROR_URL`(예: `https://h1-v1.up.railway.app`)과 `MIRROR_TOKEN`(H1의 `API_TOKEN`)을 넣는다. 비우면 꺼진다.
+이 서버(HERV DASH, 옛 CW)는 게임에서 온 데이터를 받아 V1으로 빠르게 넘기는 역할이다. V1으로 가는 데이터는 모두 이 서버를 거친다.
 
-- 한 줄 = 게임 하나: 로그인(H1의 CAR 이름 A), 역할(`worker` / `tower`), 레벨, State, 21 run 번호, 끝낸 퀘스트 수, 채널 · 맵, 메소, PC, 프록시(ip:port), 그룹(H1의 ENTRY).
-- 프록시 = H1의 COMPONENTS: 프록시 목록(ip:port:user:password, 비밀번호 저장소에서)이 바뀔 때마다 같이 보낸다. 계정 비밀번호와 이 서버의 토큰은 보내지 않는다. H1이 꺼져 있어도 게임 쪽은 그대로 돌고, 못 보낸 줄은 다음 묶음에 다시 간다.
-- 이름 바꾸기(worker → RACER 등)와 레벨을 퍼포먼스 / 스피드 / 안전 중 어디에 넣을지는 H1의 `naming.json`에서 정한다. 표는 H1에 두고, 바꾸는 일은 여기서 한다: `GET <MIRROR_URL>/api/naming`으로 표를 읽고(5분마다 새로) 이미 바꾼 줄(`role_label`, `state_label`, `level_to` …)을 보낸다. 표를 한 번도 못 읽었으면 줄은 보내지 않고 기다린다.
+컨트롤러가 보내는 hello / report를 이 서버가 처리한 뒤, 같은 내용을 V1 대시보드에도 5초마다 묶어서 보낸다 (`POST <MIRROR_URL>/api/feed`).
+켜려면 환경 변수 `MIRROR_URL`(예: `https://h1-v1.up.railway.app`)과 `MIRROR_TOKEN`(V1의 `API_TOKEN`)을 넣는다. 비우면 꺼진다.
+
+- 한 줄 = 게임 하나: 로그인(V1의 CAR 이름 A), 역할(`worker` / `tower`), 레벨, State, 21 run 번호, 끝낸 퀘스트 수, 채널 · 맵, 메소, PC, 프록시(ip:port), 그룹(V1의 ENTRY).
+- 프록시 = V1의 COMPONENTS: 프록시 목록(ip:port:user:password, 비밀번호 저장소에서)이 바뀔 때마다 같이 보낸다. 계정 비밀번호와 이 서버의 토큰은 보내지 않는다. V1이 꺼져 있어도 게임 쪽은 그대로 돌고, 못 보낸 줄은 다음 묶음에 다시 간다.
+- 이름 바꾸기(worker → RACER 등)와 레벨을 퍼포먼스 / 스피드 / 안전 중 어디에 넣을지는 V1의 `naming.json`에서 정한다. 표는 V1에 두고, 바꾸는 일은 여기서 한다: `GET <MIRROR_URL>/api/naming`으로 표를 읽고(5분마다 새로) 이미 바꾼 줄(`role_label`, `state_label`, `level_to` …)을 보낸다. 표를 한 번도 못 읽었으면 줄은 보내지 않고 기다린다.
 
 ## 용어 (주인 정의, 2026-12-07)
 
