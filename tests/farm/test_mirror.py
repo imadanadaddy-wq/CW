@@ -138,6 +138,17 @@ class T(unittest.TestCase):
         st["accounts"]["7"]["lastRun"]["doneAt"] = now - 60_000                     # later reports: the new run has no level yet
         self.assertIsNone(rename(NAMING, row_for(st, 7, {"level": 22}, "login7", 2))["level"])
 
+    def test_missions_go_to_the_farm_once(self):
+        got = []
+        naming = dict(NAMING, missions={"_help": "x", "ids": ["", ""]})
+        m = Mirror(None, "", 999, get=lambda path: naming)
+        m.on_missions = got.append
+        m.refresh_naming(force=True); m.refresh_naming(force=True)
+        self.assertEqual(got, [[]])                                            # blank boxes: none, told once
+        naming["missions"] = {"ids": ["1021", " 2050 ", "x"]}
+        m.refresh_naming(force=True)
+        self.assertEqual(got[-1], [1021, 2050])
+
     def test_waits_for_naming(self):
         sent, table = [], [None]
         def g(url):
