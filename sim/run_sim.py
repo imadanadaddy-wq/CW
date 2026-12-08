@@ -98,6 +98,7 @@ def main() -> int:
     ap.add_argument("--seed", type=int, default=7)
     ap.add_argument("--step", type=int, default=10, help="한 번에 지나가는 분")
     ap.add_argument("--fault-day", type=float, default=9.5, help="이 날 첫 ENTRY의 A CAR에 고장 신호 (0 = 안 함)")
+    ap.add_argument("--no-sim-tab", action="store_true", help="SIMULATION 탭 시험(단계 바꾸기, 꺼짐 신호 끄기)을 안 함")
     ap.add_argument("--h1", default=os.environ.get("H1_DIR") or os.path.join(os.path.dirname(ROOT), "h1"))
     ap.add_argument("--out", default=os.path.join(ROOT, "sim", "out"))
     ap.add_argument("--port", type=int, default=3977)
@@ -208,12 +209,37 @@ def run(args, rng, clock, v1: V1, tmp: str) -> int:
         events.append({"t": clock(), "car": car, "text": text, "kind": kind})
 
     end = clock() + int(args.days * DAY)
+    # V1 SIMULATION 탭에서 운영자가 하는 일 (실제 V1 API로): (날, 할 일, CAR, 값)
+    plan = [] if args.no_sim_tab else [
+        (2.3, "force", cars[4], "READY"),            # 아직 NEWBIE일 수 있는 RACER를 READY로
+        (6.2, "free", cars[-1], 180),                # SPARE를 꺼짐 신호 없이 3시간 손으로 켜기
+        (7.0, "force", cars[5], "CHALLENGE WEEK"),
+        (10.6, "force", cars[3], "NEWBIE"),          # FINAL DAY까지 간 RACER에게 새 슬롯
+        (11.2, "force", cars[1], "FINAL DAY"),
+    ]
+    plan = [(clock() + int(d * DAY), a, c, v) for d, a, c, v in plan if d < args.days]
+    expect: dict = {}                                 # CAR -> (허브가 가야 할 단계, 언제까지)
+    HUB_OF = {"NEWBIE": "NEW", "READY": "WAIT", "CHALLENGE WEEK": "ON", "FINAL DAY": "COMPLETE"}
     fault_at = clock() + int(args.fault_day * DAY) if args.fault_day else None
     last_sync = -1
+    manual: dict = {}
     prev_state, prev_stage, prev_trait = {}, {}, {}
     step = args.step * MIN
     while clock() < end:
         now = clock()
+        # 0) SIMULATION 탭 (운영자)
+        for item in [p for p in plan if p[0] <= now]:
+            plan.remove(item)
+            _, act, car, val = item
+            if act == "force":
+                v1.call("POST", "/api/cars/force", {"names": [car], "to": val})
+                event(car, f"SIMULATION: 단계를 {val}(으)로", "sim")
+                if val in HUB_OF:
+                    expect[car] = (HUB_OF[val], now + 3 * step)
+            else:
+                v1.call("POST", "/api/cars/free", {"names": [car], "minutes": val})
+                event(car, f"SIMULATION: 꺼짐 신호 끄기 {val}분, 손으로 켬", "sim")
+                manual[car] = now + val * MIN
         for k in [k for k in streak if k not in hit_now]:
             del streak[k]
         hit_now.clear()
@@ -232,6 +258,11 @@ def run(args, rng, clock, v1: V1, tmp: str) -> int:
             for blk in fl.v1plan["blocks"] if fl.v1plan else []:
                 if blk["spare"] and blk["start"] <= now < blk["end"] and blk["car"] in games:
                     want.setdefault(blk["car"], fl._plan_slot(blk["car"], now))
+        for login, until in list(manual.items()):     # 꺼짐 신호를 끈 CAR는 손으로 켬
+            if until > now:
+                want.setdefault(login, None)
+            else:
+                del manual[login]
         for login, slot in want.items():
             g = games.get(login)
             if g and not g.on:
@@ -267,6 +298,8 @@ def run(args, rng, clock, v1: V1, tmp: str) -> int:
                 g.meso += int(rng.uniform(300, 1500) * args.step)
                 body.update(level=g.level(), charName=g.char, meso=g.meso)
             elif act in ("finish", "switch"):
+                if g.login in manual and manual[g.login] > now:
+                    check("free", g.login, "꺼짐 신호를 껐는데 허브가 끄라고 해요 (" + str(cmd.get("reason")) + ")")
                 g.on, g.cmd = False, None
                 event(g.login, "들어옴 (" + (cmd.get("reason") or act) + ")")
                 note({"account": g.pid, "stage": "LOGIN"}, False)
@@ -319,10 +352,17 @@ def run(args, rng, clock, v1: V1, tmp: str) -> int:
                 check("stage", login, f"단계가 달라요: 허브 {hub_label}, V1 {stage_v1}", hold=3)
             if s["due"] and not g.on and not s["repair"]:
                 check("idle", login, "스케줄 차례인데 안 달려요", hold=3)
-            if g.on and not s["due"] and (g.cmd or {}).get("action") in ("level", "rest"):
+            if g.on and not s["due"] and login not in manual and (g.cmd or {}).get("action") in ("level", "rest"):
                 check("extra", login, "스케줄 밖인데 달려요 (30분 넘게)", hold=3)
             if g.on and s["repair"] and (g.cmd or {}).get("action") in ("level", "rest"):
                 check("repair", login, "REPAIR인데 아직 달려요", hold=2)
+            if login in expect:
+                want_state, by = expect[login]
+                if a.get("state") == want_state:
+                    del expect[login]
+                elif now >= by:
+                    check("force", login, f"SIMULATION으로 바꾼 단계를 허브가 안 따라가요 (허브 {hub_label})")
+                    del expect[login]
             if a.get("state") == "ERROR":
                 check("error", login, "허브에서 PIT STOP: " + str(a.get("note") or ""))
             if lr.get("level_to") and lr.get("level") and lr["level"] >= 2 and not lr.get("trait"):

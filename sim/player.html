@@ -48,6 +48,7 @@ button[aria-pressed=true]{background:rgba(138,66,218,.25);border-color:var(--acc
 .mk i{position:absolute;top:1px;width:10px;height:10px;border-radius:50%;transform:translateX(-50%);border:2px solid var(--bg)}
 .mk i.fault{border-radius:2px;background:var(--bad);transform:translateX(-50%) rotate(45deg)}
 .mk i.match{box-shadow:0 0 0 2px var(--gold)}
+.mk i.sim{border-radius:0;width:0;height:0;border:6px solid transparent;border-top:9px solid #5cc8ff;background:none;top:0}
 .ph{position:absolute;top:0;bottom:0;width:2px;background:#fff;box-shadow:0 0 10px rgba(255,255,255,.6);pointer-events:none}
 .legend{display:flex;flex-wrap:wrap;gap:6px 16px;color:var(--mute);font-size:13px;margin-top:10px}
 .legend span{display:inline-flex;align-items:center;gap:6px}.legend em{display:inline-block;width:14px;height:10px;border-radius:3px}
@@ -75,7 +76,7 @@ button[aria-pressed=true]{background:rgba(138,66,218,.25);border-color:var(--acc
 .list li{display:grid;grid-template-columns:96px minmax(0,1fr);gap:10px;padding:7px 4px;border-top:1px solid rgba(49,59,84,.6);font-size:14px}
 .list li time{color:var(--mute);font-variant-numeric:tabular-nums;white-space:nowrap}
 .list li.go{cursor:pointer}.list li.go:hover{background:var(--panel2)}
-.list li.k-fault span,.list li.k-bad span{color:var(--bad)}.list li.k-trait span{color:#C39BF2}.list li.k-stage span{color:var(--warn)}
+.list li.k-fault span,.list li.k-bad span{color:var(--bad)}.list li.k-sim span{color:#5cc8ff}.list li.k-trait span{color:#C39BF2}.list li.k-stage span{color:var(--warn)}
 .list li.future{opacity:.35}
 .ok{color:var(--ok)}
 .note{color:var(--mute);font-size:13px;margin-top:10px}
@@ -141,17 +142,17 @@ function start(D) {
   // 레인
   const runs = (ci, k, map) => { const out = []; let cur = null; for (let i = 0; i < N; i++) { const v = map(at(i, ci, k), i); if (!cur || cur.v !== v) { cur = { v, a: F[i][0], b: F[i][0] }; out.push(cur); } cur.b = i + 1 < N ? F[i + 1][0] : t1; } return out; };
   const days = []; for (let t = t0; t <= t1; t += DAY) days.push(t);
-  const ev = (car) => D.events.filter((e) => e.car === car && (e.kind === 'new' || e.kind === 'fault' || e.kind === 'trait'));
+  const ev = (car) => D.events.filter((e) => e.car === car && (e.kind === 'new' || e.kind === 'fault' || e.kind === 'trait' || e.kind === 'sim'));
   const lanes = D.cars.map((car, ci) => {
     const v1 = runs(ci, 'v1', (v, i) => (at(i, ci, 'repair') ? 'REPAIR' : v)).map((r) => '<s style="left:' + pct(r.a) + '%;width:' + (pct(r.b) - pct(r.a)) + '%;background:' + (r.v === 'REPAIR' ? 'repeating-linear-gradient(135deg,#f2557a 0 4px,#7a2a3e 4px 8px)' : ST[r.v] || '#313B54') + '" title="V1 ' + esc(r.v) + '"></s>').join('');
     const hb = runs(ci, 'hubLabel', (v) => v).map((r) => '<s style="left:' + pct(r.a) + '%;width:' + (pct(r.b) - pct(r.a)) + '%;background:' + (ST[r.v] || '#313B54') + '" title="허브 ' + esc(r.v) + '"></s>').join('');
-    const mk = ev(car).filter((e) => e.kind !== 'new').map((e) => { if (e.kind === 'fault') return '<i class="fault" style="left:' + pct(e.t) + '%" title="' + esc(when(e.t) + ' ' + e.text) + '"></i>';
+    const mk = ev(car).filter((e) => e.kind !== 'new').map((e) => { if (e.kind === 'sim') return '<i class="sim" style="left:' + pct(e.t) + '%" title="' + esc(when(e.t) + ' ' + e.text) + '"></i>'; if (e.kind === 'fault') return '<i class="fault" style="left:' + pct(e.t) + '%" title="' + esc(when(e.t) + ' ' + e.text) + '"></i>';
       const t = Object.keys(TR).find((x) => e.text.includes(x)); return '<i class="' + (e.text.includes('찰떡') ? 'match' : '') + '" style="left:' + pct(e.t) + '%;background:' + ((TR[t] || {}).c || '#fff') + '" title="' + esc(when(e.t) + ' ' + e.text) + '"></i>'; }).join('');
     return '<div class="lane"><div class="who"><b>' + esc(D.code[car] || 'SPARE') + '</b><small>' + esc(car) + '</small></div><div class="tr" data-c="' + ci + '"><div class="mk">' + mk + '</div><div class="v1">' + v1 + '</div><div class="hb">' + hb + '</div></div></div>';
   }).join('');
   $('lanes').innerHTML = '<div class="axis"><span></span><div class="tr">' + days.map((t, i) => '<i style="left:' + pct(t) + '%">' + (i + 1) + '일</i>').join('') + '</div></div>' + lanes + '<div class="ph" id="ph"></div>';
   $('legend').innerHTML = Object.entries({ 'NEWBIE': ST.NEWBIE, 'READY': ST.READY, 'CHALLENGE WEEK': ST['CHALLENGE WEEK'], 'FINAL DAY': ST['FINAL DAY'], 'SPARE': ST.SPARE }).map(([k, c]) => '<span><em style="background:' + c + '"></em>' + k + '</span>').join('') +
-    '<span><em style="background:repeating-linear-gradient(135deg,#f2557a 0 4px,#7a2a3e 4px 8px)"></em>REPAIR</span><span>굵은 띠 = V1 단계, 얇은 띠 = 허브 단계 (색이 다르면 엇갈림)</span><span>점 = 새 기량의 성격 (금테 = 찰떡), 마름모 = 고장</span>';
+    '<span><em style="background:repeating-linear-gradient(135deg,#f2557a 0 4px,#7a2a3e 4px 8px)"></em>REPAIR</span><span>굵은 띠 = V1 단계, 얇은 띠 = 허브 단계 (색이 다르면 엇갈림)</span><span>점 = 새 기량의 성격 (금테 = 찰떡), 마름모 = 고장, 파란 삼각형 = SIMULATION 탭에서 바꿈</span>';
   // 재생
   const seek = $('seek'); seek.max = N - 1;
   let fi = 0, playing = false, speed = 4, timer = null;

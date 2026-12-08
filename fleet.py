@@ -298,6 +298,7 @@ class Fleet:
         self._loc = {}                   # slot key -> (computed at, valid until, locate() result)
         self.plan_mode = False           # V1_SYNC on (v1sync.py): whose turn it is comes from V1's schedule only, never from the own plan
         self.v1plan = None               # the last V1 schedule: {"at", "blocks", "entryCars"}
+        self.v1free = {}                 # V1 SIMULATION 꺼짐 신호 끄기: CAR -> until (ms), from v1sync
         if f["groupsUsed"] and not f["groupMode"]:      # state saved while "last group deleted" still meant "fill the seats from the queue"
             f["groupMode"] = True
             self.assign()
@@ -2292,6 +2293,11 @@ class Fleet:
         """Roster login of a Violet profile id, or None."""
         return next((lg for lg, e in self.f["roster"].items() if str(e.get("profileId")) == aid), None)
 
+    def _v1_free(self, login: str, now: int) -> int:
+        """V1 SIMULATION: until when this CAR gets no close (off its track turn) and plays when it is started by hand; 0 = not."""
+        until = (getattr(self, "v1free", None) or {}).get(login) or 0
+        return until if until > now else 0
+
     def _hold_left(self, now: int) -> int:
         return max(0, self._hold_until - now)
 
@@ -3367,7 +3373,10 @@ class Fleet:
             return self._leave(aid, pc, reason="error" if a.get("state") == "ERROR" else "off")
         self._day_rules(a, self._now())             # (the report that reached the target level turned it to WAIT a moment ago)
         slot, idx, win = self._scheduled(a["name"])
-        if slot is None:
+        free = self._v1_free(a["name"], self._now()) if plan else 0
+        if free and win is None:                    # V1 SIMULATION 꺼짐 신호 끄기: this CAR plays now whatever the schedule says
+            win = {"start": self._now(), "end": free}
+        if slot is None and not free:
             a["activity"] = "idle"
             return self._leave(aid, pc, reason="not_seated")
         now = self._now()

@@ -25,6 +25,7 @@ An ENTRY in no league does not become a group (V1 takes an ENTRY out of its leag
 from __future__ import annotations
 
 import hashlib
+from datetime import datetime
 import gzip
 import json
 import os
@@ -34,6 +35,13 @@ import urllib.error
 import urllib.request
 
 TIMEOUT_S = 10
+FORCE_MAX_AGE_MS = 10 * 60_000   # 단계 바꾸기: a command from V1 is run only this soon after it was given
+FORCE_ACTIONS = {                 # V1 stage -> the hub's old test action (CHALLENGE WEEK depends on the state: see _force_one)
+    "NEWBIE": "test_new",         # a new slot from the start (first 기량 to 15 again)
+    "READY": "mark_wait",         # the first 기량 counts as reached: 72 h from now
+    "NEXT": "test_target",        # the 기량 being grown counts as reached: the next one starts
+    "FINAL DAY": "test_complete",
+}
 ALERT_AFTER_S = 60      # V1 not read (or no schedule) this long: the owner is told once (Discord webhook + log), and again when it is back
 
 
@@ -146,6 +154,10 @@ class V1Sync:
             with self.lock:                           # V1's PART schedule decides whose turn it is (fleet.set_v1plan)
                 self.fleet.set_v1plan(sched.get("blocks") or [], self.fleet._now())
             out = dict(out, plan=len(self.fleet.v1plan["blocks"]))
+            self._note_free(data)
+            forced = self._apply_force(data)
+            if forced:
+                out["forced"] = forced
             self._etag = self._got_tag                # only now: a read that failed to apply is fetched in full again
             self.last, self.last_error, self.last_at = out, None, time.time()
             self._since = time.time()
@@ -160,6 +172,62 @@ class V1Sync:
                 self._tell(f"HERV DASH: V1 스케줄을 {int(time.time() - self._since)}초째 못 받고 있어요 ({self.last_error}). "
                            "허브는 마지막으로 받은 스케줄대로만 해요.")
             return {"error": self.last_error}
+
+    def _note_free(self, data: dict) -> None:
+        """V1 SIMULATION 꺼짐 신호 끄기: CAR -> free_until (ISO). Those CARs are not told to close until then (fleet._v1_free)."""
+        free = {}
+        for c in data.get("cars") or []:
+            if isinstance(c, dict) and c.get("free_until"):
+                try:
+                    free[_s(c.get("name"), 120)] = int(datetime.fromisoformat(str(c["free_until"]).replace("Z", "+00:00")).timestamp() * 1000)
+                except ValueError:
+                    pass
+        with self.lock:
+            self.fleet.v1free = free
+
+    def _apply_force(self, data: dict) -> int:
+        """단계 바꾸기 (V1 PIT): V1 puts {"id", "to", "at"} on a CAR, the hub carries it out once with the old test actions. The hub
+        decides nothing: it only maps the V1 stage onto its own state. A command older than FORCE_MAX_AGE_MS is not run (a fresh hub
+        state must not replay old ones)."""
+        done = self.fleet.f.setdefault("v1force", {})
+        n = 0
+        for c in data.get("cars") or []:
+            f = c.get("force") if isinstance(c, dict) else None
+            name = _s(c.get("name"), 120) if isinstance(c, dict) else ""
+            if not isinstance(f, dict) or not name or not f.get("id") or (done.get(name) or {}).get("id") == f["id"]:
+                continue
+            rec = {"id": f["id"], "to": f.get("to"), "t": self.fleet._now()}
+            try:
+                at = int(datetime.fromisoformat(str(f.get("at")).replace("Z", "+00:00")).timestamp() * 1000)
+            except (TypeError, ValueError):
+                at = 0
+            if abs(self.fleet._now() - at) > FORCE_MAX_AGE_MS:
+                rec["err"] = "old"
+            else:
+                rec.update(self._force_one(name, f.get("to")))
+            done[name] = rec
+            n += 1
+            print("v1sync force: " + json.dumps({"car": name, **rec}, ensure_ascii=False), flush=True)
+        return n
+
+    def _force_one(self, login: str, to) -> dict:
+        with self.lock:
+            ent = self.fleet.f["roster"].get(login) or {}
+            pid = ent.get("profileId")
+            a = self.fleet.farm.s["accounts"].get(str(pid)) if pid is not None else None
+            if a is None:
+                return {"err": "not started yet"}
+            if to == "CHALLENGE WEEK":
+                action = "test_ready" if a["state"] == "WAIT" else "mark_on"
+            else:
+                action = FORCE_ACTIONS.get(to)
+            if not action:
+                return {"err": "unknown stage"}
+            got = self.fleet.farm.account_action({"id": a["id"], "action": action})
+            if got.get("error"):
+                return {"err": str(got["error"])[:80], "action": action}
+            a["activity"] = "idle"            # the game that runs it gets its new task with its next report
+            return {"ok": True, "action": action}
 
     def _preview(self, data: dict, want: dict) -> dict:
         """V1_SYNC=dry: what V1_SYNC=1 would change here. Nothing is applied."""
