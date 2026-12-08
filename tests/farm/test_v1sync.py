@@ -32,6 +32,16 @@ class T(unittest.TestCase):
         d = v1(); d["entries"][0]["league"] = None
         self.assertEqual(len(translate(d)["groups"]), 1)
 
+    def test_league_number_only(self):
+        d = {"leagues": [{"name": "3", "no": 3, "brand": "SECRET BRAND"}, {"name": "x", "brand": "no number"}],
+             "cars": [{"name": f"c{i}"} for i in range(6)],
+             "components": [{"name": "p", "a": "1.1.1.1", "b": "80", "c": "u", "d": "p"}],
+             "entries": [{"name": "E1", "league": "3", "slot": 1, "cars": ["c0", "c1", "c2"], "component": "p"},
+                         {"name": "E2", "league": "x", "slot": 1, "cars": ["c3", "c4", "c5"], "component": "p"}]}
+        out = translate(d)
+        self.assertEqual([(g["bundle"], g["n"]) for g in out["groups"]], [(3, 1)])     # a league with no number: no group
+        self.assertNotIn("BRAND", repr(out))
+
     def test_dry_only_shows_what_would_change(self):
         self.sync.run_once()                                            # applied once: 6 accounts, groups 1-1 and 1-2
         before = (sorted(self.fl.f["roster"]), list(self.fl.f["proxyPool"]), [g["accounts"] for g in self.fl.f["groups"]])
