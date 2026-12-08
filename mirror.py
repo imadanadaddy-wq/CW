@@ -60,6 +60,16 @@ def points(naming: dict, meso, items_meso) -> dict:
     return {"points": pm + pi, "points_meso": pm, "points_items": pi}
 
 
+def mission_ids(m: dict) -> list:
+    """naming.json "missions" ids: the filled boxes as whole numbers (blank or not a number = skipped)."""
+    out = []
+    for x in (m.get("ids") or [])[:10] if isinstance(m.get("ids"), list) else []:
+        t = str(x).strip()
+        if t.isdigit() and 0 < int(t) < 10 ** 9:
+            out.append(int(t))
+    return out
+
+
 def raw_of(body: dict) -> dict:
     """The plain values of a report (numbers, short text, true/false), for naming.json's "pass" list."""
     out = {}
@@ -224,6 +234,8 @@ class Mirror:
         self._components_sig: str | None = None
         self._last_sent: dict[str, tuple] = {}    # name -> (row without its time, when sent): unchanged rows wait up to RESEND_S
         self._faults: list = []                   # the agent's ban signals, sent with the next POST as 고장 ("faults"; V1 does 반려 / REPAIR)
+        self.on_missions = None                   # naming.json "missions" changed: (ids) -> farm runQuests (server.py)
+        self._missions: list | None = None
         self.on_repair = None                     # called when V1 answers that it took ENTRYs out (v1sync reads the new schedule at once)
         self._lock = threading.Lock()
         self._wake = threading.Event()
@@ -276,10 +288,27 @@ class Mirror:
             if not isinstance(got, dict):
                 raise ValueError("naming is not an object")
             self.naming, self._naming_at = got, time.time()
+            self._apply_missions()
             return True
         except Exception as error:          # noqa: BLE001
             self.last_error = "naming: " + str(error)[:180]
             return self.naming is not None
+
+    def _apply_missions(self) -> None:
+        """naming.json "missions": {"ids": ["", ""]} -> the 21 run's quest ids (farm runQuests) through on_missions, only when changed.
+        Blank boxes = none (the level alone). The ids never go to V1: it only gets how many are done (quests)."""
+        if self.on_missions is None:
+            return
+        m = (self.naming or {}).get("missions")
+        if not isinstance(m, dict):
+            return
+        ids = mission_ids(m)
+        if ids != self._missions:
+            self._missions = ids
+            try:
+                self.on_missions(ids)
+            except Exception as error:     # noqa: BLE001
+                self.last_error = "missions: " + str(error)[:160]
 
     def flush(self) -> bool:
         if not self.on:

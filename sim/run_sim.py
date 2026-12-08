@@ -99,6 +99,7 @@ def main() -> int:
     ap.add_argument("--step", type=int, default=10, help="한 번에 지나가는 분")
     ap.add_argument("--fault-day", type=float, default=9.5, help="이 날 첫 ENTRY의 A CAR에 고장 신호 (0 = 안 함)")
     ap.add_argument("--no-sim-tab", action="store_true", help="SIMULATION 탭 시험(단계 바꾸기, 꺼짐 신호 끄기)을 안 함")
+    ap.add_argument("--missions", default="", help="임무 번호 (쉼표로): naming.json 임무 칸을 채운 걸로 시험")
     ap.add_argument("--h1", default=os.environ.get("H1_DIR") or os.path.join(os.path.dirname(ROOT), "h1"))
     ap.add_argument("--out", default=os.path.join(ROOT, "sim", "out"))
     ap.add_argument("--port", type=int, default=3977)
@@ -139,6 +140,8 @@ def main() -> int:
 def run(args, rng, clock, v1: V1, tmp: str) -> int:
     naming = json.load(open(os.path.join(ROOT, "naming.json"), encoding="utf-8"))
     states = naming.get("states") or {}
+    if args.missions:
+        naming.setdefault("missions", {})["ids"] = [x.strip() for x in args.missions.split(",")]
     # ---- V1 준비: LEAGUE 1, ENTRY n개 (CAR 3대 + COMPONENTS 1개), SPARE CAR
     n_e = args.entries
     cars = [f"r{i + 1:02d}" for i in range(3 * n_e + args.spares)]
@@ -158,6 +161,8 @@ def run(args, rng, clock, v1: V1, tmp: str) -> int:
     mirror = Mirror(None, v1.hub, post=lambda url, body: (sent.append(body), v1.call("POST", "/api/feed", body, token=v1.hub))[1],
                     get=lambda path: naming)
     mirror.url = v1.base                    # 스레드 없이: flush는 시뮬레이션이 부름
+    mirror.on_missions = lambda ids: farm.update_settings({"runQuests": ids})   # server.py와 같이
+    mirror.refresh_naming(force=True)
     fl.on_ban = mirror.note_faults
     out0 = sync.run_once()
     if "error" in out0:

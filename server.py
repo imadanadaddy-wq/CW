@@ -651,6 +651,7 @@ def main() -> None:
     threading.Thread(target=market_loop, daemon=True).start()
     fleet.market = market                      # 보유 현황 joins its items with these prices
     mirror = Mirror.from_env()                 # MIRROR_URL: hello / report go to the second dashboard (H1) as well
+    mirror.on_missions = lambda ids: farm.update_settings({"runQuests": ids})   # naming.json 임무 칸 -> 21 run 퀘스트 번호
     print(f"mirror: on={mirror.on}" + (f" every={mirror.every_s:g}s" if mirror.on else ""), flush=True)
     v1sync = V1Sync.from_env(fleet, farm._lock)   # V1_SYNC=1: CAR / COMPONENTS / ENTRY from V1 become accounts / proxies / groups here
     if v1sync.on and not v1sync.dry and mirror.on:   # the agent's ban signals go to V1 as 고장 (never as ban); V1's answer (REPAIR) is read back at once
