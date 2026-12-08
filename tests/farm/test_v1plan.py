@@ -3,7 +3,8 @@ import os, sys, tempfile, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from farm import FarmStore
-from fleet import Fleet, PLAN_FRESH_MS
+from fleet import Fleet
+import v1sync
 from secrets_store import SecretStore
 from v1sync import V1Sync
 
@@ -34,6 +35,7 @@ class T(unittest.TestCase):
             {"entry": "E2", "car": "car3@m.com", "letter": "A", "start": n + H, "end": n + 2 * H},
             {"entry": "E2", "car": "car4@m.com", "letter": "B", "start": n + 2 * H, "end": n + 3 * H},
             {"entry": "E2", "car": "car5@m.com", "letter": "C", "start": n + 3 * H, "end": n + 4 * H}]}
+        self.good = self.data
         self.sync = V1Sync("http://v1", "t", self.fl, self.farm._lock, 999, get=lambda url: self.data)
 
     def slot_of(self, login):
@@ -58,19 +60,35 @@ class T(unittest.TestCase):
         self.assertIn("car6@m.com", self.fl._seat_others(s2, "car3@m.com"))
         self.assertIsNone(self.fl._scheduled("car3@m.com")[2])
 
-    def test_banned_car_does_not_play(self):
+    def test_safety_on_hold(self):
         self.sync.run_once()
-        self.fl.f["roster"]["car1@m.com"]["bad"] = "ban"
-        self.assertIsNone(self.fl._turn(self.slot_of("car0@m.com"), self.now))
+        s1 = self.slot_of("car0@m.com")
+        self.fl.f["roster"]["car1@m.com"]["bad"] = "ban"                  # ban mark: on hold, V1 decides
+        self.assertEqual(self.fl._turn(s1, self.now), "car1@m.com")
 
-    def test_off_and_stale(self):
-        self.sync.use_schedule = False
+    def test_no_fallback_and_alert(self):
+        told = []
+        class Hook:
+            def send(self, t): told.append(t); return True
+        self.fl.hook = Hook()
         self.sync.run_once()
-        self.assertIsNone(self.fl.v1plan)
-        self.sync.use_schedule = True
-        self.sync.run_once()
-        self.assertTrue(self.fl._plan_on(self.now))
-        self.assertFalse(self.fl._plan_on(self.now + PLAN_FRESH_MS + 1))  # V1 silent too long: the own plan again
+        s1 = self.slot_of("car0@m.com")
+        self.data = {"cars": []}                                          # V1 broken
+        self.sync._since -= v1sync.ALERT_AFTER_S + 1
+        self.assertIn("error", self.sync.run_once())
+        self.assertEqual(len(told), 1); self.assertIn("못 받고", told[0])
+        self.sync.run_once(); self.assertEqual(len(told), 1)             # told once
+        self.assertTrue(self.fl._plan_on())                               # still V1's last schedule, not the own plan
+        self.assertEqual(self.fl._turn(s1, self.now), "car1@m.com")
+        self.assertIsNone(self.fl._turn(s1, self.now + 10 * H))          # past V1's blocks: nobody, no own plan
+        self.data = self.good
+        self.sync.run_once(); self.assertIn("다시", told[-1])
+
+    def test_no_schedule_from_v1(self):
+        del self.data["schedule"]
+        self.assertIn("schedule", self.sync.run_once()["error"])
+        self.assertTrue(self.fl._plan_on())
+        self.assertIsNone(self.fl._turn(self.fl.f["slots"][next(iter(self.fl.f["slots"]))], self.now))
 
 
 if __name__ == "__main__":

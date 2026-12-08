@@ -12,7 +12,8 @@ GET {MIRROR_URL}/api/all, then
 
 V1 is the source: an account, proxy or group that is not in V1 is taken out here. Ban marks, holds and Violet profile links stay
 with HERV DASH. The schedule comes from V1 too: /api/all carries V1's PART schedule ("schedule": {"blocks": [...]}) and whose turn it
-is in a seat follows it (fleet.set_v1plan; V1_SCHEDULE=0 keeps the own 3-shift plan instead). Nothing is applied when V1 answers with no CAR at all (a fresh or broken V1 must not empty this side).
+is in a seat follows it (fleet.set_v1plan). The own 3-shift plan is never used then. When V1 cannot be read (or sends no schedule)
+for ALERT_AFTER_S, the owner is told once (Discord webhook + log); the hub keeps the last schedule and decides nothing by itself. Nothing is applied when V1 answers with no CAR at all (a fresh or broken V1 must not empty this side).
 An ENTRY that TOWER rejected (tower_check = 반려) or that is in no league does not become a group.
 """
 from __future__ import annotations
@@ -25,6 +26,7 @@ import time
 import urllib.request
 
 TIMEOUT_S = 10
+ALERT_AFTER_S = 60      # V1 not read (or no schedule) this long: the owner is told once (Discord webhook + log), and again when it is back
 
 
 def _s(v, n=200) -> str:
@@ -72,8 +74,11 @@ class V1Sync:
         self.last: dict | None = None             # last result, for the log / state
         self.last_error: str | None = None
         self.last_at: float | None = None         # when V1 was last read and applied
-        self.use_schedule = os.environ.get("V1_SCHEDULE", "1").strip() != "0"   # follow V1's schedule (V1_SCHEDULE=0: the own plan)
         self._secrets_sig: str | None = None      # passwords go to the encrypted store only when they changed
+        self._since = time.time()                 # failing since (or started at): for the alert
+        self.alerted = False
+        if self.on:
+            fleet.plan_mode = True                # whose turn it is comes from V1 only, never from the own plan (fleet.set_v1plan)
 
     def status(self) -> dict:
         last = self.last or {}
@@ -108,15 +113,33 @@ class V1Sync:
                 raise ValueError(out["error"])
             self._secrets_sig = sig
             sched = data.get("schedule") if isinstance(data.get("schedule"), dict) else None
-            if self.use_schedule and sched is not None:       # V1's PART schedule decides whose turn it is (fleet.set_v1plan)
-                with self.lock:
-                    self.fleet.set_v1plan(sched.get("blocks") or [], self.fleet._now())
-                out = dict(out, plan=len(self.fleet.v1plan["blocks"]))
+            if sched is None:
+                raise ValueError("V1 sent no schedule: the last one is kept")
+            with self.lock:                           # V1's PART schedule decides whose turn it is (fleet.set_v1plan)
+                self.fleet.set_v1plan(sched.get("blocks") or [], self.fleet._now())
+            out = dict(out, plan=len(self.fleet.v1plan["blocks"]))
             self.last, self.last_error, self.last_at = out, None, time.time()
+            self._since = time.time()
+            if self.alerted:
+                self.alerted = False
+                self._tell("HERV DASH: V1 스케줄을 다시 받아요.")
             return out
         except Exception as error:      # noqa: BLE001 - V1 being down or odd must never stop the game side
             self.last_error = str(error)[:200]
+            if not self.alerted and time.time() - self._since >= ALERT_AFTER_S:
+                self.alerted = True        # only told: the hub keeps the last schedule V1 sent and does not decide by itself
+                self._tell(f"HERV DASH: V1 스케줄을 {int(time.time() - self._since)}초째 못 받고 있어요 ({self.last_error}). "
+                           "허브는 마지막으로 받은 스케줄대로만 해요.")
             return {"error": self.last_error}
+
+    def _tell(self, text: str) -> None:
+        print("v1sync alert: " + text, flush=True)
+        hook = getattr(self.fleet, "hook", None)
+        try:
+            if hook is not None:
+                hook.send(text)
+        except Exception:               # noqa: BLE001
+            pass
 
     def _http_get(self, url: str):
         req = urllib.request.Request(url, method="GET")
