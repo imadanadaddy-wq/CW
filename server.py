@@ -56,6 +56,7 @@ from market import Market
 from secrets_store import SecretStore
 from typist import Typists
 from notify import Notifier
+from mirror import Mirror, row_for
 from proxycheck import Config, ProxyChecker, load_env_file, validate_public_ip
 
 MAX_TARGETS = 50
@@ -184,7 +185,25 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                  setup_script: bytes | None, headers_store: HeaderStore, farm: FarmStore | None = None,
                  unlock: Unlocker | None = None, shell: bytes | None = None, logo: bytes | None = None,
                  fleet: Fleet | None = None, agent_token: str | None = None, market: Market | None = None,
-                 typists: Typists | None = None):
+                 typists: Typists | None = None, mirror: Mirror | None = None):
+    def mirror_note(body: dict, fleet_side: bool) -> None:
+        """The same hello / report goes to the second dashboard as well (mirror.py, off without MIRROR_URL)."""
+        if mirror is None or not mirror.on or farm is None:
+            return
+        try:
+            aid = body.get("account") if body.get("account") is not None else body.get("current")
+            with farm._lock:
+                login, pc = None, None
+                if fleet_side and fleet is not None:
+                    login = fleet._pc_login(str(aid)) if aid is not None else None
+                    raw = body.get("pc")
+                    pc = int(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) else (
+                        farm.s["accounts"].get(str(aid), {}).get("pc") if aid is not None else None)
+                row = row_for(farm.s, aid, body, login, pc)
+            mirror.note(row)
+        except Exception as exc:       # the mirror must never fail a controller request
+            print(f"mirror: {type(exc).__name__}", flush=True)
+
     class Handler(BaseHTTPRequestHandler):
         timeout = REQUEST_TIMEOUT_S
 
@@ -381,9 +400,13 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                     return self._send(400, {"error": "body must be a JSON object"})
                 try:
                     if path == "/api/fleet/hello":
-                        return self._send(200, fleet.hello(payload, trusted))
+                        out = fleet.hello(payload, trusted)
+                        mirror_note(payload, True)
+                        return self._send(200, out)
                     if path == "/api/fleet/report":
-                        return self._send(200, fleet.report(payload, trusted))
+                        out = fleet.report(payload, trusted)
+                        mirror_note(payload, True)
+                        return self._send(200, out)
                     with farm._lock:
                         fleet.touch()
                         if path == "/api/fleet/cleanup":
@@ -441,9 +464,13 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                     return self._send(400, {"error": "body must be a JSON object"})
                 try:
                     if path == "/api/farm/hello":
-                        return self._send(200, farm.hello(payload))
+                        out = farm.hello(payload)
+                        mirror_note(payload, False)
+                        return self._send(200, out)
                     if path == "/api/farm/report":
-                        return self._send(200, farm.report(payload))
+                        out = farm.report(payload)
+                        mirror_note(payload, False)
+                        return self._send(200, out)
                     if fleet is not None:
                         fleet.touch()
                     if path == "/api/farm/account":
@@ -556,9 +583,11 @@ def main() -> None:
             time.sleep(600)
     threading.Thread(target=market_loop, daemon=True).start()
     fleet.market = market                      # 보유 현황 joins its items with these prices
+    mirror = Mirror.from_env()                 # MIRROR_URL: hello / report go to the second dashboard (H1) as well
+    print(f"mirror: on={mirror.on}" + (f" every={mirror.every_s:g}s" if mirror.on else ""), flush=True)
     server = ThreadingHTTPServer((host, port),
                                  make_handler(checker, allow_origin, token, page, setup_script, headers_store, farm,
-                                              unlock, shell, logo, fleet, agent_token, market, Typists()))
+                                              unlock, shell, logo, fleet, agent_token, market, Typists(), mirror))
     print(f"proxycheck listening on http://{host}:{port}", flush=True)
 
     def stop(signum, frame):       # a redeploy sends SIGTERM: leave the loop so the last changes are written
@@ -570,6 +599,7 @@ def main() -> None:
         pass
     finally:
         farm.flush_now()
+        mirror.flush()
         server.server_close()
 
 

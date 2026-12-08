@@ -52,6 +52,15 @@ POST /api/proxy-check     {"targets": ["1.2.3.4", "host:port:user:pass"]}
 - ip-api.com 무료판은 분당 45회, HTTP 전용. 이 한도는 서버의 IP 기준이라 Railway의 공유 출구 IP에서는 더 빨리 걸릴 수 있다.
 - 결과는 IP별로 10분간 메모리에 캐시된다(`PROXYCHECK_CACHE_TTL_SECONDS`).
 
+## H1(V1 리그)로 같이 보내기 (mirror.py)
+
+컨트롤러가 보내는 hello / report를 이 서버가 처리한 뒤, 같은 내용을 H1 대시보드에도 5초마다 묶어서 보낸다 (`POST <MIRROR_URL>/api/feed`).
+켜려면 환경 변수 `MIRROR_URL`(예: `https://h1-v1.up.railway.app`)과 `MIRROR_TOKEN`(H1의 `API_TOKEN`)을 넣는다. 비우면 꺼진다.
+
+- 한 줄 = 게임 하나: 로그인(H1의 CAR 이름 A), 역할(`worker` / `tower`), 레벨, State, 21 run 번호, 끝낸 퀘스트 수, 채널 · 맵, 메소, PC.
+- 비밀번호 · 프록시 · 토큰은 보내지 않는다. H1이 꺼져 있어도 게임 쪽은 그대로 돌고, 못 보낸 줄은 다음 묶음에 다시 간다.
+- 이름 바꾸기(worker → RACER 등)와 레벨을 퍼포먼스 / 스피드 / 안전 중 어디에 넣을지는 H1의 `naming.json`에서 정한다.
+
 ## 용어 (주인 정의, 2026-12-07)
 
 - **State**: `NEW`(아무 State 없음) → `WAIT`(빈 계정에서 처음 만든 캐릭터가 15 달성) → `READY`(WAIT 뒤 72시간, 서버 안에서는 `ON`) → `COMPLETE`(21 run 3번 끝).
