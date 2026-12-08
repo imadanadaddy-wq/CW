@@ -42,6 +42,18 @@ class T(unittest.TestCase):
         self.assertEqual([(g["bundle"], g["n"]) for g in out["groups"]], [(3, 1)])     # a league with no number: no group
         self.assertNotIn("BRAND", repr(out))
 
+    def test_league_is_the_pc(self):
+        """LEAGUE = the old PC: ENTRY (league N, slot s) sits in seat s of PC N; the PC gets as many seats as its highest slot."""
+        self.data = v1(cars=9, comps=3, entries=(("A", "1", 2, 0), ("B", "2", 3, 1), ("C", "2", 1, 2)))
+        self.data["leagues"].append({"name": "2", "no": 2})
+        self.assertTrue(self.sync.run_once()["ok"])
+        f = self.fl.f
+        self.assertEqual(f["pcs"]["1"]["sessions"], 2); self.assertEqual(f["pcs"]["2"]["sessions"], 3)
+        name = {g["id"]: f"{g['bundle']}-{g['n']}" for g in f["groups"]}
+        seats = {k: name.get(s.get("group")) for k, s in f["slots"].items()}
+        self.assertEqual(seats, {"1-1": None, "1-2": "1-2", "2-1": "2-1", "2-2": None, "2-3": "2-3"})
+        self.assertEqual(self.fl._pc_of_account(None), 0)
+
     def test_dry_only_shows_what_would_change(self):
         self.sync.run_once()                                            # applied once: 6 accounts, groups 1-1 and 1-2
         before = (sorted(self.fl.f["roster"]), list(self.fl.f["proxyPool"]), [g["accounts"] for g in self.fl.f["groups"]])
