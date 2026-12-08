@@ -1,9 +1,9 @@
-"""Discord webhook notifications for the dashboard. Standard library only.
+"""Discord webhook notifications for the DASH farm dashboard (ban reports, mass-ban stop). Standard library only.
 
 The webhook URL is a secret: whoever has it can post into the channel. It comes from the DISCORD_WEBHOOK_URL service variable or
 from the encrypted secret store (set on the dashboard); the stored one wins. It is never returned by any API, never logged and
 never part of an error text. Only URLs of Discord's own webhook endpoint are accepted, so this can not be pointed at anything else.
-Messages are sent by one background thread, so a slow Discord never blocks a request.
+Messages are sent by one background thread, so a slow Discord never blocks a controller report.
 """
 from __future__ import annotations
 

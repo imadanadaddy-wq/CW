@@ -1,6 +1,10 @@
 .env
 __pycache__/
 *.pyc
+agent/token.txt
+agent/firefox-profile/
+agent/agent_settings.json
+agent/violet_dump.json
 violet_dump.json
 farm_state.json
 farm_state.json.tmp
