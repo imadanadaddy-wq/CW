@@ -243,9 +243,9 @@ class FarmStore:
     def _sweep_timers(self) -> bool:
         now, changed = self._now(), False
         for a in self.s["accounts"].values():
-            # a rest-run still in progress keeps the account in WAIT; one whose end time has passed is over (the client that ran it
-            # may have closed without ever reporting again), otherwise the account would stay WAIT for ever
-            if a["state"] == "WAIT" and a["waitUntil"] and a["waitUntil"] <= now and (a["activity"] != "resting" or (a["restUntil"] or 0) <= now):
+            # 72 h after the first 기량 reached 15 the CHALLENGE WEEK (READY here) starts at that moment, also in the middle of a
+            # rest-run: the run ends there and the first 21 run follows (owner, 2026-12-08; V1 switches at the same moment)
+            if a["state"] == "WAIT" and a["waitUntil"] and a["waitUntil"] <= now:
                 a.update(state="ON", activity="idle", waitSince=None, waitUntil=None, restDone=False, restUntil=None)
                 if a["charName"] and not a.get("mainChar"):
                     a.update(mainChar=a["charName"], mainClass=a["class"], mainDone=False)   # played again in the last 21 run

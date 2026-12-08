@@ -91,5 +91,41 @@ class T(unittest.TestCase):
         self.assertIsNone(self.fl._turn(self.fl.f["slots"][next(iter(self.fl.f["slots"]))], self.now))
 
 
+
+class Sim(T):
+    """V1 SIMULATION 탭: 단계 바꾸기(force)와 꺼짐 신호 끄기(free_until)."""
+
+    def iso(self, ms):
+        from datetime import datetime, timezone
+        return datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat().replace("+00:00", "Z")
+
+    def test_free_car_is_not_closed(self):
+        self.sync.run_once()
+        self.assertIsNone(self.fl._scheduled("car0@m.com")[2])           # not its turn
+        self.assertEqual(self.fl._v1_free("car0@m.com", self.now), 0)
+        self.data["cars"][0]["free_until"] = self.iso(self.now + H)
+        self.sync.run_once()
+        self.assertEqual(self.fl._v1_free("car0@m.com", self.now), self.now + H)
+        self.assertEqual(self.fl._v1_free("car1@m.com", self.now), 0)
+
+    def test_force_runs_once(self):
+        self.sync.run_once()
+        f = {"id": "x1", "to": "FINAL DAY", "at": self.iso(self.now)}
+        self.data["cars"][0]["force"] = f
+        self.fl.f["profiles"] = [{"id": 900, "name": "car0@m.com", "running": False, "proxyId": None}]
+        self.fl._match()
+        from farm import _new_account
+        self.farm.s["accounts"]["900"] = _new_account("900", "car0@m.com")
+        self.sync.run_once()
+        self.assertEqual(self.farm.s["accounts"]["900"]["state"], "COMPLETE")
+        self.farm.s["accounts"]["900"]["state"] = "ON"
+        self.sync.run_once()                                              # the same id: not again
+        self.assertEqual(self.farm.s["accounts"]["900"]["state"], "ON")
+        self.data["cars"][0]["force"] = {"id": "x2", "to": "NEWBIE", "at": self.iso(self.now - 3600_000)}
+        self.sync.run_once()                                              # too old: not run
+        self.assertEqual(self.fl.f["v1force"]["car0@m.com"].get("err"), "old")
+        self.assertEqual(self.farm.s["accounts"]["900"]["state"], "ON")
+
+
 if __name__ == "__main__":
     unittest.main()
