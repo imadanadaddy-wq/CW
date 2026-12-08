@@ -282,6 +282,7 @@ class Fleet:
         self._xq = None                  # 일괄 이전: the workers on the tower's map, one after the other (memory only)
         self._xfer = None                # 드롭 이전: one worker drops the named items at the tower's spot, the tower picks them up (memory only)
         self.hook = None                 # notify.Notifier | None (Discord webhook); set by the server
+        self.on_ban = None               # V1 mode: the agent's ban signals go to V1 as 고장 (mirror.note_faults); V1 decides 반려 / REPAIR
         self.agent_token = False         # the server has a separate FARM_AGENT_TOKEN: ops that carry passwords go only to its holder
         self._boot = farm._now()         # launches after a restart are spread out from this moment (never saved)
         count = {}
@@ -1707,6 +1708,11 @@ class Fleet:
                     ent.pop(k, None)
                 cleared += 1
         if fresh:
+            if self.on_ban is not None:            # pass the signal on as it is (V1 takes the ENTRY out, the hub decides nothing)
+                try:
+                    self.on_ban([{"car": l, "t": now, "kind": roster[l].get("banKind")} for l in fresh])   # mirror makes it a 고장
+                except Exception:              # noqa: BLE001 - never let the relay break the agent report
+                    pass
             self._ban_chain(fresh, now)
         if marked or cleared:
             self._audit(f"Violet 웹 화면: 밴 {marked}개 표시, {cleared}개 해제")

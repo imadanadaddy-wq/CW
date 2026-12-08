@@ -14,7 +14,7 @@ V1 is the source: an account, proxy or group that is not in V1 is taken out here
 with HERV DASH. The schedule comes from V1 too: /api/all carries V1's PART schedule ("schedule": {"blocks": [...]}) and whose turn it
 is in a seat follows it (fleet.set_v1plan). The own 3-shift plan is never used then. When V1 cannot be read (or sends no schedule)
 for ALERT_AFTER_S, the owner is told once (Discord webhook + log); the hub keeps the last schedule and decides nothing by itself. Nothing is applied when V1 answers with no CAR at all (a fresh or broken V1 must not empty this side).
-An ENTRY that TOWER rejected (tower_check = 반려) or that is in no league does not become a group.
+An ENTRY in no league does not become a group (V1 takes an ENTRY out of its league into REPAIR when the agent saw a ban).
 """
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ def translate(data: dict) -> dict:
     known = {a["id"] for a in accounts}
     groups, seen = [], set()
     for e in data.get("entries") or []:
-        if not isinstance(e, dict) or _s(e.get("tower_check")) == "반려":
+        if not isinstance(e, dict):
             continue
         lg = leagues.get(_s(e.get("league")))
         try:
@@ -75,6 +75,7 @@ class V1Sync:
         self.last_error: str | None = None
         self.last_at: float | None = None         # when V1 was last read and applied
         self._secrets_sig: str | None = None      # passwords go to the encrypted store only when they changed
+        self._kick = threading.Event()
         self._since = time.time()                 # failing since (or started at): for the alert
         self.alerted = False
         if self.on:
@@ -84,6 +85,10 @@ class V1Sync:
         last = self.last or {}
         return {"on": self.on, "lastAt": self.last_at, "error": self.last_error,
                 "result": {k: v for k, v in last.items() if isinstance(v, (int, float, str, bool))}}
+
+    def kick(self, *_args) -> None:
+        """Read V1 again now (V1 just took ENTRYs out after a ban): the games of those ENTRYs close at once, not after 15 s."""
+        self._kick.set()
 
     def start(self) -> "V1Sync":
         if self.on:
@@ -149,9 +154,9 @@ class V1Sync:
             return json.loads(resp.read().decode("utf-8"))
 
     def _loop(self) -> None:
-        stop = threading.Event()
         while True:
             out = self.run_once()
             if out.get("error") or out.get("changed"):
                 print("v1sync: " + json.dumps(out, ensure_ascii=False)[:300], flush=True)
-            stop.wait(self.every_s)
+            self._kick.wait(self.every_s)
+            self._kick.clear()

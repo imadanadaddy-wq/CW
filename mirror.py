@@ -17,6 +17,10 @@ the rate in naming.json ("points": {"mesoPerPoint", "itemWeight"}).
 Pass-through: naming.json may list "pass": [report keys]. Those keys of a controller's report (numbers, short text, true/false)
 go along as "x": {...} without any code change, so a new field a controller already sends reaches V1 by editing naming.json only.
 
+Faults: a ban the agent sees never reaches V1 as a ban. The hub turns it into a 고장 signal ("faults": [{car, t, why}], why from
+naming.json "fault" by kind, default 고장; the site's ban text is never sent), and a raw state code BANNED goes out as BROKEN
+(naming.json "codes"). Report keys or text with ban in them are not passed through. (owner, 2026-12-08)
+
 Proxies are COMPONENTS on the other side: a row names its account's proxy (ip:port) and group, and the proxy list itself
 (ip:port:user:password from the secret store) goes along in the same POST as "components" whenever it changed. The account
 passwords and this server's tokens are never sent.
@@ -25,6 +29,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import threading
 import time
 import urllib.request
@@ -63,11 +68,32 @@ def raw_of(body: dict) -> dict:
     return out
 
 
+BAN_WORD = re.compile(r"ban|밴", re.I)    # never goes to V1 (owner: V1 only knows 고장)
+CODES = {"BANNED": "BROKEN"}               # raw state codes renamed before they leave the hub (naming.json "codes" adds to this)
+FAULT = "고장"
+
+
 def passed(naming: dict, row: dict) -> dict | None:
     keys = naming.get("pass") if isinstance(naming.get("pass"), list) else []
     raw = row.get("raw") or {}
-    x = {k: raw[k] for k in keys[:PASS_MAX] if isinstance(k, str) and k in raw}
+    x = {k: raw[k] for k in keys[:PASS_MAX] if isinstance(k, str) and k in raw and not BAN_WORD.search(k)
+         and not (isinstance(raw[k], str) and BAN_WORD.search(raw[k]))}
     return x or None
+
+
+def code(naming: dict, state):
+    table = {**CODES, **(naming.get("codes") if isinstance(naming.get("codes"), dict) else {})}
+    out = None if state is None else table.get(state, state)
+    return CODES.get(state, out) if isinstance(out, str) and BAN_WORD.search(out) else out
+
+
+def fault(naming: dict, signal: dict) -> dict:
+    """An agent's ban signal as V1 gets it: a 고장 with the car and the time. The kind picks the word from naming.json "fault"."""
+    table = naming.get("fault") if isinstance(naming.get("fault"), dict) else {}
+    why = table.get(signal.get("kind") or "unknown") or table.get("unknown") or FAULT
+    if not isinstance(why, str) or BAN_WORD.search(why):
+        why = FAULT
+    return {"car": signal.get("car"), "t": signal.get("t"), "why": why[:60]}
 
 
 def _num(v):
@@ -103,7 +129,8 @@ def where_of(fleet, login: str | None) -> dict:
 
 def _label(naming: dict, group: str, key):
     table = naming.get(group) if isinstance(naming.get(group), dict) else {}
-    return None if key is None else table.get(key, key)
+    out = None if key is None else table.get(key, key)
+    return FAULT if isinstance(out, str) and BAN_WORD.search(out) else out
 
 
 def level_to(naming: dict, row: dict) -> str:
@@ -121,7 +148,7 @@ def rename(naming: dict, row: dict) -> dict:
     return {
         "name": row["name"], "role": row["role"], "role_label": _label(naming, "roles", row["role"]), "t": row.get("t"),
         "level": row.get("level"), "level_to": level_to(naming, row) if row.get("level") is not None else None,
-        "state": row.get("state"), "state_label": _label(naming, "states", row.get("state")),
+        "state": code(naming, row.get("state")), "state_label": _label(naming, "states", row.get("state")),
         "activity": row.get("activity"), "activity_label": _label(naming, "activity", row.get("activity")),
         "stage": row.get("stage"), "stage_label": _label(naming, "stages", row.get("stage")),
         "run": row.get("run"), "run_main": bool(row.get("runMain")), "runs": row.get("runs"), "quests": row.get("quests"),
@@ -174,6 +201,8 @@ class Mirror:
         self._pending: dict[str, dict] = {}
         self._components: list | None = None      # to send with the next POST (only when the list changed)
         self._components_sig: str | None = None
+        self._faults: list = []                   # the agent's ban signals, sent with the next POST as 고장 ("faults"; V1 does 반려 / REPAIR)
+        self.on_repair = None                     # called when V1 answers that it took ENTRYs out (v1sync reads the new schedule at once)
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self.sent = 0
@@ -209,6 +238,13 @@ class Mirror:
             if sig != self._components_sig:
                 self._components_sig, self._components = sig, comps
 
+    def note_faults(self, signals: list) -> None:
+        if not self.on or not signals:
+            return
+        with self._lock:
+            self._faults = (self._faults + [{"car": x.get("car"), "t": x.get("t"), "kind": x.get("kind")} for x in signals])[-500:]
+        self._wake.set()                          # a 고장 goes out now, not with the next 5 s batch
+
     def refresh_naming(self, force: bool = False) -> bool:
         """Read naming.json when it is missing or older than NAMING_TTL_S. A failed read keeps the last table."""
         if not force and self.naming is not None and time.time() - self._naming_at < NAMING_TTL_S:
@@ -231,13 +267,18 @@ class Mirror:
         with self._lock:
             rows, self._pending = list(self._pending.values()), {}
             comps, self._components = self._components, None
-        if not rows and comps is None:
+            faults, self._faults = self._faults, []
+        if not rows and comps is None and not faults:
             return True
         body = {"rows": [rename(self.naming, r) for r in rows]}
         if comps is not None:
             body["components"] = comps
+        if faults:
+            body["faults"] = [fault(self.naming, x) for x in faults]
         try:
-            self._post(self.url + "/api/feed", body)
+            got = self._post(self.url + "/api/feed", body)
+            if faults and isinstance(got, dict) and got.get("repairs") and self.on_repair is not None:
+                self.on_repair(got["repairs"])
             self.sent += len(rows)
             self.last_ok, self.last_error = time.time(), None
             return True
@@ -248,6 +289,7 @@ class Mirror:
                     self._pending.setdefault(r["name"], r)
                 if comps is not None and self._components is None:
                     self._components = comps
+                self._faults = (faults + self._faults)[-500:]   # a 고장 is never dropped: sent again with the next try
             return False
 
     def status(self) -> dict:
@@ -265,7 +307,11 @@ class Mirror:
         if self.token:
             req.add_header("Authorization", "Bearer " + self.token)
         with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
-            resp.read()
+            raw = resp.read()
+        try:
+            return json.loads(raw.decode("utf-8") or "null")
+        except ValueError:
+            return None
 
     @staticmethod
     def _read_naming(path: str):

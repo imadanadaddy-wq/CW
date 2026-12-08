@@ -1,3 +1,4 @@
+import json
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 from mirror import Mirror, components_from, rename, row_for, where_of
@@ -8,6 +9,32 @@ NAMING = {"roles": {"worker": "RACER", "tower": "TOWER"}, "states": {"ON": "CHAL
 get = lambda url: NAMING
 
 class T(unittest.TestCase):
+
+    def test_bans_go_to_v1_only_as_faults(self):
+        sent, fail, kicked = [], [True], []
+        def post(url, body):
+            if fail[0]: raise OSError("down")
+            sent.append(body); return {"ok": True, "repairs": ["E1"]}
+        m = Mirror("http://h1", "", 999, post=post, get=get)
+        m.on_repair = kicked.append
+        m.note_faults([{"car": "c1", "t": 1, "kind": "perma", "why": "Perma ban"}])
+        self.assertFalse(m.flush())                                   # V1 down: the signal is kept
+        fail[0] = False
+        self.assertTrue(m.flush())
+        self.assertEqual(sent[0]["faults"], [{"car": "c1", "t": 1, "why": "고장"}]); self.assertEqual(sent[0]["rows"], [])
+        self.assertNotIn("bans", sent[0])
+        self.assertEqual(kicked, [["E1"]])
+        self.assertTrue(m.flush()); self.assertEqual(len(sent), 1)    # sent once
+
+    def test_no_ban_word_reaches_v1(self):
+        from mirror import fault
+        nm = dict(NAMING, fault={"temp": "일시 고장", "perma": "밴됨"}, states={"BANNED": "BAN"}, **{"pass": ["banText", "note"]})
+        self.assertEqual(fault(nm, {"car": "a", "t": 2, "kind": "temp"})["why"], "일시 고장")
+        self.assertEqual(fault(nm, {"car": "a", "t": 2, "kind": "perma"})["why"], "고장")          # a ban word in the table is not used
+        st = {"accounts": {"7": {"name": "acc7", "level": 18, "state": "BANNED"}}}
+        out = rename(nm, row_for(st, 7, {"banText": "Perma ban", "note": "temp ban"}, "login7", 1))
+        self.assertEqual((out["state"], out["state_label"], out["x"]), ("BROKEN", "고장", None))
+        self.assertNotRegex(json.dumps(out, ensure_ascii=False), "(?i)ban|밴")
 
     def test_points_and_pass(self):
         from mirror import points
@@ -70,7 +97,8 @@ class T(unittest.TestCase):
         self.assertEqual((x["map_name"], x["group_cars"], x["run_main"]), ("숲", ["a", "b", "c"], False))
         self.assertEqual(rename(NAMING, dict(r, runMain=True))["level_to"], "perf")
         self.assertEqual(rename(NAMING, dict(r, state="NEW"))["level_to"], "perf")
-        self.assertEqual(rename(NAMING, dict(r, state="BANNED"))["state_label"], "BANNED")   # not in the table: kept
+        self.assertEqual(rename(NAMING, dict(r, state="ERROR"))["state_label"], "ERROR")     # not in the table: kept
+        self.assertEqual(rename(NAMING, dict(r, state="BANNED"))["state_label"], "고장")      # but never a ban word
 
     def test_waits_for_naming(self):
         sent, table = [], [None]
