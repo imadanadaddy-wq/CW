@@ -451,4 +451,92 @@ g.run(150)
 refused = [b for b in g.bodies() if b.get("event") == "error" and b.get("code") == "login_refused"]
 check(len(refused) == 2 and g.W.selects == 2 and g.W.stage == 1 and any("no new try for 10 min" in m for m in g.logs()),
       f"refused at character select: told to the server, once more a minute later, then a 10 min pause ({len(refused)} reports, {g.W.selects} Selects)")
+# packets at the login screens are READ (never sent or blocked): the name answer 0x7C ("too quick") retries the SAME name after the
+# gap, 0x0014 says the character was made, and the stats the game sent (0x008A) are logged
+PK = r"""
+local function PKT(op, fields)
+  local i = 0
+  local p = {}
+  function p:get_opcode() return op end
+  function p:set_offset() end
+  function p:decode_4() i = i + 1; return fields[i] end
+  function p:decode_1() i = i + 1; return fields[i] end
+  function p:decode_string() i = i + 1; return fields[i] end
+  function p:decode_buffer() return nil end
+  return p
+end
+W.sent = {}
+local orig_on = nil
+"""
+g = Game(cmd={"action": "level", "needCreate": True, "class": "궁수", "profile": "궁수", "charName": None, "target": 15})
+g.lua.execute("W.stage = 1; W.reject = 0" + UI + PK + """
+local ws0 = core.game_ui.get_windows
+core.game_ui.get_windows = function()
+  local ws = ws0()
+  for _, w in ipairs(ws) do
+    for _, c in ipairs(w:get_controls() or {}) do
+      if c.id == 2001 and W.step == 4 and not c.wrapped then
+        c.wrapped = true
+        local on = c.click
+        c.click = function(self)
+          W.oks = (W.oks or 0) + 1
+          local nm = name_box.text
+          W.sent[#W.sent + 1] = nm
+          W.tx = W.tx or {}
+          table.insert(W.tx, function()
+            assert(on_packet_send(PKT(0x0081, { nm })) == true)
+            if W.oks == 1 then
+              assert(on_packet_recv(PKT(0x0013, { nm, 0x7C })) == true); W.box = "taken"
+            else
+              assert(on_packet_recv(PKT(0x0013, { nm, 0x00 })) == true); W.box = "avail"
+            end
+          end)
+          return true
+        end
+      end
+    end
+  end
+  if W.tx and #W.tx > 0 then local f = table.remove(W.tx, 1); f() end
+  if W.made and not W.pk_made then
+    W.pk_made = true
+    on_packet_send(PKT(0x008A, { W.made.name, W.made.s[1], W.made.s[2], W.made.s[3], W.made.s[4] }))
+    on_packet_recv(PKT(0x0014, {}))
+  end
+  return ws
+end""")
+g.run(60)
+sent = list(g.W.sent.values())
+check(len(sent) == 2 and sent[0] == sent[1] and g.W.made is not None and any("checked too quickly (0x7C)" in m for m in g.logs())
+      and any("the server made" in m and "DEX 12" in m for m in g.logs()),
+      f"name answer 0x7C: the same name once more after the gap, then made; the sent stats are logged ({sent})")
+# SLOT_POS set: the character is picked by CLICKING its place (no move_character_to_front / switch_character), and the game's own login
+# request (0x0079) names who goes in
+ns["SRC"] = SRC_CLICK.replace('local SLOT_POS      = ""', 'local SLOT_POS      = "312,330;462,330;612,330"', 1)
+assert ns["SRC"] != SRC_CLICK
+g = Game(cmd=cmd3)
+g.lua.execute(SEL_UI + PK + """
+local base_sel = core.game_ui.get_windows
+core.game_ui.get_windows = function()
+  local ws = base_sel()
+  if ws[1] then
+    ws[1].get_child_windows = function() return {} end
+    ws[1].click_at = function(self, px, py)
+      W.clicked = (W.clicked or 0) + 1
+      local idx = (px >= 150 and px < 250 and 0) or (px >= 300 and px < 400 and 1) or (px >= 450 and px < 550 and 2) or nil
+      for _, x in ipairs(W.list) do if x.index == idx then W.selname = x.name end end
+      return true
+    end
+  end
+  return ws
+end
+local wp0 = core.input.call_wndproc
+core.input.call_wndproc = function(msg, wp, lp)
+  if msg == 0x0100 and wp == 0x0D and W.box == "pick" then on_packet_send(PKT(0x0079, { 0, W.selname })) end
+  return wp0(msg, wp, lp)
+end""")
+g.run(30)
+check(list(g.W.logins.values()) == ["Treazaibi"] and not list(g.W.front.values()) and not list(g.W.sw.values()) and g.W.clicked == 1
+      and any("clicked at place 1" in m for m in g.logs()) and any("the game logs in Treazaibi" in m for m in g.logs()),
+      f"SLOT_POS set: the first character is picked by clicking its place, no Violet login call ({list(g.W.logins.values())})")
+ns["SRC"] = SRC_CLICK
 raise SystemExit(0 if ns["ok_all"] else 1)
