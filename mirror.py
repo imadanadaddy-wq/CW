@@ -7,15 +7,15 @@ POST {MIRROR_URL}/api/feed {"rows": [...]}, with Authorization: Bearer MIRROR_TO
 Nothing here can slow down or break the game side: rows wait in memory (the newest row per game wins) and a failed send is tried
 again with the next batch.
 
-Names: V1 keeps the naming table (naming.json: worker -> RACER, State -> NEWBIE / READY ..., level -> 퍼포먼스 / 스피드 / 안전).
-This side reads it from GET {MIRROR_URL}/api/naming (again every NAMING_TTL_S) and sends rows that are already renamed, in the
-shape V1 stores (role_label, state_label, level_to ...), so V1 only saves them. Until the table has been read once, rows wait.
+Names: the hub keeps the naming table itself (naming.json next to this file, or NAMING_FILE: worker -> RACER, State -> NEWBIE /
+READY ..., level -> 퍼포먼스 / 스피드 / 안전; owner, 2026-12-08). It is read again every NAMING_TTL_S, and rows go to V1 already
+renamed, in the shape V1 stores (role_label, state_label, level_to ...), so V1 only saves them. Until the table is read, rows wait.
 
 Points: meso and the watched items (scrolls ...) valued in meso at the market price are not sent as meso. They become 점수 with
-the rate in V1's naming.json ("points": {"mesoPerPoint", "itemWeight"}), so changing the rate is a V1-only change.
+the rate in naming.json ("points": {"mesoPerPoint", "itemWeight"}).
 
-Pass-through: V1's naming.json may list "pass": [report keys]. Those keys of a controller's report (numbers, short text, true/false)
-go along as "x": {...} without any change here, so a new field a controller already sends reaches V1 with a V1-only change.
+Pass-through: naming.json may list "pass": [report keys]. Those keys of a controller's report (numbers, short text, true/false)
+go along as "x": {...} without any code change, so a new field a controller already sends reaches V1 by editing naming.json only.
 
 Proxies are COMPONENTS on the other side: a row names its account's proxy (ip:port) and group, and the proxy list itself
 (ip:port:user:password from the secret store) goes along in the same POST as "components" whenever it changed. The account
@@ -31,9 +31,10 @@ import urllib.request
 
 MAX_PENDING = 2000      # rows kept while the other side is down (one per game, so this is plenty)
 TIMEOUT_S = 8
-NAMING_TTL_S = 300      # read V1's naming.json again after this long
+NAMING_TTL_S = 10       # read naming.json again after this long (a small local file)
+NAMING_FILE = os.environ.get("NAMING_FILE", "").strip() or os.path.join(os.path.dirname(os.path.abspath(__file__)), "naming.json")
 SKILLS = ("perf", "speed", "safety")
-MESO_PER_POINT = 10_000  # default rate when V1's naming.json has no "points" section
+MESO_PER_POINT = 10_000  # default rate when naming.json has no "points" section
 PASS_MAX = 40            # report keys passed through as "x" at most
 
 
@@ -116,7 +117,7 @@ def level_to(naming: dict, row: dict) -> str:
 
 
 def rename(naming: dict, row: dict) -> dict:
-    """A row from row_for, renamed with V1's naming.json, in the shape V1 stores (snake_case, *_label, level_to)."""
+    """A row from row_for, renamed with naming.json, in the shape V1 stores (snake_case, *_label, level_to)."""
     return {
         "name": row["name"], "role": row["role"], "role_label": _label(naming, "roles", row["role"]), "t": row.get("t"),
         "level": row.get("level"), "level_to": level_to(naming, row) if row.get("level") is not None else None,
@@ -167,8 +168,8 @@ class Mirror:
         self.token = token or ""
         self.every_s = max(1.0, float(every_s))
         self._post = post or self._http_post
-        self._get = get or self._http_get
-        self.naming: dict | None = None           # V1's naming.json, read from GET /api/naming
+        self._get = get or self._read_naming
+        self.naming: dict | None = None           # the hub's naming.json (NAMING_FILE)
         self._naming_at = 0.0
         self._pending: dict[str, dict] = {}
         self._components: list | None = None      # to send with the next POST (only when the list changed)
@@ -209,11 +210,11 @@ class Mirror:
                 self._components_sig, self._components = sig, comps
 
     def refresh_naming(self, force: bool = False) -> bool:
-        """Read V1's naming.json when it is missing or older than NAMING_TTL_S. A failed read keeps the last table."""
+        """Read naming.json when it is missing or older than NAMING_TTL_S. A failed read keeps the last table."""
         if not force and self.naming is not None and time.time() - self._naming_at < NAMING_TTL_S:
             return True
         try:
-            got = self._get(self.url + "/api/naming")
+            got = self._get(NAMING_FILE)
             if not isinstance(got, dict):
                 raise ValueError("naming is not an object")
             self.naming, self._naming_at = got, time.time()
@@ -225,7 +226,7 @@ class Mirror:
     def flush(self) -> bool:
         if not self.on:
             return True
-        if not self.refresh_naming():         # no table yet: rows wait (V1 would not know how to name them)
+        if not self.refresh_naming():         # no table yet: rows wait (they could not be renamed)
             return False
         with self._lock:
             rows, self._pending = list(self._pending.values()), {}
@@ -266,12 +267,10 @@ class Mirror:
         with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
             resp.read()
 
-    def _http_get(self, url: str):
-        req = urllib.request.Request(url, method="GET")
-        if self.token:
-            req.add_header("Authorization", "Bearer " + self.token)
-        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+    @staticmethod
+    def _read_naming(path: str):
+        with open(path, "r", encoding="utf-8") as handle:
+            return json.load(handle)
 
     def _loop(self) -> None:
         while True:

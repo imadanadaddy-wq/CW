@@ -1,0 +1,39 @@
+{
+  "_help": "허브(HERV DASH)가 게임 이름을 V1 이름으로 바꾸는 표. 허브가 보관하고, 허브가 바꿔서 V1에 보내요. 왼쪽(게임 이름)은 그대로 두고 오른쪽(V1 화면 이름)만 바꾸면 돼요. 저장 후 재배포하면 바로 써요.",
+  "roles": {
+    "worker": "RACER",
+    "tower": "TOWER"
+  },
+  "states": {
+    "NEW": "NEWBIE",
+    "WAIT": "READY",
+    "ON": "CHALLENGE WEEK",
+    "COMPLETE": "FINAL DAY",
+    "BANNED": "OUT",
+    "ERROR": "PIT STOP"
+  },
+  "activity": {
+    "idle": "대기",
+    "leveling": "러닝",
+    "resting": "휴식"
+  },
+  "stages": {
+    "FIELD": "트랙",
+    "LOGIN": "피트 출발",
+    "CHARSELECT": "그리드"
+  },
+  "levelTo": {
+    "_help": "HERV DASH가 보낸 레벨을 CAR의 어느 기량에 넣을지. NEW/WAIT는 default, READY의 21 run은 run1(슬롯 2) / run2(슬롯 3) / run3(첫 캐릭터)",
+    "default": "perf",
+    "run1": "speed",
+    "run2": "safety",
+    "run3": "perf"
+  },
+  "points": {
+    "_help": "메소와 주문서(시세로 매긴 메소 값)를 점수로 바꾸는 기준. mesoPerPoint 메소 = 1점. itemWeight는 아이템 값에 곱하는 수 (1 = 메소와 같게).",
+    "mesoPerPoint": 10000,
+    "itemWeight": 1
+  },
+  "pass": [],
+  "_pass_help": "게임 보고에서 허브가 그대로 넘겨줄 칸 이름. 예: [\"hp\", \"charName\"]. V1의 live 줄 x 안에 들어가요."
+}
