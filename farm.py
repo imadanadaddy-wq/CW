@@ -54,7 +54,8 @@ DEFAULT_SETTINGS = {
 
 HARD_ERRORS = set()
 SLOT_ERRORS = {"no_slot"}             # no empty character slot left: the account is done (COMPLETE), not an error
-WAIT_ERRORS = {"profile_missing"}   # the game waits for it (no fail counted, the game is not closed): a settings profile to be made in Violet
+WAIT_ERRORS = {"profile_missing", "login_refused"}   # the game waits for it (no fail counted, the game is not closed): a settings
+                                                    # profile to be made in Violet / the game refused it at character select (counted per proxy)
 MAX_EVENTS = 300
 MAX_STATS = 6000              # 통계: one record per finished New run / 21 run
 SAVE_DELAY_S = 2.0            # changes are written at most this long after they happen (and at shutdown)

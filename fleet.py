@@ -68,6 +68,8 @@ MAX_GROUPS = 2000
 MAX_AUDIT = 200
 BUNDLE_SIZES = (10, 3, 1)      # a bundle of k = k sessions; every session is its own group of 3 accounts + 1 proxy
 UNDO_MS = 30 * 60_000
+REFUSE_WINDOW_MS = 30 * 60_000   # "Having trouble logging in?" at character select, counted per proxy over this long ...
+REFUSE_HOLD = 3                  # ... this many times (any of its accounts): the group stops, the proxy is suspected (not banned)
 QUARANTINE_MS = 7 * DAY        # a proxy on which an account was banned is not used for this long (the admin may lift it earlier)
 DEL_MAX_TRY = 3                # a profile deletion that failed this often waits for the admin
 PX_HIST = 5                    # how many earlier proxies a group remembers ("groups that used that proxy")
@@ -3060,9 +3062,35 @@ class Fleet:
                 self._note_where(aid, body, pc, self._now())
                 self._note_xfer(aid, body, self._now())
                 self._note_hold(aid, body, self._now())
+                self._note_refused(aid, body, self._now())
             res = self.farm.report(body, decide=self._tower_cmd(body, lambda x: self._gather_cmd(x, self._decide(x, pc), body)))
             self._save()
             return self._reply({"cmd": res["cmd"], "ops": self._ops(pc, trusted, self.pm.seen(body, self._now())) if self._gets_ops(body) else []}, body)
+
+    def _note_refused(self, aid: str, body: dict, now: int) -> None:
+        """The game refused an account at character select (worker: login_refused). Counted per PROXY, not against the account:
+        REFUSE_HOLD within REFUSE_WINDOW_MS stop its group (hold, why "refused") so its seat goes on with the next group and nobody
+        keeps knocking on the same IP; the admin swaps the proxy (or takes it as banned) and resumes."""
+        if body.get("event") != "error" or body.get("code") != "login_refused":
+            return
+        login = self._pc_login(aid)
+        ent = self.f["roster"].get(login) if login else None
+        label = (ent or {}).get("proxy") or ""
+        if not label:
+            return
+        rec = self.f.setdefault("pxRefuse", {})
+        hits = [h for h in rec.get(label) or [] if now - h[0] < REFUSE_WINDOW_MS] + [[now, login]]
+        rec[label] = hits[-20:]
+        self.farm._log("warn", f"게임 입장 거부: {login} (프록시 {label}, 최근 30분 {len(hits)}번)", aid)
+        if len(hits) < REFUSE_HOLD:
+            return
+        rec[label] = []
+        for g in self.f["groups"]:
+            if g["proxy"] == label and not g.get("hold"):
+                g["hold"] = {"t": now, "by": None, "proxy": label, "why": "refused"}
+                self._audit(f"그룹 {self._gname(g)}: 프록시 {label} 에서 게임 입장이 {len(hits)}번 거부돼 멈춤 (프록시 교체 또는 밴 표시 뒤 재개)")
+                self._say([f"⚠️ 그룹 {self._gname(g)}: 프록시 {label} 에서 캐릭터 선택 뒤 게임 입장이 {len(hits)}번 거부됐어요. 그룹을 멈췄어요."])
+        self._after_groups()
 
     def _op_result(self, pc: int, body: dict) -> None:
         ok = bool(body.get("ok"))

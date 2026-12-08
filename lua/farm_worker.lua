@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Worker",
-    version = "0.9.9",
+    version = "0.9.10",
     author = "VXNQR",
     description = "Farm session: creates the character, levels, reports to the dashboard, follows its commands (gather, close, switch).",
     load = true,
@@ -1316,13 +1316,38 @@ local function click_login(cmd, n)
         local box, sz = any_box()
         if box then
             if t - lg.t >= 1000 then
+                local pick = sz.width >= 300 and sz.width <= 360 and sz.height >= 210 and sz.height <= 260   -- the box after Select (333x238)
+                if not pick and lg.picked and type(n) == "number" and not lg.refused_now then
+                    -- a notice after the pick box while still at character select: the game did not let it in ("Having trouble
+                    -- logging in?"). Seen for whole proxies (64.93.40.172 / .173 / .175, 2026-12-08): the server counts it per proxy
+                    lg.refused_now = true
+                    lg.refused = (lg.refused or 0) + 1
+                    log("login: refused at character select (a " .. tostring(sz.width) .. "x" .. tostring(sz.height) ..
+                        " notice after Select): the game did not let " .. tostring(cmd.charName) .. " in (" .. tostring(lg.refused) .. ")")
+                    st.outbox[#st.outbox + 1] = { event = "error", code = "login_refused", msg = "the game did not let " .. tostring(cmd.charName) ..
+                                                  " in at character select (" .. tostring(sz.width) .. "x" .. tostring(sz.height) .. " notice)" }   -- sent for sure
+                end
                 if lg.enters >= 8 then st.lg = nil; report_error("login_failed", "boxes kept coming after Select a character"); return end
+                lg.picked = lg.picked or pick
                 lg.enters = lg.enters + 1
                 pcall(core.input.call_wndproc, 0x0100, 0x0D, 0x001C0001)
                 pcall(core.input.call_wndproc, 0x0102, 0x0D, 0x001C0001)
                 lg.keyup, lg.t = true, t
                 log("login: Enter on a " .. tostring(sz.width) .. "x" .. tostring(sz.height) .. " box")
             end
+            return
+        end
+        if lg.refused_now and type(n) == "number" then     -- refused: not hammering the server; twice -> a 10 min pause
+            if (lg.refused or 0) >= 2 then
+                st.lg = nil
+                st.refused_until = t + 600000
+                log("login: refused twice: no new try for 10 min (the dashboard looks at the proxy)")
+                return
+            end
+            if t - lg.t < 60000 then return end
+            lg.refused_now, lg.picked = nil, nil
+            lg.tries = lg.tries + 1
+            lg.phase, lg.t = "front", t
             return
         end
         if t - lg.t > 15000 and type(n) == "number" then  -- back at character select with nothing in the way: Select again
@@ -1357,6 +1382,10 @@ local function play_login(cmd)
     end
     if st.lg and LOGIN_BY_CLICKS and not cmd.needCreate and cmd.charName and cmd.charName ~= "" then
         click_login(cmd, n)                                  -- a login by clicks under way (the screens change while it goes in)
+        return
+    end
+    if st.refused_until and now_ms() < st.refused_until and LOGIN_BY_CLICKS and not cmd.needCreate then
+        log_once("refused_wait", "login refused twice: waiting 10 min before the next try", 600000)
         return
     end
     if type(n) ~= "number" and step ~= 2 then return end   -- world/channel select and the creation screens belong to Auto Login / Auto Char
