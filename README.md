@@ -67,6 +67,8 @@ POST /api/proxy-check     {"targets": ["1.2.3.4", "host:port:user:pass"]}
 
 계정 · 프록시 · 그룹은 V1에서 만든다. `V1_SYNC=1`이면 이 서버가 `V1_SYNC_S`초(기본 15)마다 `GET <MIRROR_URL>/api/all`을 읽어 게임 쪽 말로 바꿔 넣는다. 그 뒤로는 원래대로 컨트롤러가 hello / report 할 때 `create` · `proxy` op와 시간표가 나간다.
 
+`V1_SYNC=dry`는 미리보기다. V1을 똑같이 읽지만 여기서는 아무것도 바꾸지 않고(스케줄도 따르지 않음), V1에 CAR · COMPONENTS · ENTRY가 몇 개인지와 `V1_SYNC=1`로 켜면 빠지거나 들어올 계정 · 프록시 · 그룹을 로그(`v1sync preview:`)와 허브 체크리스트에 보여 준다. V1 쪽은 `MIRROR_TOKEN`에 V1의 `HUB_TOKEN`(허브 전용, 읽기 · feed만)을 넣으면 된다.
+
 | V1 | HERV DASH |
 |---|---|
 | CAR `A:B` | 계정 (로그인 A, 비밀번호 B → 암호화 저장소) |

@@ -32,6 +32,22 @@ class T(unittest.TestCase):
         d = v1(); d["entries"][0]["league"] = None
         self.assertEqual(len(translate(d)["groups"]), 1)
 
+    def test_dry_only_shows_what_would_change(self):
+        self.sync.run_once()                                            # applied once: 6 accounts, groups 1-1 and 1-2
+        before = (sorted(self.fl.f["roster"]), list(self.fl.f["proxyPool"]), [g["accounts"] for g in self.fl.f["groups"]])
+        self.data = v1(cars=6, comps=3, entries=(("E2", "1", 2, 1),))
+        self.data["cars"] = [c for c in self.data["cars"] if c["name"] != "car0@m.com"]
+        self.data["cars"].append({"name": "new@m.com", "secret": "x"})
+        self.fl.plan_mode = False
+        dry = V1Sync("http://v1", "t", self.fl, self.farm._lock, 999, get=lambda url: self.data, dry=True)
+        self.assertFalse(self.fl.plan_mode)                              # dry never takes over the plan
+        self.assertEqual(dry.run_once(), {"dry": True})
+        pv = dry.status()["preview"]
+        self.assertEqual(pv["v1"]["cars"], 6); self.assertEqual(pv["v1"]["entries"], 1)
+        self.assertEqual(pv["accountsOut"], ["car0@m.com"]); self.assertEqual(pv["accountsIn"], 1)
+        self.assertEqual(pv["groupsOut"], ["1-1"]); self.assertEqual(pv["proxiesIn"], 1)
+        self.assertEqual(before, (sorted(self.fl.f["roster"]), list(self.fl.f["proxyPool"]), [g["accounts"] for g in self.fl.f["groups"]]))
+
     def test_sync_adds_changes_removes(self):
         out = self.sync.run_once()
         self.assertTrue(out["ok"] and out["changed"], out)
