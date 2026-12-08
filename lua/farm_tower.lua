@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Tower",
-    version = "0.10.2",
+    version = "0.10.4",
     author = "VXNQR",
     description = "Control tower: reads / edits Violet profiles for the dashboard, reports its position. It never follows close / switch / level commands.",
     load = true,
@@ -903,6 +903,261 @@ local function create_flow(cmd)
 end
 
 
+---------------------------------------------------------------- typing the character name key by key (0.10.4)
+-- At the start of every character creation the script asks the server for a typist (POST /api/fleet/typist, typists.json =
+-- 난수.json: 300 recorded typists; the same account always gets the same one) and types the name with that typist's timing
+-- (key gaps, hold times, rollover, the odd typo fixed with Backspace). TYPE_NAME = "keys" types; anything else pastes the name
+-- (set_text) as before. Names with anything but letters and digits are pasted. If the typed text does not come out right
+-- TYPE_MAX_TRIES times in a row, every later name is pasted (st.type_broken). No server reply: DEFAULT_TYPIST is used.
+local TYPE_NAME      = "keys"   -- "keys": type the name key by key with the rules; "paste": old set_text
+local TYPE_TYPOS     = true     -- make (and fix with Backspace) typos at the typist's own rate
+local TYPE_MAX_TRIES = 2        -- typing that leaves a wrong text this many times in a row -> paste from then on
+local TYPIST_PATH    = "/typist" -- under API (/api/fleet or /api/farm)
+local TYPIST_WAIT_MS = 6000     -- how long the name step waits for the server's typist before using DEFAULT_TYPIST
+local TYPIST_FIELDS  = { "base_iki", "hold", "hold_cv", "roll", "typo", "iki_cv", "pause_p", "pause_ms", "left", "right", "alt", "rep" }
+-- used only when the server gives no typist (dataset averages of 난수.json)
+local DEFAULT_TYPIST = { base_iki = 230, hold = 116, hold_cv = 0.2, roll = 0.235, typo = 0.045, iki_cv = 0.32,
+    pause_p = 0.055, pause_ms = 800, left = 1.03, right = 0.99, alt = 0.98, rep = 0.95 }
+-- json's own typist object -> short fields; returns nil when it is not a usable typist
+local function typist_from(v)
+    if type(v) ~= "table" then return nil end
+    local p = {}
+    if type(v.params) == "table" then
+        local q, d = v.params, type(v.params.digraph_ratio) == "table" and v.params.digraph_ratio or {}
+        p = { base_iki = v.base_mean_iki_ms, hold = q.mean_hold_ms, hold_cv = q.hold_cv, roll = q.rollover_target,
+            typo = q.corrected_error_prob, iki_cv = q.iki_cv, pause_p = q.word_pause_prob, pause_ms = q.pause_median_ms,
+            left = d.left_hand, right = d.right_hand, alt = d.alternation, rep = d.repetition }
+    else
+        for _, k in ipairs(TYPIST_FIELDS) do p[k] = v[k] end
+    end
+    local out, any = {}, false
+    for _, k in ipairs(TYPIST_FIELDS) do
+        if type(p[k]) == "number" and p[k] == p[k] and p[k] >= 0 then out[k] = p[k]; any = true end
+    end
+    if not any then return nil end
+    if out.base_iki and (out.base_iki < 30 or out.base_iki > 3000) then out.base_iki = nil end
+    if out.hold and (out.hold < 20 or out.hold > 1000) then out.hold = nil end
+    out.id = type(v.id) == "number" and v.id or nil
+    return out
+end
+local function typist_request()
+    if not (core.http and core.http.post) or not st.account then return end
+    local t = now_ms()
+    if st.typist_req and st.typist_req.pending and t - st.typist_req.at < HTTP_TIMEOUT then return end
+    local req = { pending = true, at = t }
+    st.typist_req = req
+    local body = { account = st.account.id, pc = FLEET and PC_SEND or nil, ctl = FLEET and CTL or nil, role = FLEET and ROLE or nil }
+    local ok = pcall(core.http.post, SERVER .. API .. TYPIST_PATH, json.encode(body), "application/json",
+        { ["Authorization"] = "Bearer " .. TOKEN }, function(resp)
+            req.pending = false
+            if type(resp) ~= "table" or resp.status ~= 200 then
+                log_once("typist_http", "typist: server answered " .. tostring(type(resp) == "table" and resp.status) .. " (default typist is used)", 60000)
+                return
+            end
+            local okj, data = pcall(json.decode, resp.body)
+            local p = okj and type(data) == "table" and (typist_from(data.typist) or typist_from(data)) or nil
+            if p then
+                st.typist = p
+                log("typist: " .. (p.id and ("#" .. tostring(p.id)) or "custom") .. " from the server (IKI " .. tostring(p.base_iki) .. " ms, hold " .. tostring(p.hold) .. " ms)")
+            else
+                log_once("typist_bad", "typist: the server reply has no typist (default typist is used)", 60000)
+            end
+        end)
+    if not ok then req.pending = false end
+end
+-- true when the name step may go on (the typist came, or waiting is over)
+local function typist_ready(t)
+    local r = st.typist_req
+    return not (r and r.pending and t - r.at < TYPIST_WAIT_MS)
+end
+local function pick_typist(cmd)
+    local p = {}
+    for k, v in pairs(DEFAULT_TYPIST) do p[k] = v end
+    for k, v in pairs(st.typist or {}) do p[k] = v end
+    local over = typist_from(cmd and cmd.typist)
+    for k, v in pairs(over or {}) do p[k] = v end
+    return p
+end
+local function randn()
+    local u1 = math.random(); if u1 < 1e-9 then u1 = 1e-9 end
+    return math.sqrt(-2 * math.log(u1)) * math.cos(2 * math.pi * math.random())
+end
+-- lognormal with the given mean and coefficient of variation
+local function lognorm(mean, cv)
+    local s2 = math.log(1 + cv * cv)
+    return mean * math.exp(-s2 / 2 + math.sqrt(s2) * randn())
+end
+local function expo(mean) return -mean * math.log(1 - math.random() * 0.999999) end
+local LEFT_KEYS = "qwertasdfgzxcvb12345"
+local RIGHT_KEYS = "yuiophjklnm67890"
+local function hand(ch)
+    ch = string.lower(ch)
+    if string.find(LEFT_KEYS, ch, 1, true) then return "L" end
+    if string.find(RIGHT_KEYS, ch, 1, true) then return "R" end
+    return nil
+end
+local function digraph(prev, ch)
+    if not prev or prev == "BS" or ch == "BS" then return "other" end
+    if string.lower(prev) == string.lower(ch) then return "rep" end
+    local a, b = hand(prev), hand(ch)
+    if not a or not b then return "other" end
+    if a ~= b then return "alt" end
+    return a == "L" and "left" or "right"
+end
+local SCAN = {
+    q = 0x10, w = 0x11, e = 0x12, r = 0x13, t = 0x14, y = 0x15, u = 0x16, i = 0x17, o = 0x18, p = 0x19,
+    a = 0x1E, s = 0x1F, d = 0x20, f = 0x21, g = 0x22, h = 0x23, j = 0x24, k = 0x25, l = 0x26,
+    z = 0x2C, x = 0x2D, c = 0x2E, v = 0x2F, b = 0x30, n = 0x31, m = 0x32,
+    ["1"] = 0x02, ["2"] = 0x03, ["3"] = 0x04, ["4"] = 0x05, ["5"] = 0x06, ["6"] = 0x07, ["7"] = 0x08, ["8"] = 0x09, ["9"] = 0x0A, ["0"] = 0x0B,
+}
+local ROWS = { "1234567890", "qwertyuiop", "asdfghjkl", "zxcvbnm" }
+-- a key next to ch on a QWERTY board (substitution typo)
+local function neighbour(ch)
+    local lc = string.lower(ch)
+    local cands = {}
+    for r, row in ipairs(ROWS) do
+        local c = string.find(row, lc, 1, true)
+        if c then
+            for dr = -1, 1 do
+                local nr = ROWS[r + dr]
+                if nr then
+                    for dc = -1, 1 do
+                        local k = string.sub(nr, c + dc, c + dc)
+                        if k ~= "" and k ~= lc and not (dr ~= 0 and dc == 1) then cands[#cands + 1] = k end
+                    end
+                end
+            end
+        end
+    end
+    if #cands == 0 then return nil end
+    local k = cands[math.random(#cands)]
+    if ch ~= lc then k = string.upper(k) end
+    return k
+end
+local function typable(s)
+    return type(s) == "string" and s ~= "" and not string.find(s, "[^%w]")
+end
+-- The key strokes for one name: the right letters plus typos that are noticed after 0-2 more
+-- characters, wiped with Backspace and typed again (json: "typo detection", "backspace timing").
+local function plan_keys(text, p)
+    local keys, i, n = {}, 1, #text
+    local typo_left = TYPE_TYPOS and 2 or 0
+    while i <= n do
+        local ch = string.sub(text, i, i)
+        local bad = typo_left > 0 and math.random() < (p.typo or 0) and neighbour(ch)
+        if bad then
+            typo_left = typo_left - 1
+            keys[#keys + 1] = { ch = bad, typo = true }
+            local more = math.min(math.floor(expo(1.0)), 2, n - i)
+            for j = 1, more do keys[#keys + 1] = { ch = string.sub(text, i + j, i + j) } end
+            for j = 0, more do keys[#keys + 1] = { ch = "BS", first = (j == 0) } end
+        end
+        keys[#keys + 1] = { ch = ch }
+        i = i + 1
+    end
+    return keys
+end
+-- Timeline of key-down / key-up events in ms from the start (json: hold vs flight, digraph IKI,
+-- rollover overlap ~30 ms up to 100 ms, thinking pauses at word starts, IKI cap 5000 ms).
+local function plan_timeline(text, p)
+    local keys = plan_keys(text, p)
+    local ratio = { left = p.left or 1, right = p.right or 1, alt = p.alt or 1, rep = p.rep or 1, other = 1 }
+    local press, prev = {}, nil
+    local t = 250 + lognorm(350, 0.4)                       -- eyes to the box, hand to the keys
+    if math.random() < (p.pause_p or 0.05) then t = t + lognorm(p.pause_ms or 700, 0.5) end
+    for k, key in ipairs(keys) do
+        if k > 1 then
+            local iki
+            if key.ch == "BS" then
+                iki = p.base_iki * 0.75 * lognorm(1, p.iki_cv)
+                if key.first then iki = iki + lognorm(300, 0.3) end
+            else
+                iki = p.base_iki * ratio[digraph(prev, key.ch)] * lognorm(1, p.iki_cv)
+                -- letters -> digits is a new "word": the json's thinking pause can fall here
+                if prev and prev ~= "BS" and string.find(key.ch, "%d") and not string.find(prev, "%d")
+                    and math.random() < (p.pause_p or 0.05) then
+                    iki = iki + lognorm(p.pause_ms or 700, 0.5)
+                end
+            end
+            t = t + math.min(math.max(iki, 25), 5000)
+        end
+        press[k] = t
+        prev = key.ch
+    end
+    local ev = {}
+    local shift_down = false
+    for k, key in ipairs(keys) do
+        local hold = math.max(30, lognorm(p.hold * 0.85, p.hold_cv))
+        local up = press[k] + hold
+        -- rollover only when the next key comes while this one is still (nearly) down
+        if press[k + 1] and press[k + 1] - press[k] < hold * 1.8 and math.random() < (p.roll or 0.25) * 2 then
+            up = math.max(up, press[k + 1] + math.min(expo(30), 100))
+        elseif press[k + 1] and up >= press[k + 1] then
+            up = press[k + 1] - 5
+        end
+        local upper = key.ch ~= "BS" and string.find(key.ch, "%u") ~= nil
+        if upper and not shift_down then
+            ev[#ev + 1] = { at = press[k] - lognorm(90, 0.3), down = true, ch = "SHIFT" }
+            shift_down = true
+        end
+        ev[#ev + 1] = { at = press[k], down = true, ch = key.ch }
+        ev[#ev + 1] = { at = up, down = false, ch = key.ch }
+        local next_upper = keys[k + 1] and keys[k + 1].ch ~= "BS" and string.find(keys[k + 1].ch, "%u") ~= nil
+        if shift_down and not next_upper then
+            ev[#ev + 1] = { at = up + lognorm(40, 0.4), down = false, ch = "SHIFT" }
+            shift_down = false
+        end
+    end
+    table.sort(ev, function(a, b) return a.at < b.at end)
+    return ev, keys
+end
+local function key_msg(ch, down)
+    local vk, scan, code
+    if ch == "SHIFT" then vk, scan = 0x10, 0x2A
+    elseif ch == "BS" then vk, scan, code = 0x08, 0x0E, 0x08
+    else
+        vk, scan, code = string.byte(string.upper(ch)), SCAN[string.lower(ch)] or 0, string.byte(ch)
+    end
+    local lp = 1 + scan * 65536
+    if down then
+        pcall(core.input.call_wndproc, 0x0100, vk, lp)                       -- WM_KEYDOWN
+        if code then pcall(core.input.call_wndproc, 0x0102, code, lp) end    -- WM_CHAR
+    else
+        pcall(core.input.call_wndproc, 0x0101, vk, lp + 0xC0000000)          -- WM_KEYUP
+    end
+end
+local function typing_release(ty)
+    if not ty or not ty.held then return end
+    for ch in pairs(ty.held) do key_msg(ch, false) end
+    ty.held = {}
+end
+-- start typing `text` into the edit control `box`; returns the typing state or nil (then paste)
+local function typing_start(cmd, box, text, t)
+    if TYPE_NAME ~= "keys" or st.type_broken or not typable(text) then return nil end
+    if not (core.input and core.input.call_wndproc) then return nil end
+    local p = pick_typist(cmd)
+    local ev, keys = plan_timeline(text, p)
+    pcall(function() return box:set_text("") end)
+    pcall(function() return box:click() end)
+    pcall(function() return box:set_focus() end)
+    local typos = 0
+    for _, k in ipairs(keys) do if k.typo then typos = typos + 1 end end
+    log(string.format("create: typing %s as typist %s (%d keys, %d typo%s, ~%d ms, IKI %.0f ms, hold %.0f ms)",
+        text, p.id and ("#" .. tostring(p.id)) or "default", #keys, typos, typos == 1 and "" or "s", math.floor(ev[#ev].at), p.base_iki, p.hold))
+    return { text = text, ev = ev, i = 1, t0 = t, held = {} }
+end
+-- send what is due; returns true when every event has been sent
+local function typing_step(ty, t)
+    local el = t - ty.t0
+    while ty.ev[ty.i] and ty.ev[ty.i].at <= el do
+        local e = ty.ev[ty.i]
+        key_msg(e.ch, e.down)
+        ty.held[e.ch] = e.down or nil
+        ty.i = ty.i + 1
+    end
+    return ty.ev[ty.i] == nil
+end
+
 ---------------------------------------------------------------- character creation by clicks (Classic World login screens)
 -- The login screens are one big scene of 800x600 pages; only the page on screen sits near y = 36. Control ids (read with the
 -- ui_dump script): character select 2001 select / 2002 create / 2003 delete; creation page 5000 name box, 2000 CHECK, 2001 OK,
@@ -981,6 +1236,7 @@ end
 -- (WM_KEYDOWN + WM_CHAR, WM_KEYUP on the next tick), core.input.press_key.
 local function key_step()                     -- true while an Enter is being sent (its key-up goes out one tick later)
     if not (st.cc and st.cc.keyup) then return false end
+    if type(st.cc.keyup) == "number" and now_ms() < st.cc.keyup then return true end   -- the key is still held (typist's hold time)
     pcall(core.input.call_wndproc, 0x0101, 0x0D, 0xC01C0001)   -- WM_KEYUP VK_RETURN
     st.cc.keyup = nil
     return true
@@ -994,7 +1250,8 @@ local function send_enter(box, k)
     elseif way == 1 and core.input and core.input.call_wndproc then
         pcall(core.input.call_wndproc, 0x0100, 0x0D, 0x001C0001)   -- WM_KEYDOWN VK_RETURN
         pcall(core.input.call_wndproc, 0x0102, 0x0D, 0x001C0001)   -- WM_CHAR '\r'
-        st.cc.keyup = true
+        local p = pick_typist(st.cmd)
+        st.cc.keyup = now_ms() + math.max(30, lognorm(p.hold * 0.85, p.hold_cv))   -- key-up after a typist's hold time
         log("create: Enter, window message")
     else
         local ok, e = pcall(core.input.press_key, 0x0D)
@@ -1056,7 +1313,18 @@ end
 
 local function cc_reset(why)
     if why then log("create: " .. why) end
+    if st.cc then typing_release(st.cc.ty) end     -- no key is left held down
     st.cc = nil
+end
+
+local function submit_name(cc, have, want, t)   -- the name is in the box: read it back and press the big OK
+    local okg, got = pcall(function() return have[5000]:get_text() end)
+    cc.name = (okg and type(got) == "string" and got ~= "") and got or want
+    -- the big OK asks "available - create?" itself (that is how a character was made by hand); CHECK is the fallback
+    click(have[2001])
+    cc.phase, cc.t, cc.asked, cc.oks, cc.enters, cc.coded, cc.again = "verdict", t, false, 0, 0, nil, nil
+    cc.ty, cc.ok_at = nil, nil
+    log("create: name " .. tostring(cc.name) .. " -> OK")
 end
 
 local function click_create(cmd, step, n)
@@ -1088,6 +1356,7 @@ local function click_create(cmd, step, n)
             return
         end
         st.cc = { phase = "select", t = t, start = t, before = n, tries = 0, rounds = 0, clicks = 0 }
+        if TYPE_NAME == "keys" then typist_request() end   -- asked now, ready long before the name page
         st.create_state = "started"
         log("creating character by clicks (job " .. tostring(cmd.class) .. ")")
         return
@@ -1129,6 +1398,7 @@ local function click_create(cmd, step, n)
         end
     end
     if not page then
+        if cc.ty then typing_release(cc.ty) end      -- the page went away while typing: let go of every key
         if cc.phase == "wait_done" and type(n) == "number" then       -- back at character select
             if n > cc.before or cc.made_seen then
                 cc.phase = "done"
@@ -1188,6 +1458,7 @@ local function click_create(cmd, step, n)
     if cc.phase == "name" then
         local last = st.pk.check_sent
         if last and t - last.t < NAME_GAP_MS then return end   -- a name check quicker than this is answered 0x7C
+        if TYPE_NAME == "keys" and not typist_ready(t) then return end   -- the typist answer, up to TYPIST_WAIT_MS
         -- the name: the server's list first (cmd.newName); one the game refused waits up to 8 s for the next one, then a made-up name
         cc.refused = cc.refused or {}
         local srv = type(cmd.newName) == "string" and cmd.newName ~= "" and cmd.newName or nil
@@ -1196,14 +1467,32 @@ local function click_create(cmd, step, n)
         if cc.tries > 12 then cc_reset("no name was accepted"); report_error("create_failed", "12 names refused in a row"); return end
         cc.from_server = srv ~= nil and not cc.refused[string.lower(srv)]
         local want = cc.from_server and srv or gen_name(cc.tries > 2)
+        cc.want = want
+        cc.ty = typing_start(cmd, have[5000], want, t)   -- typed key by key (phase "typing"); nil = pasted below
+        if cc.ty then cc.phase, cc.t = "typing", t; return end
         local okt, done = pcall(function() return have[5000]:set_text(want) end)
-        local okg, got = pcall(function() return have[5000]:get_text() end)
-        cc.name = (okg and type(got) == "string" and got ~= "") and got or want
         if not (okt and done) then log_once("cc_name", "the name box refused the text", 10000) end
-        -- the big OK asks "available - create?" itself (that is how a character was made by hand); CHECK is the fallback
-        click(have[2001])
-        cc.phase, cc.t, cc.asked, cc.oks, cc.enters, cc.coded, cc.again = "verdict", t, false, 0, 0, nil, nil
-        log("create: name " .. tostring(cc.name) .. " -> OK")
+        submit_name(cc, have, want, t)
+        return
+    end
+    if cc.phase == "typing" then
+        if not typing_step(cc.ty, t) then return end
+        if not cc.ok_at then cc.ok_at = t + 150 + lognorm(450, 0.5); return end   -- a short look at the name before OK
+        if t < cc.ok_at then return end
+        local want = cc.want
+        local okg, got = pcall(function() return have[5000]:get_text() end)
+        if okg and got == want then
+            st.type_fails = 0
+        else
+            st.type_fails = (st.type_fails or 0) + 1
+            log("create: typed text came out as " .. tostring(okg and got) .. ", wanted " .. tostring(want) .. " -> pasted instead")
+            if st.type_fails >= TYPE_MAX_TRIES and not st.type_broken then
+                st.type_broken = true
+                log_once("type_broken", "typing keys does not reach the name box: names are pasted (set_text) from now on", 60000)
+            end
+            pcall(function() return have[5000]:set_text(want) end)
+        end
+        submit_name(cc, have, want, t)
         return
     end
     if cc.phase == "verdict" or cc.phase == "closing" then
