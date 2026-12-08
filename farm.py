@@ -10,6 +10,7 @@ Account activity: idle | leveling | resting
 from __future__ import annotations
 
 import json
+import re
 import os
 import random
 import threading
@@ -54,6 +55,9 @@ DEFAULT_SETTINGS = {
 
 HARD_ERRORS = set()
 SLOT_ERRORS = {"no_slot"}             # no empty character slot left: the account is done (COMPLETE), not an error
+NAME_RE = re.compile(r"^[A-Za-z0-9]{4,12}$")   # a character name the game takes: 4-12 letters / digits
+NAMES_MAX = 50_000                             # names kept in the list
+NAMES_GONE_MAX = 100_000                       # made / taken names remembered (so an added list never brings them back)
 WAIT_ERRORS = {"profile_missing", "login_refused"}   # the game waits for it (no fail counted, the game is not closed): a settings
                                                     # profile to be made in Violet / the game refused it at character select (counted per proxy)
 MAX_EVENTS = 300
@@ -150,6 +154,10 @@ class FarmStore:
         st["fixedClass"] = st["fixedClass"] if st.get("fixedClass") in CLASSES else ""
         st["profileMap"] = {k: str(v) for k, v in st["profileMap"].items() if k in CLASSES and v} if isinstance(st.get("profileMap"), dict) else {}
         st["createMap"] = {k: str(v) for k, v in st["createMap"].items() if k in CLASSES and v} if isinstance(st.get("createMap"), dict) else {}
+        nm = data.get("names") if isinstance(data.get("names"), dict) else {}
+        data["names"] = {"pool": [x for x in nm.get("pool") or [] if isinstance(x, str) and NAME_RE.match(x)],   # names for new characters,
+                         "gone": [x for x in nm.get("gone") or [] if isinstance(x, str)][-NAMES_GONE_MAX:],     # in order; gone = made
+                         "used": int(nm.get("used") or 0), "taken": int(nm.get("taken") or 0)}                   # or taken (lower case)
         data.setdefault("proxies", [])
         data.setdefault("profiles", [])
         data.setdefault("accounts", {})
@@ -310,11 +318,80 @@ class FarmStore:
             return None
         return self.s["settings"].get("createMap", {}).get(cls) or f"생성-{cls}"
 
+    # -------- 캐릭터 이름 목록: new characters take their names from the owner's list, in order. A name is held for one account while it
+    # creates (nameRes); made (char_created) or refused by the game as taken (name_taken) it is gone for good; one the account did
+    # not need goes back to the front. Without names the worker makes up its own.
+    def names_set(self, body: dict) -> dict:
+        with self._lock:
+            mode = body.get("mode") if body.get("mode") in ("add", "replace") else "add"
+            nm = self.s["names"]
+            gone = set(nm["gone"])
+            held = {(a.get("nameRes") or "").lower() for a in self.s["accounts"].values() if a.get("nameRes")}
+            pool = [] if mode == "replace" else list(nm["pool"])
+            have = {x.lower() for x in pool}
+            bad = dup = 0
+            for line in str(body.get("text") or "").splitlines()[:NAMES_MAX]:
+                name = line.split(",")[0].strip().strip('"')
+                if not name or name.lower() == "name":
+                    continue
+                if not NAME_RE.match(name):
+                    bad += 1
+                    continue
+                low = name.lower()
+                if low in have or low in gone or low in held:
+                    dup += 1
+                    continue
+                have.add(low)
+                pool.append(name)
+            added = len(pool) - (0 if mode == "replace" else len(nm["pool"]))
+            nm["pool"] = pool[:NAMES_MAX]
+            self._log("info", f"캐릭터 이름 목록 {'바꿈' if mode == 'replace' else '추가'}: {added}개 (형식이 안 맞아 뺀 것 {bad}, 겹치거나 이미 쓴 것 {dup}) · 남은 이름 {len(nm['pool'])}개")
+            self._save_soon()
+            return {"ok": True, "added": added, "bad": bad, "dup": dup, "left": len(nm["pool"])}
+
+    def _name_for(self, a: dict):
+        if a.get("nameRes"):
+            return a["nameRes"]
+        pool = self.s["names"]["pool"]
+        if not pool:
+            return None
+        a["nameRes"] = pool.pop(0)
+        return a["nameRes"]
+
+    def _name_release(self, a: dict) -> None:
+        name = a.pop("nameRes", None)
+        if name and name.lower() not in set(self.s["names"]["gone"]):
+            self.s["names"]["pool"].insert(0, name)
+
+    def _name_gone(self, name: str, kind: str) -> None:
+        low = (name or "").strip().lower()
+        if not low:
+            return
+        nm = self.s["names"]
+        nm["pool"] = [x for x in nm["pool"] if x.lower() != low]
+        for b in self.s["accounts"].values():
+            if (b.get("nameRes") or "").lower() == low:
+                b.pop("nameRes", None)
+        if low not in set(nm["gone"]):
+            nm["gone"] = (nm["gone"] + [low])[-NAMES_GONE_MAX:]
+            nm[kind] = nm.get(kind, 0) + 1
+
+    def names_view(self) -> dict:
+        nm = self.s["names"]
+        return {"left": len(nm["pool"]), "held": sum(1 for a in self.s["accounts"].values() if a.get("nameRes")),
+                "used": nm["used"], "taken": nm["taken"], "next": nm["pool"][:5]}
+
     def _level_cmd(self, a: dict) -> dict:
         self._fix_class(a)
         run = a.get("run")
         cls = run["class"] if run else a["class"]          # during a run the class comes from the run only: nothing else can change it
-        return {"action": "level", "needCreate": bool(a["needCreate"]), "class": cls,
+        if a["needCreate"]:
+            new_name = self._name_for(a)
+        else:
+            if a.get("nameRes"):
+                self._name_release(a)
+            new_name = None
+        return {"action": "level", "needCreate": bool(a["needCreate"]), "class": cls, "newName": new_name,
                 "profile": self._profile_for(cls), "createProfile": self._create_profile_for(cls), "charName": a["charName"],
                 "target": run["target"] if run else self.s["settings"]["targetLevel"],
                 "quests": list(run.get("quests") or []) if run else []}
@@ -533,9 +610,15 @@ class FarmStore:
                     a["fails"] = 0
             elif event == "char_created":
                 a.update(charName=str(body.get("charName") or "")[:64], needCreate=False, level=1)
+                self._name_gone(a["charName"], "used")
+                a.pop("nameRes", None)
                 if body.get("class") and not a.get("run"):     # a run's class is fixed by the server
                     a["class"] = str(body["class"])[:64]
                 self._log("info", f"character created: {a['charName']} ({a['class']})", aid)
+            elif event == "name_taken":                # the game refused the name (0x0013: taken / not allowed): never offered again
+                name = str(body.get("name") or "")[:20]
+                self._name_gone(name, "taken")
+                self._log("info", f"이름 {name} 은(는) 쓸 수 없어요 (게임 답 {str(body.get('code') or '?')[:8]}) · 남은 이름 {len(self.s['names']['pool'])}개", aid)
             elif event == "char_missing":              # the character the server knows is not on the account (deleted by hand)
                 name = str(body.get("charName") or "")[:64]
                 if name and (a.get("charName") or "").lower() == name.lower():
@@ -582,7 +665,12 @@ class FarmStore:
         with self._lock:
             if self._sweep_timers():
                 self._save_soon()
-            state = json.loads(json.dumps(self.s))  # deep copy
+            names = self.s.pop("names")
+            try:
+                state = json.loads(json.dumps(self.s))  # deep copy (the name list itself stays here: only its counts go out)
+            finally:
+                self.s["names"] = names
+            state["names"] = self.names_view()
             state["now"] = self._now()
             state["phase"] = self._phase()
             return state

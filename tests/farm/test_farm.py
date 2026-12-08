@@ -185,6 +185,34 @@ class PersistTest(unittest.TestCase):
         bad = FarmStore("/proc/nope/farm_state.json")
         self.assertIsNotNone(bad.persist["writeError"])
 
+class NameList(unittest.TestCase):
+    """캐릭터 이름 목록: names in order, one held per creating account, gone for good when made or taken; counts only in the views."""
+    def test_list_reserve_taken_made_release(self):
+        store = FarmStore(None, minute_ms=1000, clock=lambda: 1_700_000_000_000)
+        r = store.names_set({"text": "name,category,length\nBaddauv,monster,7\nBaedra,monster,6\nbaedra,npc,6\nx!,item,2\nBaegor,monster,6\nBaeth,monster,5"})
+        self.assertEqual((r["added"], r["bad"], r["dup"], r["left"]), (4, 1, 1, 4))
+        store.hello({"current": "1", "accounts": [{"id": "1", "name": "Kim"}, {"id": "2", "name": "Lee"}]})
+        a, b = store.s["accounts"]["1"], store.s["accounts"]["2"]
+        a.update(state="NEW", needCreate=True, activity="leveling", charName=None, enabled=True)
+        b.update(state="NEW", needCreate=True, activity="leveling", charName=None, enabled=True)
+        self.assertEqual(store._level_cmd(a)["newName"], "Baddauv")
+        self.assertEqual(store._level_cmd(a)["newName"], "Baddauv")                    # held for that account
+        self.assertEqual(store._level_cmd(b)["newName"], "Baedra")                     # the next one for another
+        store.report({"account": "1", "event": "name_taken", "name": "Baddauv", "code": "0x7A"})
+        self.assertEqual(store._level_cmd(a)["newName"], "Baegor")
+        store.report({"account": "2", "event": "char_created", "charName": "Baedra"})
+        self.assertNotIn("nameRes", b)
+        v = store.public_state()["names"]
+        self.assertEqual((v["left"], v["held"], v["used"], v["taken"]), (1, 1, 1, 1))
+        self.assertNotIn("pool", store.public_state()["names"])
+        a["needCreate"] = False                                                        # not needed any more: back to the front
+        store._level_cmd(a)
+        self.assertEqual(store.s["names"]["pool"], ["Baegor", "Baeth"])
+        r = store.names_set({"text": "Baddauv\nBaedra\nNewOne"})                      # made / taken names never come back
+        self.assertEqual((r["added"], r["dup"]), (1, 2))
+        self.assertEqual(store.names_set({"text": "Zed1", "mode": "replace"})["left"], 1)
+
+
 class TwentyOneRunTest(unittest.TestCase):
     """READY (ON) account: new character, class picked by the server once and pinned for the whole run, main untouched."""
 

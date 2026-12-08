@@ -367,6 +367,8 @@
   .bar-right { margin-left: auto; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .hold { display: inline-flex; align-items: center; gap: 8px; }
   .fast-box { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+  .kv-row { display: flex; flex-wrap: wrap; align-items: baseline; gap: 14px; }
+  #names-box .row { display: flex; }
   .rail { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
   .rail .cell { position: relative; overflow: hidden; background: var(--panel); border: 1px solid var(--hair); border-radius: 16px; padding: 15px 18px 14px; min-width: 0; }
   .rail .cell:first-child::after { content: ""; position: absolute; right: -60px; top: -70px; width: 190px; height: 190px; border-radius: 50%; background: radial-gradient(closest-side, rgba(138, 66, 218, .28), transparent); pointer-events: none; }
@@ -576,6 +578,18 @@
     </section>
     <section id="sub-settings" class="stack" hidden>
       <div class="panel farm-set" id="farm-settings-box"><div id="farm-settings"><div class="fkv">불러오는 중…</div></div></div>
+      <div class="panel" id="names-box">
+        <div class="list-head"><b>캐릭터 이름 목록</b><span class="fkv" id="names-head"></span></div>
+        <div class="fkv" style="margin:4px 0 8px">새 캐릭터 이름을 이 목록에서 순서대로 써요. 캐릭터가 만들어지거나 게임이 "이미 있는 이름 / 쓸 수 없는 이름"이라고 하면 목록에서 빠지고, 다시 올려도 돌아오지 않아요. 목록이 비면 워커가 이름을 지어서 써요.</div>
+        <div id="names-counts"></div>
+        <div class="row" style="gap:8px;flex-wrap:wrap;align-items:center;margin-top:8px">
+          <input type="file" id="names-file" accept=".csv,.txt,text/csv,text/plain" aria-label="이름 파일 (CSV 또는 TXT)">
+          <button class="btn" type="button" id="names-add">목록에 추가</button>
+          <button type="button" id="names-replace">목록 바꾸기</button>
+          <span class="message" id="names-msg" role="status" style="margin:0"></span>
+        </div>
+        <div class="fkv" style="margin-top:4px">CSV는 첫 칸(name)만 읽어요. 이름은 영문·숫자 4~12자만 넣어요.</div>
+      </div>
     </section>
   </section>
 
@@ -1661,7 +1675,30 @@
     put("farm-log", st.events.length ? st.events.slice().reverse().map((e) => '<div class="' + esc(e.level) + '"><time>' + hms(e.t) + "</time><span>" + (e.account ? "<b>" + esc(e.account) + "</b> " : "") + esc(e.msg) + "</span></div>").join("") : '<div class="fkv">아직 기록이 없어요.</div>');
     gatherRender(st.gather);
     if (!$("sub-settings").hidden && nav.top === "sched" && !settingsDirty) settingsRender();
+    namesRender(st.names);
   }
+  // ---- 캐릭터 이름 목록: counts only come from the server (the list itself stays there) ----
+  function namesRender(nm) {
+    if (!nm) return;
+    put("names-head", "남은 이름 " + nm.left.toLocaleString() + "개");
+    put("names-counts", '<div class="kv-row"><span class="' + (nm.left < 100 ? "c-warn" : "c-good") + '"><b>' + nm.left.toLocaleString() + "</b> 남음</span>" +
+      '<span class="fkv">만드는 중(잡아 둔 이름) ' + nm.held + " · 만들어진 " + nm.used + " · 게임이 거절한 " + nm.taken + "</span>" +
+      (nm.next && nm.next.length ? '<span class="fkv">다음: ' + nm.next.map(esc).join(", ") + "</span>" : "") + "</div>");
+  }
+  async function namesUpload(mode) {
+    const f = $("names-file").files[0];
+    if (!f) { $("names-msg").textContent = "파일을 먼저 고르세요."; return; }
+    if (mode === "replace" && !confirm("지금 남은 이름을 지우고 이 파일의 이름으로 바꿀까요? (이미 만들어졌거나 거절된 이름은 다시 들어가지 않아요)")) return;
+    try {
+      const text = (await f.text()).split(/\r?\n/).map((l) => l.split(",")[0].trim()).filter(Boolean).join("\n");   // the first column only
+      const r = await farmPost("/api/farm/names", { text, mode });
+      $("names-msg").textContent = r.error ? "안 돼요: " + r.error : (mode === "replace" ? "바꿨어요" : "추가했어요") + ": " + r.added + "개 · 형식 안 맞음 " + r.bad + " · 겹치거나 이미 쓴 것 " + r.dup + " · 남은 이름 " + r.left + "개";
+      $("names-file").value = "";
+      await fleetRefresh(true);
+    } catch (e) { $("names-msg").textContent = e.message; }
+  }
+  $("names-add").addEventListener("click", () => namesUpload("add"));
+  $("names-replace").addEventListener("click", () => namesUpload("replace"));
   // ---- 집결: every worker game goes to one channel + map ----
   const GATHER_ST = { arrived: ["도착", "c-good"], channel: ["채널 변경 중", "c-acc"], moving: ["이동 중", "c-acc"], sent: ["명령 보냄", "c-dim"], wait: ["대기", "c-dim"], failed: ["실패", "c-bad"], old: ["구버전 컨트롤러", "c-warn"] };
   const GATHER_WHY = { rejected: "채널 변경 거절됨 · 다시 시도", evading: "회피 중이라 대기", turn: "순서 대기", not_field: "필드가 아님", character: "캐릭터 접속 중",

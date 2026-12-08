@@ -542,4 +542,17 @@ check(list(g.W.logins.values()) == ["Treazaibi"] and not list(g.W.front.values()
       and any("clicked at place 1" in m for m in g.logs()) and any("the game logs in Treazaibi" in m for m in g.logs()),
       f"SLOT_POS set: the first character is picked by clicking its place, no Violet login call ({list(g.W.logins.values())})")
 ns["SRC"] = SRC_CLICK
+# names from the server's list (cmd.newName): used first; one the game refuses goes back to the server (name_taken), then the next
+g = Game(cmd={"action": "level", "needCreate": True, "class": "궁수", "profile": "궁수", "charName": None, "target": 15, "newName": "Baddauv"})
+g.lua.execute("W.stage = 1; W.reject = 0" + UI)
+g.run(40)
+made = [b for b in g.bodies() if b.get("event") == "char_created"]
+check(g.W.made is not None and g.W.made["name"] == "Baddauv" and made and made[0]["charName"] == "Baddauv",
+      "the server's name (newName) is the one the character gets")
+g = Game(cmd={"action": "level", "needCreate": True, "class": "궁수", "profile": "궁수", "charName": None, "target": 15, "newName": "Baedra"})
+g.lua.execute("W.stage = 1; W.reject = 1" + UI)
+g.run(60)
+taken = [b for b in g.bodies() if b.get("event") == "name_taken"]
+check(len(taken) == 1 and taken[0]["name"] == "Baedra" and g.W.made is not None and g.W.made["name"] != "Baedra",
+      f"a server name the game refuses is sent back once (name_taken), then another name ({[t['name'] for t in taken]}, made {g.W.made and g.W.made['name']})")
 raise SystemExit(0 if ns["ok_all"] else 1)

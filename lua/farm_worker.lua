@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Worker",
-    version = "0.10.1",
+    version = "0.10.2",
     author = "VXNQR",
     description = "Farm session: creates the character, levels, reports to the dashboard, follows its commands (gather, close, switch).",
     load = true,
@@ -1188,9 +1188,14 @@ local function click_create(cmd, step, n)
     if cc.phase == "name" then
         local last = st.pk.check_sent
         if last and t - last.t < NAME_GAP_MS then return end   -- a name check quicker than this is answered 0x7C
+        -- the name: the server's list first (cmd.newName); one the game refused waits up to 8 s for the next one, then a made-up name
+        cc.refused = cc.refused or {}
+        local srv = type(cmd.newName) == "string" and cmd.newName ~= "" and cmd.newName or nil
+        if srv and cc.refused[string.lower(srv)] and t - (cc.refused_t or 0) < 8000 then return end
         cc.tries = cc.tries + 1
         if cc.tries > 12 then cc_reset("no name was accepted"); report_error("create_failed", "12 names refused in a row"); return end
-        local want = gen_name(cc.tries > 2)
+        cc.from_server = srv ~= nil and not cc.refused[string.lower(srv)]
+        local want = cc.from_server and srv or gen_name(cc.tries > 2)
         local okt, done = pcall(function() return have[5000]:set_text(want) end)
         local okg, got = pcall(function() return have[5000]:get_text() end)
         cc.name = (okg and type(got) == "string" and got ~= "") and got or want
@@ -1212,6 +1217,11 @@ local function click_create(cmd, step, n)
                 cc.again = true
             else
                 log(string.format("create: name %s refused (0x%02X)", tostring(cc.name), nc.code))
+                cc.refused = cc.refused or {}
+                if cc.from_server and not cc.refused[string.lower(tostring(cc.name))] then   -- off the server's list for good
+                    st.outbox[#st.outbox + 1] = { event = "name_taken", name = cc.name, code = string.format("0x%02X", nc.code) }
+                end
+                cc.refused[string.lower(tostring(cc.name))], cc.refused_t = true, t
             end
         end
         local box, bh = find_box()
@@ -1230,6 +1240,11 @@ local function click_create(cmd, step, n)
                 send_enter(box, 1)
                 cc.phase, cc.t = "closing", t
                 log("create: name " .. tostring(cc.name) .. " refused")
+                cc.refused = cc.refused or {}
+                if not cc.again and cc.from_server and not cc.refused[string.lower(tostring(cc.name))] then   -- no packet answer seen: the box says it
+                    st.outbox[#st.outbox + 1] = { event = "name_taken", name = cc.name, code = "box" }
+                end
+                if not cc.again then cc.refused[string.lower(tostring(cc.name))], cc.refused_t = true, t end
             elseif t - cc.t > 1200 then                      -- still open: Enter the next way
                 cc.enters = (cc.enters or 0) + 1
                 send_enter(box, cc.enters)
