@@ -10,8 +10,9 @@ GET {MIRROR_URL}/api/all, then
                                            -> group     (bundle = league number, session = the ENTRY's number in it,
                                                          accounts = the 3 CAR, proxy = the COMPONENTS' A:B)
 
-V1 is the source: an account, proxy or group that is not in V1 is taken out here. Ban marks, holds, Violet profile links and the
-schedule stay with HERV DASH. Nothing is applied when V1 answers with no CAR at all (a fresh or broken V1 must not empty this side).
+V1 is the source: an account, proxy or group that is not in V1 is taken out here. Ban marks, holds and Violet profile links stay
+with HERV DASH. The schedule comes from V1 too: /api/all carries V1's PART schedule ("schedule": {"blocks": [...]}) and whose turn it
+is in a seat follows it (fleet.set_v1plan; V1_SCHEDULE=0 keeps the own 3-shift plan instead). Nothing is applied when V1 answers with no CAR at all (a fresh or broken V1 must not empty this side).
 An ENTRY that TOWER rejected (tower_check = 반려) or that is in no league does not become a group.
 """
 from __future__ import annotations
@@ -71,6 +72,7 @@ class V1Sync:
         self.last: dict | None = None             # last result, for the log / state
         self.last_error: str | None = None
         self.last_at: float | None = None         # when V1 was last read and applied
+        self.use_schedule = os.environ.get("V1_SCHEDULE", "1").strip() != "0"   # follow V1's schedule (V1_SCHEDULE=0: the own plan)
         self._secrets_sig: str | None = None      # passwords go to the encrypted store only when they changed
 
     def status(self) -> dict:
@@ -95,7 +97,8 @@ class V1Sync:
 
     def run_once(self) -> dict:
         try:
-            want = translate(self._get(self.url + "/api/all"))
+            data = self._get(self.url + "/api/all")
+            want = translate(data)
             if not want["accounts"]:
                 raise ValueError("V1 has no CAR: nothing applied")
             sig = hashlib.sha256(json.dumps([want["accounts"], want["proxies"]], sort_keys=True).encode()).hexdigest()
@@ -104,6 +107,11 @@ class V1Sync:
             if "error" in out:
                 raise ValueError(out["error"])
             self._secrets_sig = sig
+            sched = data.get("schedule") if isinstance(data.get("schedule"), dict) else None
+            if self.use_schedule and sched is not None:       # V1's PART schedule decides whose turn it is (fleet.set_v1plan)
+                with self.lock:
+                    self.fleet.set_v1plan(sched.get("blocks") or [], self.fleet._now())
+                out = dict(out, plan=len(self.fleet.v1plan["blocks"]))
             self.last, self.last_error, self.last_at = out, None, time.time()
             return out
         except Exception as error:      # noqa: BLE001 - V1 being down or odd must never stop the game side

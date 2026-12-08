@@ -36,6 +36,7 @@ PER_SLOT = 3
 SIGMA_MS = HOUR                  # typical day-to-day change of a block length
 PEAK_MS = int(2.5 * HOUR)        # no block deviates more than this from 8 h
 GAP_MAX_MS = 15 * 60_000
+PLAN_FRESH_MS = 2 * 3600_000     # V1's schedule is followed while the last copy is younger than this (V1 down longer: the own plan again)
 WEB_ALIVE_MS = 180_000           # the browser agent reports about once a minute
 ALIVE_MS = 30_000                # a client counts as alive if it reported within this time
 LAUNCH_RETRY_MS = 120_000
@@ -295,6 +296,7 @@ class Fleet:
         self._by_pc = {}                 # pc -> its slots in order
         self._seat = None                # login -> (slot, idx)
         self._loc = {}                   # slot key -> (computed at, valid until, locate() result)
+        self.v1plan = None               # V1's schedule (v1sync.py): {"at", "blocks", "entryCars"}; while fresh it decides whose turn it is
         if f["groupsUsed"] and not f["groupMode"]:      # state saved while "last group deleted" still meant "fill the seats from the queue"
             f["groupMode"] = True
             self.assign()
@@ -347,8 +349,72 @@ class Fleet:
             return sorted(own + fast_windows(fs, lo, hi), key=lambda w: w[1])
         return windows(self._slot_seed(key), slot["offset"], lo, hi)
 
+    # -------- V1's schedule (PART 운영탭). While V1_SYNC is on and V1 sent a schedule in the last PLAN_FRESH_MS, whose turn it is in a
+    # seat comes from V1 only: the seat's group = the V1 ENTRY its members belong to, and the block's car (A / B / C or a SPARE car) plays.
+    # V1 already holds the daily limits and the SPARE fill, so the own 3-shift plan, the daily caps and 빈 시간 채우기 are not used then.
+    # The hub still starts and closes the games, and keeps its own checks (ban, halt, a broken account, 수동 시험).
+    def set_v1plan(self, blocks: list, now: int) -> None:
+        clean, entry_cars = [], {}
+        for b in blocks if isinstance(blocks, list) else []:
+            if not isinstance(b, dict) or not isinstance(b.get("car"), str) or not isinstance(b.get("entry"), str):
+                continue
+            st, en = b.get("start"), b.get("end")
+            if not isinstance(st, (int, float)) or not isinstance(en, (int, float)) or en <= st:
+                continue
+            clean.append({"entry": b["entry"], "car": b["car"], "spare": b.get("letter") == "S", "start": int(st), "end": int(en)})
+            if b.get("letter") != "S":
+                entry_cars.setdefault(b["entry"], set()).add(b["car"])
+        self.v1plan = {"at": now, "blocks": sorted(clean, key=lambda x: x["start"]), "entryCars": entry_cars}
+        self._loc.clear()
+
+    def _plan_on(self, now: int) -> bool:
+        p = self.v1plan
+        return bool(p and p["blocks"] and now - p["at"] < PLAN_FRESH_MS)
+
+    def _plan_entry(self, slot: dict):
+        members = {m for m in slot["members"] if m}
+        best, hit = None, 0
+        for entry, cars in self.v1plan["entryCars"].items():
+            n = len(cars & members)
+            if n > hit:
+                best, hit = entry, n
+        return best
+
+    def _plan_locate(self, slot: dict, now: int) -> dict:
+        entry = self._plan_entry(slot)
+        cur = nxt = None
+        for b in self.v1plan["blocks"] if entry else []:
+            if b["entry"] != entry:
+                continue
+            w = {"idx": slot["members"].index(b["car"]) if b["car"] in slot["members"] else None,
+                 "start": b["start"], "end": b["end"], "login": b["car"]}
+            if b["start"] <= now < b["end"]:
+                cur = w
+            elif b["start"] > now and (nxt is None or b["start"] < nxt["start"]):
+                nxt = w
+        return {"cur": cur, "next": nxt}
+
+    def _plan_turn(self, slot: dict, now: int):
+        cur = self._plan_locate(slot, now)["cur"]
+        login = cur["login"] if cur else None
+        ent = self.f["roster"].get(login) if login else None
+        if not ent or ent.get("bad"):
+            return None
+        a = self._acct(login)
+        return login if a is None or self._runnable(a) else None
+
+    def _plan_slot(self, login: str, now: int):
+        """The seat a car that has no seat of its own (a SPARE car) plays in right now by V1's schedule, or None."""
+        b = next((b for b in self.v1plan["blocks"] if b["car"] == login and b["start"] <= now < b["end"]), None)
+        if b is None:
+            return None
+        cars = self.v1plan["entryCars"].get(b["entry"]) or set()
+        return next((sl for sl in self.f["slots"].values() if cars & {m for m in sl["members"] if m}), None)
+
     def _locate(self, slot: dict, now: int) -> dict:
         """locate() for a slot, remembered until the current block ends (or the next one starts)."""
+        if self._plan_on(now):
+            return self._plan_locate(slot, now)
         key = f"{slot['pc']}-{slot['n']}"
         fs = self.f.get("fast")
         sig = (slot["offset"], fs["t0"] if fs and fs.get("seat") == key else None)
@@ -474,6 +540,8 @@ class Fleet:
 
     def _turn(self, slot: dict, now: int, cur=None):
         """_turn_own, and when nobody of the seat may play: a NEW account of a waiting group (빈 시간 채우기, see _filler)."""
+        if self._plan_on(now):
+            return self._plan_turn(slot, now)
         cur = cur if cur is not None else self._locate(slot, now)["cur"]
         own = self._turn_own(slot, now, cur) if cur else None
         key = f"{slot['pc']}-{slot['n']}"
@@ -612,6 +680,10 @@ class Fleet:
 
     def _seat_others(self, slot: dict, login: str) -> list:
         """The other accounts that may hold this seat's one game: its members and its filler (also one that is leaving)."""
+        if self._plan_on(self._now()):
+            entry = self._plan_entry(slot)
+            spares = {b["car"] for b in self.v1plan["blocks"] if b["entry"] == entry and b["spare"]} if entry else set()
+            return [m for m in slot["members"] if m and m != login] + sorted(x for x in spares if x != login and x not in slot["members"])
         fe = self.f["fill"].get(f"{slot['pc']}-{slot['n']}")
         extra = [fe["login"]] if fe and fe["login"] != login else []
         return [m for m in slot["members"] if m and m != login] + extra
@@ -3254,6 +3326,12 @@ class Fleet:
         block, or somebody else's whose account is done for the day (see _turn)."""
         slot, idx = self._find_member(login)
         now = self._now()
+        if self._plan_on(now):
+            slot = slot or self._plan_slot(login, now)
+            if slot is None:
+                return None, None, None
+            cur = self._plan_locate(slot, now)["cur"]
+            return slot, idx, (cur if cur and self._plan_turn(slot, now) == login else None)
         if slot is None:
             hit = self._fill_slot(login, leaving=True)         # 빈 시간 채우기: no seat of its own, filling another one's idle time
             if hit is None:
