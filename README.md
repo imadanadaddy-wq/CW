@@ -57,8 +57,8 @@ POST /api/proxy-check     {"targets": ["1.2.3.4", "host:port:user:pass"]}
 컨트롤러가 보내는 hello / report를 이 서버가 처리한 뒤, 같은 내용을 H1 대시보드에도 5초마다 묶어서 보낸다 (`POST <MIRROR_URL>/api/feed`).
 켜려면 환경 변수 `MIRROR_URL`(예: `https://h1-v1.up.railway.app`)과 `MIRROR_TOKEN`(H1의 `API_TOKEN`)을 넣는다. 비우면 꺼진다.
 
-- 한 줄 = 게임 하나: 로그인(H1의 CAR 이름 A), 역할(`worker` / `tower`), 레벨, State, 21 run 번호, 끝낸 퀘스트 수, 채널 · 맵, 메소, PC.
-- 비밀번호 · 프록시 · 토큰은 보내지 않는다. H1이 꺼져 있어도 게임 쪽은 그대로 돌고, 못 보낸 줄은 다음 묶음에 다시 간다.
+- 한 줄 = 게임 하나: 로그인(H1의 CAR 이름 A), 역할(`worker` / `tower`), 레벨, State, 21 run 번호, 끝낸 퀘스트 수, 채널 · 맵, 메소, PC, 프록시(ip:port), 그룹(H1의 ENTRY).
+- 프록시 = H1의 COMPONENTS: 프록시 목록(ip:port:user:password, 비밀번호 저장소에서)이 바뀔 때마다 같이 보낸다. 계정 비밀번호와 이 서버의 토큰은 보내지 않는다. H1이 꺼져 있어도 게임 쪽은 그대로 돌고, 못 보낸 줄은 다음 묶음에 다시 간다.
 - 이름 바꾸기(worker → RACER 등)와 레벨을 퍼포먼스 / 스피드 / 안전 중 어디에 넣을지는 H1의 `naming.json`에서 정한다.
 
 ## 용어 (주인 정의, 2026-12-07)

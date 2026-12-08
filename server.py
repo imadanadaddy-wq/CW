@@ -56,7 +56,7 @@ from market import Market
 from secrets_store import SecretStore
 from typist import Typists
 from notify import Notifier
-from mirror import Mirror, row_for
+from mirror import Mirror, components_from, row_for, where_of
 from proxycheck import Config, ProxyChecker, load_env_file, validate_public_ip
 
 MAX_TARGETS = 50
@@ -186,7 +186,7 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                  unlock: Unlocker | None = None, shell: bytes | None = None, logo: bytes | None = None,
                  fleet: Fleet | None = None, agent_token: str | None = None, market: Market | None = None,
                  typists: Typists | None = None, mirror: Mirror | None = None):
-    def mirror_note(body: dict, fleet_side: bool) -> None:
+    def mirror_note(body: dict, fleet_side: bool, hello: bool = False) -> None:
         """The same hello / report goes to the second dashboard as well (mirror.py, off without MIRROR_URL)."""
         if mirror is None or not mirror.on or farm is None:
             return
@@ -200,7 +200,12 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                     pc = int(raw) if isinstance(raw, (int, float)) and not isinstance(raw, bool) else (
                         farm.s["accounts"].get(str(aid), {}).get("pc") if aid is not None else None)
                 row = row_for(farm.s, aid, body, login, pc)
+                if row and fleet_side and fleet is not None and row["role"] == "worker":
+                    row.update(where_of(fleet, login))
+                comps = components_from(fleet) if fleet_side and fleet is not None and hello else None
             mirror.note(row)
+            if comps:
+                mirror.note_components(comps)
         except Exception as exc:       # the mirror must never fail a controller request
             print(f"mirror: {type(exc).__name__}", flush=True)
 
@@ -401,7 +406,7 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 try:
                     if path == "/api/fleet/hello":
                         out = fleet.hello(payload, trusted)
-                        mirror_note(payload, True)
+                        mirror_note(payload, True, hello=True)
                         return self._send(200, out)
                     if path == "/api/fleet/report":
                         out = fleet.report(payload, trusted)

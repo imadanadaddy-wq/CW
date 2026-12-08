@@ -4,9 +4,13 @@ Off unless MIRROR_URL is set. Every hello / report the server takes is turned in
 its level and where it stands, the farm's state for it) and the rows are sent in the background every MIRROR_EVERY_S seconds as
 POST {MIRROR_URL}/api/feed {"rows": [...]}, with Authorization: Bearer MIRROR_TOKEN.
 
-Nothing here can slow down or break the game side: rows wait in memory (the newest row per game wins), a failed send is tried
-again with the next batch, and no password, proxy or token is ever put in a row. How the rows are named and shown on the other
-side (worker -> RACER, levels -> 퍼포먼스 / 스피드 / 안전 ...) is decided there (H1: naming.json), not here.
+Nothing here can slow down or break the game side: rows wait in memory (the newest row per game wins) and a failed send is tried
+again with the next batch. How the rows are named and shown on the other side (worker -> RACER, levels -> 퍼포먼스 / 스피드 / 안전,
+proxy -> COMPONENTS ...) is decided there (H1: naming.json), not here.
+
+Proxies are COMPONENTS on the other side: a row names its account's proxy (ip:port) and group, and the proxy list itself
+(ip:port:user:password from the secret store) goes along in the same POST as "components" whenever it changed. The account
+passwords and this server's tokens are never sent.
 """
 from __future__ import annotations
 
@@ -22,6 +26,33 @@ TIMEOUT_S = 8
 
 def _num(v):
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def components_from(fleet) -> list:
+    """The proxy pool as COMPONENTS: [{"a": ip, "b": port, "c": user, "d": password}]. A proxy without a stored login is left out
+    (a COMPONENTS needs all four parts)."""
+    sec = getattr(fleet, "sec", None)
+    if fleet is None or not sec or not sec.ready:
+        return []
+    labels = list(dict.fromkeys(list(fleet.f.get("proxyPool") or []) + [g.get("proxy") for g in fleet.f.get("groups") or [] if g.get("proxy")]))
+    out = []
+    for label in labels:
+        cred = sec.proxy_credentials(label) or {}
+        ip, _, port = str(label).rpartition(":")
+        if ip and port and cred.get("user") and cred.get("pw"):
+            out.append({"a": ip, "b": port, "c": cred["user"], "d": cred["pw"]})
+    return out
+
+
+def where_of(fleet, login: str | None) -> dict:
+    """The account's proxy (ip:port) and group (bundle-n) in the fleet, for the row."""
+    if fleet is None or not login:
+        return {}
+    ent = (fleet.f.get("roster") or {}).get(login) or {}
+    g = next((g for g in fleet.f.get("groups") or [] if login in (g.get("accounts") or [])), None)
+    return {"proxy": ent.get("proxyFix") or ent.get("proxy") or (g or {}).get("proxy") or None,
+            "group": f"{g['bundle']}-{g['n']}" if g else None,
+            "groupAccounts": list(g.get("accounts") or []) if g else None}
 
 
 def row_for(farm_state: dict, account_id, body: dict, login: str | None = None, pc: int | None = None) -> dict | None:
@@ -61,6 +92,8 @@ class Mirror:
         self.every_s = max(1.0, float(every_s))
         self._post = post or self._http_post
         self._pending: dict[str, dict] = {}
+        self._components: list | None = None      # to send with the next POST (only when the list changed)
+        self._components_sig: str | None = None
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self.sent = 0
@@ -87,13 +120,25 @@ class Mirror:
             while len(self._pending) > MAX_PENDING:
                 self._pending.pop(next(iter(self._pending)))
 
+    def note_components(self, comps: list) -> None:
+        if not self.on or not comps:
+            return
+        sig = json.dumps(comps, sort_keys=True)
+        with self._lock:
+            if sig != self._components_sig:
+                self._components_sig, self._components = sig, comps
+
     def flush(self) -> bool:
         with self._lock:
             rows, self._pending = list(self._pending.values()), {}
-        if not rows:
+            comps, self._components = self._components, None
+        if not rows and comps is None:
             return True
+        body = {"rows": rows}
+        if comps is not None:
+            body["components"] = comps
         try:
-            self._post(self.url + "/api/feed", {"rows": rows})
+            self._post(self.url + "/api/feed", body)
             self.sent += len(rows)
             self.last_error = None
             return True
@@ -102,6 +147,8 @@ class Mirror:
             with self._lock:
                 for r in rows:               # keep them for the next try, unless a newer row came meanwhile
                     self._pending.setdefault(r["name"], r)
+                if comps is not None and self._components is None:
+                    self._components = comps
             return False
 
     def _http_post(self, url: str, body: dict) -> None:

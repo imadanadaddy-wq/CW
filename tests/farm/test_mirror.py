@@ -1,6 +1,6 @@
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
-from mirror import Mirror, row_for
+from mirror import Mirror, components_from, row_for, where_of
 
 class T(unittest.TestCase):
     def test_row_and_flush(self):
@@ -23,5 +23,21 @@ class T(unittest.TestCase):
         self.assertEqual(sent[0][0], "http://h1/api/feed")
         self.assertEqual([x["level"] for x in sent[0][1]["rows"]], [19])
         off = Mirror(None, None); off.note(r); self.assertTrue(off.flush())
+
+    def test_components(self):
+        class Sec:
+            ready = True
+            def proxy_credentials(self, label): return {"1.2.3.4:80": {"user": "u", "pw": "p"}}.get(label)
+        class F: pass
+        f = F(); f.sec = Sec()
+        f.f = {"proxyPool": ["1.2.3.4:80", "9.9.9.9:1"], "roster": {"x": {"proxy": "1.2.3.4:80"}},
+               "groups": [{"bundle": 3, "n": 1, "accounts": ["x", "y", "z"], "proxy": "1.2.3.4:80"}]}
+        self.assertEqual(components_from(f), [{"a": "1.2.3.4", "b": "80", "c": "u", "d": "p"}])
+        self.assertEqual(where_of(f, "x"), {"proxy": "1.2.3.4:80", "group": "3-1", "groupAccounts": ["x", "y", "z"]})
+        sent = []
+        m = Mirror("http://h1", "", 999, post=lambda u, b: sent.append(b))
+        m.note_components(components_from(f)); m.flush()
+        m.note_components(components_from(f)); m.flush()          # unchanged: not sent again
+        self.assertEqual(len(sent), 1); self.assertIn("components", sent[0])
 
 unittest.main()
