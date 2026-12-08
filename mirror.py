@@ -1,0 +1,228 @@
+"""Mirror: send what the controllers report here to a second dashboard as well (V1 League, repo H1). Standard library only.
+
+Off unless MIRROR_URL is set. Every hello / report the server takes is turned into one small row per game (the account's login,
+its level and where it stands, the farm's state for it) and the rows are sent in the background every MIRROR_EVERY_S seconds as
+POST {MIRROR_URL}/api/feed {"rows": [...]}, with Authorization: Bearer MIRROR_TOKEN.
+
+Nothing here can slow down or break the game side: rows wait in memory (the newest row per game wins) and a failed send is tried
+again with the next batch.
+
+Names: V1 keeps the naming table (naming.json: worker -> RACER, State -> NEWBIE / READY ..., level -> 퍼포먼스 / 스피드 / 안전).
+This side reads it from GET {MIRROR_URL}/api/naming (again every NAMING_TTL_S) and sends rows that are already renamed, in the
+shape V1 stores (role_label, state_label, level_to ...), so V1 only saves them. Until the table has been read once, rows wait.
+
+Proxies are COMPONENTS on the other side: a row names its account's proxy (ip:port) and group, and the proxy list itself
+(ip:port:user:password from the secret store) goes along in the same POST as "components" whenever it changed. The account
+passwords and this server's tokens are never sent.
+"""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import time
+import urllib.request
+
+MAX_PENDING = 2000      # rows kept while the other side is down (one per game, so this is plenty)
+TIMEOUT_S = 8
+NAMING_TTL_S = 300      # read V1's naming.json again after this long
+SKILLS = ("perf", "speed", "safety")
+
+
+def _num(v):
+    return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
+
+
+def components_from(fleet) -> list:
+    """The proxy pool as COMPONENTS: [{"a": ip, "b": port, "c": user, "d": password}]. A proxy without a stored login is left out
+    (a COMPONENTS needs all four parts)."""
+    sec = getattr(fleet, "sec", None)
+    if fleet is None or not sec or not sec.ready:
+        return []
+    labels = list(dict.fromkeys(list(fleet.f.get("proxyPool") or []) + [g.get("proxy") for g in fleet.f.get("groups") or [] if g.get("proxy")]))
+    out = []
+    for label in labels:
+        cred = sec.proxy_credentials(label) or {}
+        ip, _, port = str(label).rpartition(":")
+        if ip and port and cred.get("user") and cred.get("pw"):
+            out.append({"a": ip, "b": port, "c": cred["user"], "d": cred["pw"]})
+    return out
+
+
+def where_of(fleet, login: str | None) -> dict:
+    """The account's proxy (ip:port) and group (bundle-n) in the fleet, for the row."""
+    if fleet is None or not login:
+        return {}
+    ent = (fleet.f.get("roster") or {}).get(login) or {}
+    g = next((g for g in fleet.f.get("groups") or [] if login in (g.get("accounts") or [])), None)
+    return {"proxy": ent.get("proxyFix") or ent.get("proxy") or (g or {}).get("proxy") or None,
+            "group": f"{g['bundle']}-{g['n']}" if g else None,
+            "groupAccounts": list(g.get("accounts") or []) if g else None}
+
+
+def _label(naming: dict, group: str, key):
+    table = naming.get(group) if isinstance(naming.get(group), dict) else {}
+    return None if key is None else table.get(key, key)
+
+
+def level_to(naming: dict, row: dict) -> str:
+    """Which CAR skill the level goes into on V1: READY's 21 run by run number (run3 = the first character), else default."""
+    lt = naming.get("levelTo") if isinstance(naming.get("levelTo"), dict) else {}
+    key = "default"
+    if row.get("state") == "ON" and row.get("run"):
+        key = "run" + str(3 if row.get("runMain") else row["run"])
+    out = lt.get(key) or lt.get("default") or "perf"
+    return out if out in SKILLS else "perf"
+
+
+def rename(naming: dict, row: dict) -> dict:
+    """A row from row_for, renamed with V1's naming.json, in the shape V1 stores (snake_case, *_label, level_to)."""
+    return {
+        "name": row["name"], "role": row["role"], "role_label": _label(naming, "roles", row["role"]), "t": row.get("t"),
+        "level": row.get("level"), "level_to": level_to(naming, row) if row.get("level") is not None else None,
+        "state": row.get("state"), "state_label": _label(naming, "states", row.get("state")),
+        "activity": row.get("activity"), "activity_label": _label(naming, "activity", row.get("activity")),
+        "stage": row.get("stage"), "stage_label": _label(naming, "stages", row.get("stage")),
+        "run": row.get("run"), "run_main": bool(row.get("runMain")), "runs": row.get("runs"), "quests": row.get("quests"),
+        "ch": row.get("ch"), "map": row.get("map"), "map_name": row.get("mapName"), "meso": row.get("meso"), "pc": row.get("pc"),
+        "proxy": row.get("proxy"), "group": row.get("group"), "group_cars": row.get("groupAccounts"),
+    }
+
+
+def row_for(farm_state: dict, account_id, body: dict, login: str | None = None, pc: int | None = None) -> dict | None:
+    """One row for the game that sent `body`. The tower (role = "tower") has no farm account: its row is named by its PC."""
+    role = "tower" if body.get("role") == "tower" else "worker"
+    a = farm_state.get("accounts", {}).get(str(account_id)) if account_id is not None else None
+    if role == "worker" and a is None:
+        return None
+    name = (f"tower-{pc}" if pc else "tower") if role == "tower" else (login or a.get("name") or str(account_id))
+    row = {"name": str(name)[:120], "role": role, "t": int(time.time() * 1000),
+           "stage": str(body.get("stage") or "")[:20] or None,
+           "ch": _num(body.get("ch")), "map": _num(body.get("map")),
+           "mapName": str(body.get("mapName"))[:60] if isinstance(body.get("mapName"), str) else None,
+           "meso": _num(body.get("meso")), "pc": pc or None}
+    if a is not None:
+        run = a.get("run") or {}
+        quests = a.get("quests") or {}
+        row.update({
+            "level": _num(a.get("level")),
+            "state": a.get("state"),                 # NEW | WAIT | ON | COMPLETE | BANNED | ERROR
+            "activity": a.get("activity"),           # idle | leveling | resting
+            "run": run.get("n") if run else None,    # 21 run number (1 = slot 2, 2 = slot 3, 3 = the first character again)
+            "runMain": bool(run.get("main")) if run else False,
+            "runs": a.get("runs") or 0,              # runs finished in this cycle
+            "quests": sum(1 for v in quests.values() if v == 2),
+            "meso": row["meso"] if row["meso"] is not None else _num(a.get("meso")),
+        })
+    elif isinstance(body.get("level"), (int, float)):
+        row["level"] = _num(body.get("level"))
+    return row
+
+
+class Mirror:
+    def __init__(self, url: str | None, token: str | None, every_s: float = 5.0, post=None, get=None) -> None:
+        self.url = (url or "").rstrip("/")
+        self.token = token or ""
+        self.every_s = max(1.0, float(every_s))
+        self._post = post or self._http_post
+        self._get = get or self._http_get
+        self.naming: dict | None = None           # V1's naming.json, read from GET /api/naming
+        self._naming_at = 0.0
+        self._pending: dict[str, dict] = {}
+        self._components: list | None = None      # to send with the next POST (only when the list changed)
+        self._components_sig: str | None = None
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self.sent = 0
+        self.last_error: str | None = None
+        self._thread = None
+        if self.url:
+            self._thread = threading.Thread(target=self._loop, name="mirror", daemon=True)
+            self._thread.start()
+
+    @classmethod
+    def from_env(cls) -> "Mirror":
+        return cls(os.environ.get("MIRROR_URL", "").strip() or None, os.environ.get("MIRROR_TOKEN", "").strip() or None,
+                   float(os.environ.get("MIRROR_EVERY_S", "5") or 5))
+
+    @property
+    def on(self) -> bool:
+        return bool(self.url)
+
+    def note(self, row: dict | None) -> None:
+        if not self.on or not row:
+            return
+        with self._lock:
+            self._pending[row["name"]] = row
+            while len(self._pending) > MAX_PENDING:
+                self._pending.pop(next(iter(self._pending)))
+
+    def note_components(self, comps: list) -> None:
+        if not self.on or not comps:
+            return
+        sig = json.dumps(comps, sort_keys=True)
+        with self._lock:
+            if sig != self._components_sig:
+                self._components_sig, self._components = sig, comps
+
+    def refresh_naming(self, force: bool = False) -> bool:
+        """Read V1's naming.json when it is missing or older than NAMING_TTL_S. A failed read keeps the last table."""
+        if not force and self.naming is not None and time.time() - self._naming_at < NAMING_TTL_S:
+            return True
+        try:
+            got = self._get(self.url + "/api/naming")
+            if not isinstance(got, dict):
+                raise ValueError("naming is not an object")
+            self.naming, self._naming_at = got, time.time()
+            return True
+        except Exception as error:          # noqa: BLE001
+            self.last_error = "naming: " + str(error)[:180]
+            return self.naming is not None
+
+    def flush(self) -> bool:
+        if not self.on:
+            return True
+        if not self.refresh_naming():         # no table yet: rows wait (V1 would not know how to name them)
+            return False
+        with self._lock:
+            rows, self._pending = list(self._pending.values()), {}
+            comps, self._components = self._components, None
+        if not rows and comps is None:
+            return True
+        body = {"rows": [rename(self.naming, r) for r in rows]}
+        if comps is not None:
+            body["components"] = comps
+        try:
+            self._post(self.url + "/api/feed", body)
+            self.sent += len(rows)
+            self.last_error = None
+            return True
+        except Exception as error:          # noqa: BLE001 - the other side being down must never reach the game side
+            self.last_error = str(error)[:200]
+            with self._lock:
+                for r in rows:               # keep them for the next try, unless a newer row came meanwhile
+                    self._pending.setdefault(r["name"], r)
+                if comps is not None and self._components is None:
+                    self._components = comps
+            return False
+
+    def _http_post(self, url: str, body: dict) -> None:
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(url, data=data, method="POST", headers={"Content-Type": "application/json"})
+        if self.token:
+            req.add_header("Authorization", "Bearer " + self.token)
+        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
+            resp.read()
+
+    def _http_get(self, url: str):
+        req = urllib.request.Request(url, method="GET")
+        if self.token:
+            req.add_header("Authorization", "Bearer " + self.token)
+        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def _loop(self) -> None:
+        while True:
+            self._wake.wait(self.every_s)
+            self._wake.clear()
+            self.flush()

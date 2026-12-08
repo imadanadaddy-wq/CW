@@ -1,0 +1,119 @@
+"""V1 sync: V1 (the V1 League page, repo H1) is where CAR / COMPONENTS / ENTRY are made. HERV DASH reads them and turns them into
+its own (game) terms, so the controllers get them the way they always did (create / proxy ops, groups, schedule). Standard library only.
+
+Off unless V1_SYNC=1 (and MIRROR_URL / MIRROR_TOKEN, the same V1 address and token the mirror uses). Every V1_SYNC_S seconds:
+GET {MIRROR_URL}/api/all, then
+
+    CAR        (name A, secret B)          -> account   (login = A, password = B, into the encrypted store)
+    COMPONENTS (A:B:C:D)                   -> proxy     (ip:port = A:B, login C / D, into the encrypted store)
+    ENTRY      (3 CAR + 1 COMPONENTS, in a LEAGUE with a number)
+                                           -> group     (bundle = league number, session = the ENTRY's number in it,
+                                                         accounts = the 3 CAR, proxy = the COMPONENTS' A:B)
+
+V1 is the source: an account, proxy or group that is not in V1 is taken out here. Ban marks, holds, Violet profile links and the
+schedule stay with HERV DASH. Nothing is applied when V1 answers with no CAR at all (a fresh or broken V1 must not empty this side).
+An ENTRY that TOWER rejected (tower_check = 반려) or that is in no league does not become a group.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import threading
+import urllib.request
+
+TIMEOUT_S = 10
+
+
+def _s(v, n=200) -> str:
+    return str(v if v is not None else "").strip()[:n]
+
+
+def translate(data: dict) -> dict:
+    """V1's /api/all -> {"accounts": [{id, pw}], "proxies": [{ip, port, user, pw}], "groups": [{bundle, n, accounts, proxy}]}."""
+    cars = [c for c in data.get("cars") or [] if isinstance(c, dict) and _s(c.get("name"), 120)]
+    comps = {_s(p.get("name")): p for p in data.get("components") or [] if isinstance(p, dict)}
+    leagues = {_s(l.get("name")): l for l in data.get("leagues") or [] if isinstance(l, dict)}
+    accounts = [{"id": _s(c["name"], 120), "pw": _s(c.get("secret")) or None} for c in cars]
+    proxies = []
+    for p in comps.values():
+        ip, port, user, pw = (_s(p.get(k)) for k in "abcd")
+        if ip and port:
+            proxies.append({"ip": ip, "port": port, "user": user or None, "pw": pw or None})
+    known = {a["id"] for a in accounts}
+    groups, seen = [], set()
+    for e in data.get("entries") or []:
+        if not isinstance(e, dict) or _s(e.get("tower_check")) == "반려":
+            continue
+        lg = leagues.get(_s(e.get("league")))
+        try:
+            bundle, n = int(lg.get("no") or lg.get("name")), int(e.get("slot"))
+        except (AttributeError, TypeError, ValueError):
+            continue
+        members = [_s(x, 120) for x in e.get("cars") or []]
+        comp = comps.get(_s(e.get("component")))
+        if (bundle, n) in seen or len(members) != 3 or not all(m in known for m in members) or comp is None:
+            continue
+        seen.add((bundle, n))
+        groups.append({"bundle": bundle, "n": n, "accounts": members, "proxy": f"{_s(comp.get('a'))}:{_s(comp.get('b'))}", "entry": _s(e.get("name"), 120)})
+    groups.sort(key=lambda g: (g["bundle"], g["n"]))
+    return {"accounts": accounts, "proxies": proxies, "groups": groups}
+
+
+class V1Sync:
+    def __init__(self, url: str | None, token: str | None, fleet, lock, every_s: float = 15.0, get=None) -> None:
+        self.url = (url or "").rstrip("/")
+        self.token = token or ""
+        self.fleet, self.lock = fleet, lock
+        self.every_s = max(5.0, float(every_s))
+        self._get = get or self._http_get
+        self.last: dict | None = None             # last result, for the log / state
+        self.last_error: str | None = None
+        self._secrets_sig: str | None = None      # passwords go to the encrypted store only when they changed
+
+    def start(self) -> "V1Sync":
+        if self.on:
+            threading.Thread(target=self._loop, name="v1sync", daemon=True).start()
+        return self
+
+    @classmethod
+    def from_env(cls, fleet, lock) -> "V1Sync":
+        on = os.environ.get("V1_SYNC", "").strip() in ("1", "true", "on")
+        return cls(os.environ.get("MIRROR_URL", "").strip() if on else None, os.environ.get("MIRROR_TOKEN", "").strip() or None,
+                   fleet, lock, float(os.environ.get("V1_SYNC_S", "15") or 15)).start()
+
+    @property
+    def on(self) -> bool:
+        return bool(self.url) and self.fleet is not None
+
+    def run_once(self) -> dict:
+        try:
+            want = translate(self._get(self.url + "/api/all"))
+            if not want["accounts"]:
+                raise ValueError("V1 has no CAR: nothing applied")
+            sig = hashlib.sha256(json.dumps([want["accounts"], want["proxies"]], sort_keys=True).encode()).hexdigest()
+            with self.lock:
+                out = self.fleet.sync_from_v1(want, secrets=sig != self._secrets_sig)
+            if "error" in out:
+                raise ValueError(out["error"])
+            self._secrets_sig = sig
+            self.last, self.last_error = out, None
+            return out
+        except Exception as error:      # noqa: BLE001 - V1 being down or odd must never stop the game side
+            self.last_error = str(error)[:200]
+            return {"error": self.last_error}
+
+    def _http_get(self, url: str):
+        req = urllib.request.Request(url, method="GET")
+        if self.token:
+            req.add_header("Authorization", "Bearer " + self.token)
+        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+
+    def _loop(self) -> None:
+        stop = threading.Event()
+        while True:
+            out = self.run_once()
+            if out.get("error") or out.get("changed"):
+                print("v1sync: " + json.dumps(out, ensure_ascii=False)[:300], flush=True)
+            stop.wait(self.every_s)
