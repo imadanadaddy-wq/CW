@@ -9,6 +9,21 @@ get = lambda url: NAMING
 
 class T(unittest.TestCase):
 
+    def test_bans_go_to_v1(self):
+        sent, fail, kicked = [], [True], []
+        def post(url, body):
+            if fail[0]: raise OSError("down")
+            sent.append(body); return {"ok": True, "repairs": ["E1"]}
+        m = Mirror("http://h1", "", 999, post=post, get=get)
+        m.on_repair = kicked.append
+        m.note_bans([{"car": "c1", "t": 1, "why": "밴"}])
+        self.assertFalse(m.flush())                                   # V1 down: the ban is kept
+        fail[0] = False
+        self.assertTrue(m.flush())
+        self.assertEqual(sent[0]["bans"], [{"car": "c1", "t": 1, "why": "밴"}]); self.assertEqual(sent[0]["rows"], [])
+        self.assertEqual(kicked, [["E1"]])
+        self.assertTrue(m.flush()); self.assertEqual(len(sent), 1)    # sent once
+
     def test_points_and_pass(self):
         from mirror import points
         nm = dict(NAMING, points={"mesoPerPoint": 1000, "itemWeight": 0.5}, **{"pass": ["hp", "inv", "nope"]})

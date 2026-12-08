@@ -622,6 +622,9 @@ def main() -> None:
     mirror = Mirror.from_env()                 # MIRROR_URL: hello / report go to the second dashboard (H1) as well
     print(f"mirror: on={mirror.on}" + (f" every={mirror.every_s:g}s" if mirror.on else ""), flush=True)
     v1sync = V1Sync.from_env(fleet, farm._lock)   # V1_SYNC=1: CAR / COMPONENTS / ENTRY from V1 become accounts / proxies / groups here
+    if v1sync.on and mirror.on:                # the agent's ban signals go to V1 as they are; V1's answer (REPAIR) is read back at once
+        fleet.on_ban = mirror.note_bans
+        mirror.on_repair = v1sync.kick
     print(f"v1sync: on={v1sync.on}" + (f" every={v1sync.every_s:g}s" if v1sync.on else ""), flush=True)
     server = ThreadingHTTPServer((host, port),
                                  make_handler(checker, allow_origin, token, page, setup_script, headers_store, farm,

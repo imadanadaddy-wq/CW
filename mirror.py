@@ -174,6 +174,8 @@ class Mirror:
         self._pending: dict[str, dict] = {}
         self._components: list | None = None      # to send with the next POST (only when the list changed)
         self._components_sig: str | None = None
+        self._bans: list = []                     # ban signals from the agent, sent with the next POST as "bans" (V1 does 반려 / REPAIR)
+        self.on_repair = None                     # called when V1 answers that it took ENTRYs out (v1sync reads the new schedule at once)
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self.sent = 0
@@ -209,6 +211,13 @@ class Mirror:
             if sig != self._components_sig:
                 self._components_sig, self._components = sig, comps
 
+    def note_bans(self, bans: list) -> None:
+        if not self.on or not bans:
+            return
+        with self._lock:
+            self._bans = (self._bans + list(bans))[-500:]
+        self._wake.set()                          # a ban goes out now, not with the next 5 s batch
+
     def refresh_naming(self, force: bool = False) -> bool:
         """Read naming.json when it is missing or older than NAMING_TTL_S. A failed read keeps the last table."""
         if not force and self.naming is not None and time.time() - self._naming_at < NAMING_TTL_S:
@@ -231,13 +240,18 @@ class Mirror:
         with self._lock:
             rows, self._pending = list(self._pending.values()), {}
             comps, self._components = self._components, None
-        if not rows and comps is None:
+            bans, self._bans = self._bans, []
+        if not rows and comps is None and not bans:
             return True
         body = {"rows": [rename(self.naming, r) for r in rows]}
         if comps is not None:
             body["components"] = comps
+        if bans:
+            body["bans"] = bans
         try:
-            self._post(self.url + "/api/feed", body)
+            got = self._post(self.url + "/api/feed", body)
+            if bans and isinstance(got, dict) and got.get("repairs") and self.on_repair is not None:
+                self.on_repair(got["repairs"])
             self.sent += len(rows)
             self.last_ok, self.last_error = time.time(), None
             return True
@@ -248,6 +262,7 @@ class Mirror:
                     self._pending.setdefault(r["name"], r)
                 if comps is not None and self._components is None:
                     self._components = comps
+                self._bans = (bans + self._bans)[-500:]     # a ban signal is never dropped: sent again with the next try
             return False
 
     def status(self) -> dict:
@@ -265,7 +280,11 @@ class Mirror:
         if self.token:
             req.add_header("Authorization", "Bearer " + self.token)
         with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
-            resp.read()
+            raw = resp.read()
+        try:
+            return json.loads(raw.decode("utf-8") or "null")
+        except ValueError:
+            return None
 
     @staticmethod
     def _read_naming(path: str):

@@ -562,6 +562,15 @@ class WebSync(unittest.TestCase):
         clock.t += 200_000
         self.assertFalse(fl.public_state("main")["pcs"][0]["online"])                      # no report for 3 min: offline again
 
+    def test_agent_ban_is_passed_on_to_v1(self):
+        farm, fl, clock = make(sessions=2, accounts=4)
+        got = []
+        fl.on_ban = got.extend
+        fl.web_sync({"profiles": [{"name": "user0@mail.com", "banned": True, "ban": "Game account blocked"}], "complete": True})
+        self.assertEqual([(b["car"], b["why"]) for b in got], [("user0@mail.com", "Game account blocked")])
+        fl.web_sync({"profiles": [{"name": "user0@mail.com", "banned": True, "ban": "Game account blocked"}], "complete": True})
+        self.assertEqual(len(got), 1)                                      # the same ban is passed on once
+
     def test_ban_mark_is_removed_only_when_it_came_from_the_web(self):
         farm, fl, clock = make(sessions=2, accounts=3)
         fl.mark({"target": "accounts", "items": ["user2@mail.com"], "bad": True})              # by hand

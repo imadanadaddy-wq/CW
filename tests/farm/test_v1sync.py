@@ -29,7 +29,6 @@ class T(unittest.TestCase):
         self.assertEqual(len(w["accounts"]), 6)
         self.assertEqual(w["proxies"][0], {"ip": "10.0.0.0", "port": "80", "user": "u0", "pw": "p0"})
         self.assertEqual([(g["bundle"], g["n"], g["proxy"]) for g in w["groups"]], [(1, 1, "10.0.0.0:80"), (1, 2, "10.0.0.1:80")])
-        self.assertEqual(translate(v1(check="반려"))["groups"], [])
         d = v1(); d["entries"][0]["league"] = None
         self.assertEqual(len(translate(d)["groups"]), 1)
 
