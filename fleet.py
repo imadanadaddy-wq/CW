@@ -2557,6 +2557,61 @@ class Fleet:
         return {"ok": True, "stored": res["accounts"], "storedProxies": res["proxies"],
                 "added": r1.get("added", 0), "proxiesAdded": r2.get("added", 0), "total": r1.get("total", 0), "poolTotal": len(self.f["proxyPool"])}
 
+    def sync_from_v1(self, want: dict, secrets: bool = True) -> dict:
+        """V1 is the source of accounts, proxies and groups (v1sync.py translates V1's CAR / COMPONENTS / ENTRY into `want`).
+        Makes this side match it: missing ones are added, ones V1 no longer has are taken out, a group (bundle-n) keeps its id,
+        hold and ban history when only its members or proxy change. Passwords go to the encrypted store only when `secrets`."""
+        accounts, proxies, groups = want.get("accounts") or [], want.get("proxies") or [], want.get("groups") or []
+        if not accounts:
+            return {"error": "no accounts"}
+        if secrets:
+            if not self.sec or not self.sec.ready:
+                return {"error": "secret store unavailable: " + ((self.sec.error if self.sec else None) or "not configured")}
+            res = self.sec.put([{"id": a["id"], "pw": a["pw"]} for a in accounts if a.get("pw")],
+                               [{"label": f"{p['ip']}:{p['port']}", "user": p["user"], "pw": p["pw"]} for p in proxies if p.get("user") and p.get("pw")])
+            if "error" in res:
+                return res
+        r1 = self.import_roster({"accounts": [{"id": a["id"]} for a in accounts], "mode": "replace"})
+        r2 = self.set_proxy_pool({"proxies": [f"{p['ip']}:{p['port']}" for p in proxies], "mode": "replace"})
+        roster, pool = self.f["roster"], set(self.f["proxyPool"])
+        wanted = {(g["bundle"], g["n"]): g for g in groups
+                  if all(x in roster for x in g["accounts"]) and (not g.get("proxy") or clean_proxy(g["proxy"]) in pool)}
+        changed = []
+        for g in list(self.f["groups"]):
+            w = wanted.pop((g["bundle"], g["n"]), None)
+            if w is None:
+                self._release(g)
+                changed.append(f"-{self._gname(g)}")
+                continue
+            if g["accounts"] != w["accounts"]:
+                g["accounts"] = list(w["accounts"])
+                changed.append(f"~{self._gname(g)}")
+            label = clean_proxy(w.get("proxy"))
+            if g["proxy"] != label:
+                self._set_group_proxy(g, label)
+                changed.append(f"~{self._gname(g)}")
+        gid = max([g["id"] for g in self.f["groups"]] + [0]) + 1
+        for (bundle, n), w in sorted(wanted.items()):
+            g = {"id": gid, "bundle": bundle, "n": n, "accounts": list(w["accounts"]), "proxy": ""}
+            self.f["groups"].append(g)
+            self._set_group_proxy(g, clean_proxy(w.get("proxy")))
+            changed.append(f"+{self._gname(g)}")
+            gid += 1
+        member = {x: g["proxy"] for g in self.f["groups"] for x in g["accounts"]}
+        for login, ent in roster.items():             # an account's proxy is its group's; no group = none
+            if ent.get("proxy", "") != member.get(login, ""):
+                ent["proxy"] = member.get(login, "")
+        if self.f.get("autoRefill"):                  # V1 decides the members: HERV DASH must not refill seats on its own
+            self.f["autoRefill"] = False
+            changed.append("autoRefill off")
+        if changed:
+            self.f["groupMode"] = self.f["groupsUsed"] = True
+            self._audit("V1 동기화: " + ", ".join(dict.fromkeys(changed))[:300])
+            self._after_groups()
+        return {"ok": True, "changed": bool(changed or r1.get("added") or r1.get("removed") or r2.get("added")),
+                "accounts": r1.get("total", 0), "added": r1.get("added", 0), "removed": r1.get("removed", 0),
+                "proxies": len(self.f["proxyPool"]), "groups": len(self.f["groups"]), "groupChanges": changed[:20]}
+
     def prov_set(self, body: dict) -> dict:
         p = self.f["prov"]
         if body.get("action") == "stop":

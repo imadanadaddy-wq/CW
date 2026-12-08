@@ -57,6 +57,7 @@ from secrets_store import SecretStore
 from typist import Typists
 from notify import Notifier
 from mirror import Mirror, components_from, row_for, where_of
+from v1sync import V1Sync
 from proxycheck import Config, ProxyChecker, load_env_file, validate_public_ip
 
 MAX_TARGETS = 50
@@ -590,6 +591,8 @@ def main() -> None:
     fleet.market = market                      # 보유 현황 joins its items with these prices
     mirror = Mirror.from_env()                 # MIRROR_URL: hello / report go to the second dashboard (H1) as well
     print(f"mirror: on={mirror.on}" + (f" every={mirror.every_s:g}s" if mirror.on else ""), flush=True)
+    v1sync = V1Sync.from_env(fleet, farm._lock)   # V1_SYNC=1: CAR / COMPONENTS / ENTRY from V1 become accounts / proxies / groups here
+    print(f"v1sync: on={v1sync.on}" + (f" every={v1sync.every_s:g}s" if v1sync.on else ""), flush=True)
     server = ThreadingHTTPServer((host, port),
                                  make_handler(checker, allow_origin, token, page, setup_script, headers_store, farm,
                                               unlock, shell, logo, fleet, agent_token, market, Typists(), mirror))
