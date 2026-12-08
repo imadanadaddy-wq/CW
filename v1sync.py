@@ -175,7 +175,10 @@ class V1Sync:
         self.last, self.last_error, self.last_at = {"dry": True}, None, time.time()
         self._since = time.time()
         if changed:
-            print("v1sync preview: " + json.dumps(out, ensure_ascii=False)[:4000], flush=True)
+            counts = {k: (len(v) if isinstance(v, list) else v) for k, v in out.items()}
+            print("v1sync preview counts: " + json.dumps(counts, ensure_ascii=False), flush=True)
+            print("v1sync preview groups: " + json.dumps({k: out[k] for k in ("groupsOut", "groupsIn", "groupsChanged", "proxiesOut")}, ensure_ascii=False)[:4000], flush=True)
+            print("v1sync preview accountsOut: " + json.dumps(out["accountsOut"], ensure_ascii=False)[:12000], flush=True)
         return {"dry": True}
 
     def _tell(self, text: str) -> None:
