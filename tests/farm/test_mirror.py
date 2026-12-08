@@ -1,6 +1,11 @@
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
-from mirror import Mirror, components_from, row_for, where_of
+from mirror import Mirror, components_from, rename, row_for, where_of
+
+NAMING = {"roles": {"worker": "RACER", "tower": "TOWER"}, "states": {"ON": "CHALLENGE WEEK", "NEW": "NEWBIE"},
+          "activity": {"leveling": "러닝"}, "stages": {"FIELD": "트랙"},
+          "levelTo": {"default": "perf", "run1": "speed", "run2": "safety", "run3": "perf"}}
+get = lambda url: NAMING
 
 class T(unittest.TestCase):
     def test_row_and_flush(self):
@@ -16,7 +21,7 @@ class T(unittest.TestCase):
         def post(url, body):
             if fail[0]: raise OSError("down")
             sent.append((url, body))
-        m = Mirror("http://h1/", "tok", 999, post=post)
+        m = Mirror("http://h1/", "tok", 999, post=post, get=get)
         m.note(r); self.assertFalse(m.flush())
         fail[0] = False
         r2 = dict(r, level=19); m.note(r2); self.assertTrue(m.flush())
@@ -35,9 +40,37 @@ class T(unittest.TestCase):
         self.assertEqual(components_from(f), [{"a": "1.2.3.4", "b": "80", "c": "u", "d": "p"}])
         self.assertEqual(where_of(f, "x"), {"proxy": "1.2.3.4:80", "group": "3-1", "groupAccounts": ["x", "y", "z"]})
         sent = []
-        m = Mirror("http://h1", "", 999, post=lambda u, b: sent.append(b))
+        m = Mirror("http://h1", "", 999, post=lambda u, b: sent.append(b), get=get)
         m.note_components(components_from(f)); m.flush()
         m.note_components(components_from(f)); m.flush()          # unchanged: not sent again
         self.assertEqual(len(sent), 1); self.assertIn("components", sent[0])
+
+    def test_rename_with_naming(self):
+        st = {"accounts": {"7": {"name": "acc7", "level": 18, "state": "ON", "activity": "leveling",
+              "run": {"n": 2, "main": False}, "quests": {}}}}
+        r = row_for(st, 7, {"stage": "FIELD", "mapName": "숲"}, "login7", 2)
+        r.update({"proxy": "1.2.3.4:80", "group": "3-1", "groupAccounts": ["a", "b", "c"]})
+        x = rename(NAMING, r)
+        self.assertEqual((x["role_label"], x["state_label"], x["activity_label"], x["stage_label"], x["level_to"]),
+                         ("RACER", "CHALLENGE WEEK", "러닝", "트랙", "safety"))
+        self.assertEqual((x["map_name"], x["group_cars"], x["run_main"]), ("숲", ["a", "b", "c"], False))
+        self.assertEqual(rename(NAMING, dict(r, runMain=True))["level_to"], "perf")
+        self.assertEqual(rename(NAMING, dict(r, state="NEW"))["level_to"], "perf")
+        self.assertEqual(rename(NAMING, dict(r, state="BANNED"))["state_label"], "BANNED")   # not in the table: kept
+
+    def test_waits_for_naming(self):
+        sent, table = [], [None]
+        def g(url):
+            if table[0] is None: raise OSError("down")
+            return table[0]
+        m = Mirror("http://h1", "", 999, post=lambda u, b: sent.append((u, b)), get=g)
+        m.note({"name": "x", "role": "worker", "level": 3})
+        self.assertFalse(m.flush()); self.assertEqual(sent, [])
+        table[0] = NAMING
+        self.assertTrue(m.flush())
+        self.assertEqual(sent[0][1]["rows"][0]["role_label"], "RACER")
+        table[0] = None                       # H1 down later: the last table is kept
+        m._naming_at = 0
+        m.note({"name": "y", "role": "worker"}); self.assertTrue(m.flush())
 
 unittest.main()
