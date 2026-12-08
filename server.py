@@ -225,13 +225,21 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
             f = mirror.status() if mirror is not None else {"on": False}
             fresh = lambda at, s: bool(at) and time.time() - at < s
             res = y.get("result") or {}
-            rows.append({"k": "v1in", "ok": y["on"] and fresh(y.get("lastAt"), 120),
-                         "text": (f"V1에서 CAR {res.get('accounts', 0)} · COMPONENTS {res.get('proxies', 0)} · ENTRY {res.get('groups', 0)} 받음"
-                                  if y["on"] and fresh(y.get("lastAt"), 120) else "V1에서 받기 꺼짐 (V1_SYNC)" if not y["on"]
-                                  else "V1에서 못 받고 있어요" + (f": {y.get('error')}" if y.get("error") else ""))})
-            plan = (fleet.v1plan or {}).get("blocks") if fleet is not None else None
-            rows.append({"k": "plan", "ok": bool(y["on"] and plan),
-                         "text": f"V1 스케줄 받음 (오늘 {len(plan)}구간)" if y["on"] and plan else "V1 스케줄 아직 없음"})
+            pv = y.get("preview") if y.get("dry") else None
+            if pv:                             # V1_SYNC=dry: V1 is read, nothing is applied
+                v = pv["v1"]
+                rows.append({"k": "v1in", "ok": False,
+                             "text": f"미리보기 (V1_SYNC=dry): V1에 CAR {v['cars']} · COMPONENTS {v['components']} · ENTRY {v['entries']}. "
+                                     f"켜면 허브에서 계정 {len(pv['accountsOut'])}개 · 그룹 {len(pv['groupsOut'])}개가 빠져요"})
+                rows.append({"k": "plan", "ok": False, "text": f"V1 스케줄 오늘 {v['blocks']}구간 (미리보기라 아직 따르지 않음)"})
+            else:
+                rows.append({"k": "v1in", "ok": y["on"] and fresh(y.get("lastAt"), 120),
+                             "text": (f"V1에서 CAR {res.get('accounts', 0)} · COMPONENTS {res.get('proxies', 0)} · ENTRY {res.get('groups', 0)} 받음"
+                                      if y["on"] and fresh(y.get("lastAt"), 120) else "V1에서 받기 꺼짐 (V1_SYNC)" if not y["on"]
+                                      else "V1에서 못 받고 있어요" + (f": {y.get('error')}" if y.get("error") else ""))})
+                plan = (fleet.v1plan or {}).get("blocks") if fleet is not None else None
+                rows.append({"k": "plan", "ok": bool(y["on"] and plan),
+                             "text": f"V1 스케줄 받음 (오늘 {len(plan)}구간)" if y["on"] and plan else "V1 스케줄 아직 없음"})
             rows.append({"k": "v1out", "ok": f["on"] and fresh(f.get("lastOk"), 60) and (f.get("sent") or 0) > 0,
                          "text": f"V1로 RACER 송신 확인 ({(f.get('sent') or 0):,}줄)" if f["on"] and fresh(f.get("lastOk"), 60) and f.get("sent")
                                  else "V1로 보내기 꺼짐 (MIRROR_URL)" if not f["on"] else f"V1로 못 보내고 있어요: {f.get('error')}" if f.get("error") else "V1로 보낸 줄이 아직 없어요 (게임 보고를 기다려요)"})
@@ -645,10 +653,10 @@ def main() -> None:
     mirror = Mirror.from_env()                 # MIRROR_URL: hello / report go to the second dashboard (H1) as well
     print(f"mirror: on={mirror.on}" + (f" every={mirror.every_s:g}s" if mirror.on else ""), flush=True)
     v1sync = V1Sync.from_env(fleet, farm._lock)   # V1_SYNC=1: CAR / COMPONENTS / ENTRY from V1 become accounts / proxies / groups here
-    if v1sync.on and mirror.on:                # the agent's ban signals go to V1 as 고장 (never as ban); V1's answer (REPAIR) is read back at once
+    if v1sync.on and not v1sync.dry and mirror.on:   # the agent's ban signals go to V1 as 고장 (never as ban); V1's answer (REPAIR) is read back at once
         fleet.on_ban = mirror.note_faults
         mirror.on_repair = v1sync.kick
-    print(f"v1sync: on={v1sync.on}" + (f" every={v1sync.every_s:g}s" if v1sync.on else ""), flush=True)
+    print(f"v1sync: on={v1sync.on}" + (" dry" if v1sync.dry else "") + (f" every={v1sync.every_s:g}s" if v1sync.on else ""), flush=True)
     server = ThreadingHTTPServer((host, port),
                                  make_handler(checker, allow_origin, token, page, setup_script, headers_store, farm,
                                               unlock, shell, logo, fleet, agent_token, market, Typists(), mirror, v1sync, full_page))

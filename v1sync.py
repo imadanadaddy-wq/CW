@@ -1,6 +1,9 @@
 """V1 sync: V1 (the V1 League page, repo H1) is where CAR / COMPONENTS / ENTRY are made. HERV DASH reads them and turns them into
 its own (game) terms, so the controllers get them the way they always did (create / proxy ops, groups, schedule). Standard library only.
 
+Preview: V1_SYNC=dry reads V1 the same way but changes nothing here (no plan mode, nothing added or taken out). It only logs and shows
+what V1_SYNC=1 would do: how many CAR / COMPONENTS / ENTRY V1 has, and which accounts, proxies and groups would be added or taken out.
+
 Off unless V1_SYNC=1 (and MIRROR_URL / MIRROR_TOKEN, the same V1 address and token the mirror uses). Every V1_SYNC_S seconds:
 GET {MIRROR_URL}/api/all, then
 
@@ -65,7 +68,7 @@ def translate(data: dict) -> dict:
 
 
 class V1Sync:
-    def __init__(self, url: str | None, token: str | None, fleet, lock, every_s: float = 15.0, get=None) -> None:
+    def __init__(self, url: str | None, token: str | None, fleet, lock, every_s: float = 15.0, get=None, dry: bool = False) -> None:
         self.url = (url or "").rstrip("/")
         self.token = token or ""
         self.fleet, self.lock = fleet, lock
@@ -78,12 +81,14 @@ class V1Sync:
         self._kick = threading.Event()
         self._since = time.time()                 # failing since (or started at): for the alert
         self.alerted = False
-        if self.on:
+        self.dry = bool(dry)
+        self.preview: dict | None = None          # dry: what V1_SYNC=1 would change
+        if self.on and not self.dry:
             fleet.plan_mode = True                # whose turn it is comes from V1 only, never from the own plan (fleet.set_v1plan)
 
     def status(self) -> dict:
         last = self.last or {}
-        return {"on": self.on, "lastAt": self.last_at, "error": self.last_error,
+        return {"on": self.on, "dry": self.dry, "preview": self.preview, "lastAt": self.last_at, "error": self.last_error,
                 "result": {k: v for k, v in last.items() if isinstance(v, (int, float, str, bool))}}
 
     def kick(self, *_args) -> None:
@@ -97,9 +102,10 @@ class V1Sync:
 
     @classmethod
     def from_env(cls, fleet, lock) -> "V1Sync":
-        on = os.environ.get("V1_SYNC", "").strip() in ("1", "true", "on")
+        mode = os.environ.get("V1_SYNC", "").strip().lower()
+        on = mode in ("1", "true", "on", "dry")
         return cls(os.environ.get("MIRROR_URL", "").strip() if on else None, os.environ.get("MIRROR_TOKEN", "").strip() or None,
-                   fleet, lock, float(os.environ.get("V1_SYNC_S", "15") or 15)).start()
+                   fleet, lock, float(os.environ.get("V1_SYNC_S", "15") or 15), dry=mode == "dry").start()
 
     @property
     def on(self) -> bool:
@@ -109,6 +115,8 @@ class V1Sync:
         try:
             data = self._get(self.url + "/api/all")
             want = translate(data)
+            if self.dry:
+                return self._preview(data, want)
             if not want["accounts"]:
                 raise ValueError("V1 has no CAR: nothing applied")
             sig = hashlib.sha256(json.dumps([want["accounts"], want["proxies"]], sort_keys=True).encode()).hexdigest()
@@ -136,6 +144,39 @@ class V1Sync:
                 self._tell(f"HERV DASH: V1 스케줄을 {int(time.time() - self._since)}초째 못 받고 있어요 ({self.last_error}). "
                            "허브는 마지막으로 받은 스케줄대로만 해요.")
             return {"error": self.last_error}
+
+    def _preview(self, data: dict, want: dict) -> dict:
+        """V1_SYNC=dry: what V1_SYNC=1 would change here. Nothing is applied."""
+        with self.lock:
+            f = self.fleet.f
+            have_acc = set(f["roster"])
+            have_px = set(f["proxyPool"])
+            have_g = {(g["bundle"], g["n"]): g for g in f["groups"]}
+        want_acc = {a["id"] for a in want["accounts"]}
+        want_px = {f"{p['ip']}:{p['port']}" for p in want["proxies"]}
+        want_g = {(g["bundle"], g["n"]): g for g in want["groups"]}
+        name = lambda k: f"{k[0]}-{k[1]}"
+        sched = data.get("schedule") if isinstance(data.get("schedule"), dict) else {}
+        out = {
+            "v1": {"cars": len(data.get("cars") or []), "components": len(data.get("components") or []),
+                   "entries": len(data.get("entries") or []), "groups": len(want["groups"]),
+                   "blocks": len(sched.get("blocks") or []), "repairs": len(data.get("repairs") or [])},
+            "hub": {"accounts": len(have_acc), "proxies": len(have_px), "groups": len(have_g)},
+            "accountsOut": sorted(have_acc - want_acc), "accountsIn": len(want_acc - have_acc),
+            "proxiesOut": sorted(have_px - want_px), "proxiesIn": len(want_px - have_px),
+            "groupsOut": [name(k) for k in sorted(set(have_g) - set(want_g))],
+            "groupsIn": [name(k) for k in sorted(set(want_g) - set(have_g))],
+            "groupsChanged": [name(k) for k in sorted(set(have_g) & set(want_g))
+                              if have_g[k]["accounts"] != want_g[k]["accounts"] or have_g[k]["proxy"] != want_g[k]["proxy"]],
+            "blocked": None if want["accounts"] else "V1 has no CAR: V1_SYNC=1 would apply nothing",
+        }
+        changed = out != self.preview
+        self.preview = out
+        self.last, self.last_error, self.last_at = {"dry": True}, None, time.time()
+        self._since = time.time()
+        if changed:
+            print("v1sync preview: " + json.dumps(out, ensure_ascii=False)[:4000], flush=True)
+        return {"dry": True}
 
     def _tell(self, text: str) -> None:
         print("v1sync alert: " + text, flush=True)
