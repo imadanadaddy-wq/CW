@@ -31,6 +31,7 @@ GET  /api/market                     item prices copied once a day from a public
 POST /api/market/refresh             copy the price file now (never closer than 10 minutes to the last request) (token)
 POST /api/farm/hello|report          Violet controller (lua/farm_controller.lua) reports, gets the next command (token)
 POST /api/farm/account|settings      farm dashboard actions (token)
+POST /api/fleet/typist | /api/farm/typist   {"account", "id"?} -> {"typist": {id, base_mean_iki_ms, params}} from typists.json (난수.json): the worker Lua types the character name with it (token)
 
 Every /api/ route except health and the GET of headers requires
 "Authorization: Bearer <PROXYCHECK_TOKEN>" when a token is configured. Proxies are
@@ -53,6 +54,7 @@ from farm import FarmStore
 from fleet import Fleet
 from market import Market
 from secrets_store import SecretStore
+from typist import Typists
 from notify import Notifier
 from proxycheck import Config, ProxyChecker, load_env_file, validate_public_ip
 
@@ -173,14 +175,16 @@ FLEET_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/import
                      "/api/fleet/group", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/undo", "/api/fleet/layout", "/api/fleet/web",
                      "/api/fleet/secrets", "/api/fleet/prov", "/api/fleet/pxapply", "/api/fleet/halt", "/api/fleet/force", "/api/fleet/chain", "/api/fleet/webhook", "/api/fleet/secrets/export",
                      "/api/fleet/profiles", "/api/fleet/gather", "/api/fleet/hold", "/api/fleet/fast", "/api/fleet/xfer", "/api/fleet/items"}
-AGENT_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/web", "/api/farm/hello", "/api/farm/report"}
+TYPIST_ROUTES = {"/api/fleet/typist", "/api/farm/typist"}
+AGENT_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/web", "/api/farm/hello", "/api/farm/report", "/api/fleet/typist", "/api/farm/typist"}
 LIST_POST_ROUTES = {"/api/farm/names", "/api/fleet/hello", "/api/fleet/profiles", "/api/fleet/import", "/api/fleet/proxies", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/layout", "/api/fleet/web", "/api/fleet/secrets"}
 
 
 def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | None, page: bytes,
                  setup_script: bytes | None, headers_store: HeaderStore, farm: FarmStore | None = None,
                  unlock: Unlocker | None = None, shell: bytes | None = None, logo: bytes | None = None,
-                 fleet: Fleet | None = None, agent_token: str | None = None, market: Market | None = None):
+                 fleet: Fleet | None = None, agent_token: str | None = None, market: Market | None = None,
+                 typists: Typists | None = None):
     class Handler(BaseHTTPRequestHandler):
         timeout = REQUEST_TIMEOUT_S
 
@@ -354,6 +358,14 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 if self._read_json_body() is None:      # (the body carries nothing, but it is read so the connection ends cleanly)
                     return
                 return self._send(200, market.refresh_now())
+            if path in TYPIST_ROUTES and typists is not None:
+                if not (self._is_agent() or self._authorized()):
+                    return self._send(401, {"error": "unauthorized"})
+                payload = self._read_json_body()
+                if payload is None:
+                    return
+                out = typists.answer(payload if isinstance(payload, dict) else {})
+                return self._send(200 if "typist" in out else 503, out)
             if (path not in ("/api/proxy-check", "/api/headers") and not (farm is not None and path in FARM_POST_ROUTES)
                     and not (fleet is not None and path in FLEET_POST_ROUTES)):
                 return self._send(404, {"error": "not_found"})
@@ -546,7 +558,7 @@ def main() -> None:
     fleet.market = market                      # 보유 현황 joins its items with these prices
     server = ThreadingHTTPServer((host, port),
                                  make_handler(checker, allow_origin, token, page, setup_script, headers_store, farm,
-                                              unlock, shell, logo, fleet, agent_token, market))
+                                              unlock, shell, logo, fleet, agent_token, market, Typists()))
     print(f"proxycheck listening on http://{host}:{port}", flush=True)
 
     def stop(signum, frame):       # a redeploy sends SIGTERM: leave the loop so the last changes are written
