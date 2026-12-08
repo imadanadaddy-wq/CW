@@ -490,6 +490,8 @@ class Prov(unittest.TestCase):
         fl.mark({"target": "accounts", "items": [old], "bad": True})
         fl.group_action({"action": "delete_bad", "id": g["id"]})
         fl.group_action({"action": "fill", "id": g["id"]})
+        fl.chain_action({"action": "release_proxy", "proxy": g["proxy"]})              # the admin lets the group go on (no profile is made
+        fl.chain_action({"action": "unhold", "id": g["id"]})                            # for a held group or on a quarantined proxy)
         new = [x for x in g["accounts"] if fl.f["roster"][x].get("profileId") is None][0]
         fl.prov_set({"action": "start", "pc": 1, "count": 1, "type": "socks5"})
         op = self._next(fl, clock)
