@@ -34,7 +34,7 @@ import fleet as fleet_mod  # noqa: E402
 import mirror as mirror_mod  # noqa: E402
 from farm import FarmStore  # noqa: E402
 from fleet import Fleet  # noqa: E402
-from mirror import Mirror, components_from, row_for, where_of  # noqa: E402
+from mirror import Mirror, row_for, where_of  # noqa: E402
 from secrets_store import SecretStore  # noqa: E402
 from v1sync import V1Sync  # noqa: E402
 
@@ -184,10 +184,7 @@ def run(args, rng, clock, v1: V1, tmp: str) -> int:
             row = row_for(farm.s, aid, body, login, 1)
             if row and row["role"] == "worker":
                 row.update(where_of(fl, login))
-            comps = components_from(fl) if hello else None
         mirror.note(row)
-        if comps:
-            mirror.note_components(comps)
 
     timeline, checks, events = [], [], []
     seen_check: dict = {}
@@ -414,7 +411,7 @@ def stage_of(c: dict, now: int):
     ready = int(datetime.datetime.fromisoformat(ra.replace("Z", "+00:00")).timestamp() * 1000) if ra else now
     if now - ready < 72 * H:
         return "READY"
-    if c.get("speed", 0) >= 20 and c.get("safety", 0) >= 20 and c.get("perf", 0) >= 20 and c.get("quests_done", 0) >= 2:
+    if c.get("speed", 0) >= 20 and c.get("safety", 0) >= 20 and c.get("perf", 0) >= 20 and c.get("missions_done", 0) >= 2:
         return "FINAL DAY"
     return "CHALLENGE WEEK"
 

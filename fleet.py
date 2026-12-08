@@ -781,7 +781,13 @@ class Fleet:
     def _group_state(self, g: dict) -> str:
         """ok | hold (ban chain, waits for the admin) | ban (an account is banned/errored) | proxy (its proxy is banned or in its
         7-day quarantine) | short (< 3 accounts) | noproxy.
-        Anything but ok takes the whole group (3 accounts + proxy) out; the other groups of the bundle go on."""
+        Anything but ok takes the whole group (3 accounts + proxy) out; the other groups of the bundle go on.
+        V1 mode (plan_mode): the hub's own marks (hold, ban / error, quarantine) take no group out. Which ENTRY runs is V1's to say
+        (owner, 2026-12-08: the hub decides nothing by itself, its safety checks are on hold); only a group V1 sent incomplete is out."""
+        if self.plan_mode:
+            if len(g["accounts"]) < PER_SLOT:
+                return "short"
+            return "ok" if g["proxy"] and g["proxy"] in self.f["proxyPool"] else "noproxy"
         if g.get("hold"):
             return "hold"                 # ban chain: the admin looks at it first (attention tab)
         if any(self._acct_bad(login) for login in g["accounts"]):
@@ -1483,7 +1489,7 @@ class Fleet:
         now, q = self._now(), self.f["delQ"]
         if not q or not self._prov_gap_ok(now):
             return []
-        auto = bool(self.f["chain"].get("autoDelete"))
+        auto = bool(self.f["chain"].get("autoDelete")) and not self.plan_mode     # V1 mode: nothing is deleted without the owner's own press
         for login in list(q):
             d, ent = q[login], self.f["roster"].get(login)
             if not ent or not ent.get("bad") or ent.get("banKind") != "perma":
@@ -1714,7 +1720,8 @@ class Fleet:
                     self.on_ban([{"car": l, "t": now, "kind": roster[l].get("banKind")} for l in fresh])   # mirror makes it a 고장
                 except Exception:              # noqa: BLE001 - never let the relay break the agent report
                     pass
-            self._ban_chain(fresh, now)
+            if not self.plan_mode:                 # V1 mode: relayed only. No hold, no quarantine, no delete queue of the hub's own
+                self._ban_chain(fresh, now)
         if marked or cleared:
             self._audit(f"Violet 웹 화면: 밴 {marked}개 표시, {cleared}개 해제")
         if marked or cleared or fresh:
@@ -3221,7 +3228,7 @@ class Fleet:
         hits = [h for h in rec.get(label) or [] if now - h[0] < REFUSE_WINDOW_MS] + [[now, login]]
         rec[label] = hits[-20:]
         self.farm._log("warn", f"게임 입장 거부: {login} (프록시 {label}, 최근 30분 {len(hits)}번)", aid)
-        if len(hits) < REFUSE_HOLD:
+        if len(hits) < REFUSE_HOLD or self.plan_mode:      # V1 mode: logged only, the hub holds no group by itself
             return
         rec[label] = []
         for g in self.f["groups"]:

@@ -378,14 +378,15 @@ class Rotation(unittest.TestCase):
         fl.public_state("main")
         self.assertEqual((a["state"], a["activity"]), ("ON", "idle"))
 
-    def test_running_rest_run_is_not_cut_by_the_72h_timer(self):
+    def test_72h_timer_ends_wait_at_that_moment_also_in_a_rest_run(self):
+        """Owner, 2026-12-08: 72 h after the first 기량 reached 15 the CHALLENGE WEEK starts right then, not after the rest-run."""
         farm, fl, clock, cur, login, pid = self._run()
         self._to_wait(fl, pid)
         a = farm.s["accounts"][str(pid)]
         a["waitUntil"] = clock.t + 1000                                               # the timer ends in the middle of the rest-run
         clock.t += 5000
-        self.assertEqual(self._hb(fl, pid, 16)["action"], "rest")
-        self.assertEqual(a["state"], "WAIT")
+        self.assertEqual(self._hb(fl, pid, 16)["action"], "level")
+        self.assertEqual(a["state"], "ON")
 
     def test_time_jumps_forward_and_back(self):
         farm, fl, clock, cur, login, pid = self._run()

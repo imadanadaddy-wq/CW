@@ -58,7 +58,7 @@ from market import Market
 from secrets_store import SecretStore
 from typist import Typists
 from notify import Notifier
-from mirror import Mirror, components_from, row_for, where_of
+from mirror import Mirror, row_for, where_of
 from v1sync import V1Sync
 from proxycheck import Config, ProxyChecker, load_env_file, validate_public_ip
 
@@ -210,10 +210,7 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                     w = fleet.hold.worth(aid)    # meso + watched items (scrolls ...) in meso -> 점수 in mirror.rename
                     if w:
                         row["meso"], row["itemsMeso"] = w
-                comps = components_from(fleet) if fleet_side and fleet is not None and hello else None
             mirror.note(row)
-            if comps:
-                mirror.note_components(comps)
         except Exception as exc:       # the mirror must never fail a controller request
             print(f"mirror: {type(exc).__name__}", flush=True)
 
