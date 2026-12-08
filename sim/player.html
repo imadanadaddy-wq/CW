@@ -1,0 +1,197 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>런 시뮬레이션</title>
+<meta name="claude:search" content="RACER 런 시뮬레이션 재생 화면. 단계(NEWBIE, READY, CHALLENGE WEEK, FINAL DAY)가 넘어가는 모습과 새 기량이 생길 때 붙는 성격, 찰떡 짝, 고장과 REPAIR를 시간 막대로 재생해요. 어두운 남색 대시보드에 CAR마다 레인과 카드가 있어요.">
+<style>
+/* VOICE work: 운영 점검용 재생 화면, 차분하고 촘촘하게
+   IDEA 레이스 타이밍 화면: CAR마다 레인, 단계가 색 띠로 흐르고 재생 막대가 지나감
+   PICTURE CAR 레인 묶음 (V1 단계 띠 + 허브 단계 얇은 띠 + 새 기량 · 고장 표시), 그 아래 재생 시각의 CAR 카드
+   COLOUR V1 그대로: 남색 바탕 #1A202E, 보라 #8A42DA, 단계색 회색 · 노랑 · 보라 · 초록, 찰떡 금색
+   TYPE Pretendard 하나 (V1과 같음), 굵기로 구분
+   LAYOUT 위: 제목과 숫자, 재생 막대, 레인 전체 폭 / 아래: CAR 카드 격자, 점검 · 기록 두 칸, 폰에선 한 칸 */
+@import url("https://cdn.jsdelivr.net/npm/pretendard@1.3.9/dist/web/variable/pretendardvariable.min.css");
+:root{color-scheme:dark;--bg:#1A202E;--panel:#20283A;--panel2:#263045;--line:#313B54;--ink:#fff;--mute:#9CA5BB;--acc:#8A42DA;--ok:#34d399;--warn:#f5b041;--bad:#f2557a;--rest:#4C5774;--gold:#f5b041}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0;background:var(--bg);color:var(--ink)}
+body{font:15px/1.5 "Pretendard Variable",Pretendard,-apple-system,"Apple SD Gothic Neo","Noto Sans KR",sans-serif;overflow-x:clip}
+.band{padding:clamp(18px,3vw,36px) max(4vw,16px);max-width:1320px;margin:0 auto}
+h1{font-size:clamp(28px,4vw,40px);line-height:1.05;letter-spacing:-.02em;margin:0;font-weight:800}
+h2{font-size:17px;margin:0 0 10px;font-weight:700}
+.sub{color:var(--mute);margin:8px 0 0;max-width:70ch}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-top:18px}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px}
+.kpi span{display:block;color:var(--mute);font-size:13px}
+.kpi b{display:block;font-size:26px;font-weight:800;font-variant-numeric:tabular-nums;line-height:1.2}
+.kpi.bad b{color:var(--bad)}.kpi.good b{color:var(--ok)}.kpi.gold b{color:var(--gold)}
+.player{position:sticky;top:0;z-index:5;background:rgba(26,32,46,.94);backdrop-filter:blur(6px);border-bottom:1px solid var(--line)}
+.ctl{display:flex;gap:10px;align-items:center;flex-wrap:wrap;max-width:1320px;margin:0 auto;padding:10px max(4vw,16px)}
+button{font:inherit;color:var(--ink);background:var(--panel2);border:1px solid var(--line);border-radius:10px;min-height:40px;padding:0 14px;cursor:pointer}
+button:hover{border-color:var(--acc)}button:focus-visible,input:focus-visible{outline:2px solid #C39BF2;outline-offset:2px}
+button[aria-pressed=true]{background:rgba(138,66,218,.25);border-color:var(--acc)}
+#play{min-width:84px;font-weight:700;background:var(--acc);border-color:var(--acc)}
+#seek{flex:1 1 220px;accent-color:var(--acc);height:40px}
+#now{font-weight:700;font-variant-numeric:tabular-nums;white-space:nowrap;min-width:150px}
+.lanes{position:relative;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:10px 12px 12px}
+.axis,.lane{display:grid;grid-template-columns:118px minmax(0,1fr);gap:10px;align-items:center}
+.axis .tr{position:relative;height:18px;color:var(--mute);font-size:12px}
+.axis .tr i{position:absolute;top:0;font-style:normal;transform:translateX(-50%);white-space:nowrap}
+.lane{padding:5px 0;border-top:1px solid rgba(49,59,84,.6)}
+.lane .who{display:flex;flex-direction:column;line-height:1.2}.lane .who b{font-size:14px}.lane .who small{color:var(--mute);font-size:12px}
+.tr{position:relative;cursor:pointer}
+.v1{position:relative;height:14px;border-radius:4px;overflow:hidden;background:var(--panel2)}
+.hb{position:relative;height:5px;margin-top:3px;border-radius:3px;overflow:hidden;background:var(--panel2)}
+.v1 s,.hb s{position:absolute;top:0;bottom:0;text-decoration:none}
+.mk{position:relative;height:12px;margin-bottom:2px}
+.mk i{position:absolute;top:1px;width:10px;height:10px;border-radius:50%;transform:translateX(-50%);border:2px solid var(--bg)}
+.mk i.fault{border-radius:2px;background:var(--bad);transform:translateX(-50%) rotate(45deg)}
+.mk i.match{box-shadow:0 0 0 2px var(--gold)}
+.ph{position:absolute;top:0;bottom:0;width:2px;background:#fff;box-shadow:0 0 10px rgba(255,255,255,.6);pointer-events:none}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;color:var(--mute);font-size:13px;margin-top:10px}
+.legend span{display:inline-flex;align-items:center;gap:6px}.legend em{display:inline-block;width:14px;height:10px;border-radius:3px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px 14px}
+.card.run{border-color:rgba(52,211,153,.55)}.card.rep{border-color:rgba(242,85,122,.6);background:linear-gradient(0deg,rgba(242,85,122,.06),rgba(242,85,122,.06)),var(--panel)}
+.ch{display:flex;justify-content:space-between;align-items:center;gap:8px}
+.ch b{font-size:15px}.ch small{color:var(--mute);margin-left:6px}
+.st{font-size:12.5px;color:var(--mute);display:flex;align-items:center;gap:6px;white-space:nowrap}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--rest)}.dot.run{background:var(--ok)}.dot.rep{background:var(--bad)}
+.pill{display:inline-block;margin-top:8px;padding:1px 9px;border-radius:999px;font-size:12px;font-weight:700;border:1px solid}
+.warn{display:block;color:var(--bad);font-size:12.5px;margin-top:4px}
+.sk{display:grid;grid-template-columns:60px minmax(0,1fr) 26px;gap:8px;align-items:center;margin-top:8px;font-size:13px}
+.sk .bar{height:8px;border-radius:99px;background:var(--panel2);overflow:hidden}.sk .bar i{display:block;height:100%;border-radius:99px;background:linear-gradient(90deg,var(--acc),#C39BF2);transition:width .25s}
+.sk.cur .bar i{background:linear-gradient(90deg,#10b981,#6ee7b7)}
+.sk b{text-align:right;font-variant-numeric:tabular-nums}
+.tt{grid-column:2/4;margin-top:-4px}
+.trait{--t:#9CA5BB;display:inline-flex;align-items:center;gap:5px;padding:0 8px;border-radius:999px;font-size:12px;font-weight:700;line-height:19px;color:var(--t);background:color-mix(in srgb,var(--t) 14%,transparent);border:1px solid color-mix(in srgb,var(--t) 45%,transparent)}
+.trait::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.trait.match{color:#1a1405;background:linear-gradient(135deg,#ffe08a,#f5b041 55%,#ffd36e);border-color:#ffe9a8;box-shadow:0 0 10px rgba(245,176,65,.4)}
+.pts{margin-top:8px;color:var(--mute);font-size:13px}.pts b{color:var(--ink);font-variant-numeric:tabular-nums}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
+.box{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px}
+.list{list-style:none;margin:0;padding:0;max-height:420px;overflow:auto}
+.list li{display:grid;grid-template-columns:96px minmax(0,1fr);gap:10px;padding:7px 4px;border-top:1px solid rgba(49,59,84,.6);font-size:14px}
+.list li time{color:var(--mute);font-variant-numeric:tabular-nums;white-space:nowrap}
+.list li.go{cursor:pointer}.list li.go:hover{background:var(--panel2)}
+.list li.k-fault span,.list li.k-bad span{color:var(--bad)}.list li.k-trait span{color:#C39BF2}.list li.k-stage span{color:var(--warn)}
+.list li.future{opacity:.35}
+.ok{color:var(--ok)}
+.note{color:var(--mute);font-size:13px;margin-top:10px}
+@media(max-width:760px){.two{grid-template-columns:1fr}.axis,.lane{grid-template-columns:72px minmax(0,1fr)}.lane .who small{display:none}}
+@media(prefers-reduced-motion:reduce){.sk .bar i{transition:none}}
+</style>
+</head>
+<body>
+<header class="band">
+  <h1 id="title">런 시뮬레이션</h1>
+  <p class="sub" id="lede">실제 허브 코드와 V1 서버를 가짜 시계로 빠르게 돌린 결과예요. 레벨이 오르는 속도와 메소만 가짜고, 단계 판단, 기량, 성격, 점수, 고장 처리는 실제 코드가 했어요.</p>
+  <div class="kpis" id="kpis"></div>
+</header>
+<div class="player"><div class="ctl">
+  <button id="play" type="button">재생</button>
+  <button type="button" class="spd" data-s="1" aria-pressed="false">1배</button>
+  <button type="button" class="spd" data-s="4" aria-pressed="true">4배</button>
+  <button type="button" class="spd" data-s="16" aria-pressed="false">16배</button>
+  <input id="seek" type="range" min="0" value="0" aria-label="시각 이동">
+  <span id="now">—</span>
+</div></div>
+<section class="band">
+  <div class="lanes" id="lanes"></div>
+  <div class="legend" id="legend"></div>
+</section>
+<section class="band" style="padding-top:0">
+  <h2>재생 시각의 CAR</h2>
+  <div class="cards" id="cards"></div>
+</section>
+<section class="band" style="padding-top:0">
+  <div class="two">
+    <div class="box"><h2>점검 <span id="ckn" style="color:var(--mute);font-weight:500"></span></h2><ul class="list" id="checks"></ul><p class="note">누르면 그 시각으로 가요. 30분 넘게 이어진 것만 올려요.</p></div>
+    <div class="box"><h2>기록</h2><ul class="list" id="events"></ul></div>
+  </div>
+</section>
+<script>const SIM = /*SIM_DATA*/null;</script>
+<script>
+{
+const H = 3600000, DAY = 86400000;
+const ST = { 'NEWBIE': '#4C5774', 'READY': '#f5b041', 'CHALLENGE WEEK': '#8A42DA', 'FINAL DAY': '#34d399', 'SPARE': '#5cc8ff', 'OUT': '#f2557a', 'PIT STOP': '#f2557a' };
+const TR = { '승부사': { k: 'speed', c: '#ff7a59' }, '모험가': { k: 'perf', c: '#5cc8ff' }, '순항파': { k: 'safety', c: '#6ee7b7' }, '몽상가': { k: null, c: '#c39bf2' } };
+const SK = [['perf', '퍼포먼스'], ['speed', '스피드'], ['safety', '안전']];
+const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const $ = (id) => document.getElementById(id);
+function start(D) {
+  const K = Object.fromEntries(D.keys.map((k, i) => [k, i]));
+  const F = D.frames, N = F.length, t0 = D.start, t1 = F[N - 1][0];
+  const at = (fi, ci, k) => F[fi][1][ci][K[k]];
+  const when = (t) => { const d = Math.floor((t - t0) / DAY) + 1; const h = new Date(t); return d + '일차 ' + String(h.getUTCHours()).padStart(2, '0') + ':' + String(h.getUTCMinutes()).padStart(2, '0'); };
+  const pct = (t) => ((t - t0) / (t1 - t0 || 1)) * 100;
+  const isMatch = (k, t) => !!t && TR[t] && TR[t].k === k;
+  const trait = (t, k) => t ? '<span class="trait' + (isMatch(k, t) ? ' match' : '') + '" style="--t:' + ((TR[t] || {}).c || '#9CA5BB') + '">' + esc(t) + (isMatch(k, t) ? ' 찰떡' : '') + '</span>' : '';
+  // 숫자
+  const last = F[N - 1][1];
+  let traits = 0, matches = 0;
+  D.cars.forEach((c, ci) => SK.forEach(([k]) => { const t = last[ci][K[k + '_trait']]; if (t) { traits++; if (isMatch(k, t)) matches++; } }));
+  const fin = D.cars.filter((c, ci) => last[ci][K.v1] === 'FINAL DAY').length;
+  const kinds = new Set(D.checks.map((c) => c.kind + c.text.split(':')[0])).size;
+  $('title').textContent = '런 시뮬레이션 · ' + D.days + '일, CAR ' + D.cars.length + '대';
+  $('kpis').innerHTML = [['붙은 성격', traits + '개', ''], ['찰떡', matches + ' / ' + traits, 'gold'], ['V1 FINAL DAY', fin + '대', fin ? 'good' : ''],
+    ['고장 → REPAIR', (D.repairs || []).length + '개 ENTRY', (D.repairs || []).length ? 'bad' : ''], ['점검', D.checks.length ? kinds + '종류 ' + D.checks.length + '건' : '없음', D.checks.length ? 'bad' : 'good']]
+    .map(([a, b, c]) => '<div class="kpi ' + c + '"><span>' + a + '</span><b>' + b + '</b></div>').join('');
+  // 레인
+  const runs = (ci, k, map) => { const out = []; let cur = null; for (let i = 0; i < N; i++) { const v = map(at(i, ci, k), i); if (!cur || cur.v !== v) { cur = { v, a: F[i][0], b: F[i][0] }; out.push(cur); } cur.b = i + 1 < N ? F[i + 1][0] : t1; } return out; };
+  const days = []; for (let t = t0; t <= t1; t += DAY) days.push(t);
+  const ev = (car) => D.events.filter((e) => e.car === car && (e.kind === 'new' || e.kind === 'fault' || e.kind === 'trait'));
+  const lanes = D.cars.map((car, ci) => {
+    const v1 = runs(ci, 'v1', (v, i) => (at(i, ci, 'repair') ? 'REPAIR' : v)).map((r) => '<s style="left:' + pct(r.a) + '%;width:' + (pct(r.b) - pct(r.a)) + '%;background:' + (r.v === 'REPAIR' ? 'repeating-linear-gradient(135deg,#f2557a 0 4px,#7a2a3e 4px 8px)' : ST[r.v] || '#313B54') + '" title="V1 ' + esc(r.v) + '"></s>').join('');
+    const hb = runs(ci, 'hubLabel', (v) => v).map((r) => '<s style="left:' + pct(r.a) + '%;width:' + (pct(r.b) - pct(r.a)) + '%;background:' + (ST[r.v] || '#313B54') + '" title="허브 ' + esc(r.v) + '"></s>').join('');
+    const mk = ev(car).filter((e) => e.kind !== 'new').map((e) => { if (e.kind === 'fault') return '<i class="fault" style="left:' + pct(e.t) + '%" title="' + esc(when(e.t) + ' ' + e.text) + '"></i>';
+      const t = Object.keys(TR).find((x) => e.text.includes(x)); return '<i class="' + (e.text.includes('찰떡') ? 'match' : '') + '" style="left:' + pct(e.t) + '%;background:' + ((TR[t] || {}).c || '#fff') + '" title="' + esc(when(e.t) + ' ' + e.text) + '"></i>'; }).join('');
+    return '<div class="lane"><div class="who"><b>' + esc(D.code[car] || 'SPARE') + '</b><small>' + esc(car) + '</small></div><div class="tr" data-c="' + ci + '"><div class="mk">' + mk + '</div><div class="v1">' + v1 + '</div><div class="hb">' + hb + '</div></div></div>';
+  }).join('');
+  $('lanes').innerHTML = '<div class="axis"><span></span><div class="tr">' + days.map((t, i) => '<i style="left:' + pct(t) + '%">' + (i + 1) + '일</i>').join('') + '</div></div>' + lanes + '<div class="ph" id="ph"></div>';
+  $('legend').innerHTML = Object.entries({ 'NEWBIE': ST.NEWBIE, 'READY': ST.READY, 'CHALLENGE WEEK': ST['CHALLENGE WEEK'], 'FINAL DAY': ST['FINAL DAY'], 'SPARE': ST.SPARE }).map(([k, c]) => '<span><em style="background:' + c + '"></em>' + k + '</span>').join('') +
+    '<span><em style="background:repeating-linear-gradient(135deg,#f2557a 0 4px,#7a2a3e 4px 8px)"></em>REPAIR</span><span>굵은 띠 = V1 단계, 얇은 띠 = 허브 단계 (색이 다르면 엇갈림)</span><span>점 = 새 기량의 성격 (금테 = 찰떡), 마름모 = 고장</span>';
+  // 재생
+  const seek = $('seek'); seek.max = N - 1;
+  let fi = 0, playing = false, speed = 4, timer = null;
+  function draw() {
+    const t = F[fi][0];
+    $('now').textContent = when(t) + ' UTC';
+    seek.value = fi;
+    const ph = $('ph'), tr = document.querySelector('.lane .tr');
+    if (tr) { const box = $('lanes').getBoundingClientRect(), r = tr.getBoundingClientRect(); ph.style.left = (r.left - box.left + r.width * pct(t) / 100) + 'px'; }
+    $('cards').innerHTML = D.cars.map((car, ci) => {
+      const g = (k) => at(fi, ci, k);
+      const rep = g('repair'), run = g('on') && (g('act') === 'level' || g('act') === 'rest');
+      const st = rep ? 'REPAIR' : run ? (g('act') === 'rest' ? '휴식 러닝' : '러닝') : g('due') ? '대기' : '쉬는 중';
+      const mismatch = !rep && !g('spare') && g('hubLabel') && g('v1') && g('hubLabel') !== g('v1');
+      const c = ST[g('v1')] || '#9CA5BB';
+      return '<div class="card' + (rep ? ' rep' : run ? ' run' : '') + '"><div class="ch"><span><b>' + esc(D.code[car] || 'SPARE') + '</b><small>' + esc(car) + '</small></span><span class="st"><i class="dot' + (rep ? ' rep' : run ? ' run' : '') + '"></i>' + st + '</span></div>' +
+        '<span class="pill" style="color:' + c + ';border-color:' + c + '66;background:' + c + '1a">' + esc(g('v1') || '—') + '</span>' + (mismatch ? '<span class="warn">허브는 ' + esc(g('hubLabel')) + '</span>' : '') +
+        SK.map(([k, lab]) => { const v = g(k) || 0, cur = run && g('to') === k; return '<div class="sk' + (cur ? ' cur' : '') + '"><span>' + lab + '</span><span class="bar"><i style="width:' + Math.min(100, v / 25 * 100) + '%"></i></span><b>' + v + '</b>' + (g(k + '_trait') ? '<span class="tt">' + trait(g(k + '_trait'), k) + '</span>' : '') + '</div>'; }).join('') +
+        '<div class="pts">점수 <b>' + (g('points') == null ? '—' : Math.round(g('points')).toLocaleString('ko-KR')) + '</b></div></div>';
+    }).join('');
+    document.querySelectorAll('#events li').forEach((li) => li.classList.toggle('future', +li.dataset.t > t));
+  }
+  $('checks').innerHTML = D.checks.length ? D.checks.map((c) => '<li class="go k-bad" data-t="' + c.t + '"><time>' + when(c.t) + '</time><span>' + esc((c.car ? (D.code[c.car] || c.car) + ' · ' : '') + c.text) + (c.n > 1 ? ' (' + c.n + '번, ' + when(c.last) + '까지)' : '') + '</span></li>').join('') : '<li><time></time><span class="ok">이상 없음</span></li>';
+  $('ckn').textContent = D.checks.length ? D.checks.length + '건' : '';
+  const shown = D.events.filter((e) => e.kind !== 'info' && e.kind !== 'v1stage');
+  $('events').innerHTML = shown.map((e) => '<li class="go k-' + e.kind + '" data-t="' + e.t + '"><time>' + when(e.t) + '</time><span>' + esc((D.code[e.car] || e.car) + ' · ' + e.text) + '</span></li>').join('');
+  const jump = (t) => { let i = F.findIndex((f) => f[0] >= t); fi = i < 0 ? N - 1 : i; draw(); };
+  document.querySelectorAll('.list li.go').forEach((li) => li.addEventListener('click', () => jump(+li.dataset.t)));
+  document.querySelectorAll('.lane .tr').forEach((tr) => tr.addEventListener('click', (e) => { const r = tr.getBoundingClientRect(); jump(t0 + (t1 - t0) * (e.clientX - r.left) / r.width); }));
+  seek.addEventListener('input', () => { fi = +seek.value; draw(); });
+  const tick = () => { fi = Math.min(N - 1, fi + speed); draw(); if (fi >= N - 1) toggle(false); };
+  function toggle(on) { playing = on; $('play').textContent = on ? '멈춤' : '재생'; clearInterval(timer); if (on) { if (fi >= N - 1) fi = 0; timer = setInterval(tick, 120); } }
+  $('play').addEventListener('click', () => toggle(!playing));
+  document.querySelectorAll('.spd').forEach((b) => b.addEventListener('click', () => { speed = +b.dataset.s; document.querySelectorAll('.spd').forEach((x) => x.setAttribute('aria-pressed', String(x === b))); }));
+  const ro = new ResizeObserver(() => draw()); ro.observe($('lanes'));
+  const firstCheck = D.checks[0]; fi = firstCheck ? Math.max(0, F.findIndex((f) => f[0] >= firstCheck.t)) : Math.floor(N / 2);
+  draw();
+}
+if (SIM) start(SIM); else fetch('sim.json').then((r) => r.json()).then(start).catch(() => { $('lede').textContent = '시뮬레이션 데이터(sim.json)를 못 읽었어요.'; });
+}
+</script>
+</body>
+</html>
