@@ -21,12 +21,16 @@ Faults: a ban the agent sees never reaches V1 as a ban. The hub turns it into a 
 naming.json "fault" by kind, default 고장; the site's ban text is never sent), and a raw state code BANNED goes out as BROKEN
 (naming.json "codes"). Report keys or text with ban in them are not passed through. (owner, 2026-12-08)
 
+Realtime (owner, 2026-12-08): sent every MIRROR_EVERY_S (default 1) seconds, gzip. A game's row goes only when something in it
+changed (the time aside), and at least every RESEND_S so V1 still sees it alive.
+
 Proxies are COMPONENTS on the other side: a row names its account's proxy (ip:port) and group, and the proxy list itself
 (ip:port:user:password from the secret store) goes along in the same POST as "components" whenever it changed. The account
 passwords and this server's tokens are never sent.
 """
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import re
@@ -34,6 +38,7 @@ import threading
 import time
 import urllib.request
 
+RESEND_S = 30          # an unchanged row is still sent this often (V1 sees the game alive)
 MAX_PENDING = 2000      # rows kept while the other side is down (one per game, so this is plenty)
 TIMEOUT_S = 8
 NAMING_TTL_S = 10       # read naming.json again after this long (a small local file)
@@ -201,6 +206,7 @@ class Mirror:
         self._pending: dict[str, dict] = {}
         self._components: list | None = None      # to send with the next POST (only when the list changed)
         self._components_sig: str | None = None
+        self._last_sent: dict[str, tuple] = {}    # name -> (row without its time, when sent): unchanged rows wait up to RESEND_S
         self._faults: list = []                   # the agent's ban signals, sent with the next POST as 고장 ("faults"; V1 does 반려 / REPAIR)
         self.on_repair = None                     # called when V1 answers that it took ENTRYs out (v1sync reads the new schedule at once)
         self._lock = threading.Lock()
@@ -216,7 +222,7 @@ class Mirror:
     @classmethod
     def from_env(cls) -> "Mirror":
         return cls(os.environ.get("MIRROR_URL", "").strip() or None, os.environ.get("MIRROR_TOKEN", "").strip() or None,
-                   float(os.environ.get("MIRROR_EVERY_S", "5") or 5))
+                   float(os.environ.get("MIRROR_EVERY_S", "1") or 1))
 
     @property
     def on(self) -> bool:
@@ -268,9 +274,19 @@ class Mirror:
             rows, self._pending = list(self._pending.values()), {}
             comps, self._components = self._components, None
             faults, self._faults = self._faults, []
-        if not rows and comps is None and not faults:
+        now = time.time()
+        out, sigs = [], {}
+        for r in rows:
+            row = rename(self.naming, r)
+            sig = json.dumps({k: v for k, v in row.items() if k != "t"}, sort_keys=True, ensure_ascii=False)
+            was = self._last_sent.get(row["name"])
+            if was and was[0] == sig and now - was[1] < RESEND_S:
+                continue                     # nothing new in this game since the last send
+            out.append(row)
+            sigs[row["name"]] = sig
+        if not out and comps is None and not faults:
             return True
-        body = {"rows": [rename(self.naming, r) for r in rows]}
+        body = {"rows": out}
         if comps is not None:
             body["components"] = comps
         if faults:
@@ -279,7 +295,12 @@ class Mirror:
             got = self._post(self.url + "/api/feed", body)
             if faults and isinstance(got, dict) and got.get("repairs") and self.on_repair is not None:
                 self.on_repair(got["repairs"])
-            self.sent += len(rows)
+            self.sent += len(out)
+            for name, sig in sigs.items():
+                self._last_sent[name] = (sig, now)
+            if len(self._last_sent) > MAX_PENDING:
+                for name in list(self._last_sent)[: len(self._last_sent) - MAX_PENDING]:
+                    del self._last_sent[name]
             self.last_ok, self.last_error = time.time(), None
             return True
         except Exception as error:          # noqa: BLE001 - the other side being down must never reach the game side
@@ -302,8 +323,8 @@ class Mirror:
                 "pass": len((self.naming or {}).get("pass") or []) if isinstance((self.naming or {}).get("pass"), list) else 0}
 
     def _http_post(self, url: str, body: dict) -> None:
-        data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(url, data=data, method="POST", headers={"Content-Type": "application/json"})
+        data = gzip.compress(json.dumps(body, ensure_ascii=False).encode("utf-8"))
+        req = urllib.request.Request(url, data=data, method="POST", headers={"Content-Type": "application/json", "Content-Encoding": "gzip"})
         if self.token:
             req.add_header("Authorization", "Bearer " + self.token)
         with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:

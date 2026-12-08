@@ -56,7 +56,7 @@ POST /api/proxy-check     {"targets": ["1.2.3.4", "host:port:user:pass"]}
 
 이 서버(HERV DASH, 옛 CW)는 게임에서 온 데이터를 받아 V1으로 빠르게 넘기는 역할이다. V1으로 가는 데이터는 모두 이 서버를 거친다.
 
-컨트롤러가 보내는 hello / report를 이 서버가 처리한 뒤, 같은 내용을 V1 대시보드에도 5초마다 묶어서 보낸다 (`POST <MIRROR_URL>/api/feed`).
+컨트롤러가 보내는 hello / report를 이 서버가 처리한 뒤, 같은 내용을 V1 대시보드에도 1초마다 묶어서 보낸다 (`POST <MIRROR_URL>/api/feed`, gzip, 바뀐 게임 줄만 · 안 바뀐 줄도 30초에 한 번).
 켜려면 환경 변수 `MIRROR_URL`(예: `https://h1-v1.up.railway.app`)과 `MIRROR_TOKEN`(V1의 `API_TOKEN`)을 넣는다. 비우면 꺼진다.
 
 - 한 줄 = 게임 하나: 로그인(V1의 CAR 이름 A), 역할(`worker` / `tower`), 레벨, State, 21 run 번호, 끝낸 퀘스트 수, 채널 · 맵, 메소, PC, 프록시(ip:port), 그룹(V1의 ENTRY).
@@ -65,7 +65,7 @@ POST /api/proxy-check     {"targets": ["1.2.3.4", "host:port:user:pass"]}
 
 ### V1이 기준: CAR / COMPONENTS / ENTRY 받아오기 (v1sync.py)
 
-계정 · 프록시 · 그룹은 V1에서 만든다. `V1_SYNC=1`이면 이 서버가 `V1_SYNC_S`초(기본 15)마다 `GET <MIRROR_URL>/api/all`을 읽어 게임 쪽 말로 바꿔 넣는다. 그 뒤로는 원래대로 컨트롤러가 hello / report 할 때 `create` · `proxy` op와 시간표가 나간다.
+계정 · 프록시 · 그룹은 V1에서 만든다. `V1_SYNC=1`이면 이 서버가 `V1_SYNC_S`초(기본 1)마다 `GET <MIRROR_URL>/api/all?hub=1`을 읽어(gzip, 안 바뀌면 304라 아무것도 안 함) 게임 쪽 말로 바꿔 넣는다. 그 뒤로는 원래대로 컨트롤러가 hello / report 할 때 `create` · `proxy` op와 시간표가 나간다.
 
 `V1_SYNC=dry`는 미리보기다. V1을 똑같이 읽지만 여기서는 아무것도 바꾸지 않고(스케줄도 따르지 않음), V1에 CAR · COMPONENTS · ENTRY가 몇 개인지와 `V1_SYNC=1`로 켜면 빠지거나 들어올 계정 · 프록시 · 그룹을 로그(`v1sync preview:`)와 허브 체크리스트에 보여 준다. V1 쪽은 `MIRROR_TOKEN`에 V1의 `HUB_TOKEN`(허브 전용, 읽기 · feed만)을 넣으면 된다.
 
@@ -279,7 +279,7 @@ MESO › 보유: 워커 · 타워 스크립트(v0.5.1 이상, CTL 7+)가 메소�
 | 게임 안에서 하는 행동, 게임이 새로 읽어야 하는 값 | 루아 (+ 허브는 `pass`로 넘기면 끝) |
 
 ### 스케줄은 V1 계획대로 (허브는 판단하지 않음)
-`V1_SYNC=1`이면 허브는 15초마다 V1 `/api/all`에 같이 오는 PART 스케줄(`schedule.blocks`)을 읽고, 세션마다 그 시각의 CAR(A·B·C 또는 SPARE)만 켜고 나머지는 닫아요. 허브의 자체 3교대 · 하루 한도 · 빈 시간 채우기는 쓰지 않아요.
+`V1_SYNC=1`이면 허브는 1초마다 V1 `/api/all?hub=1`에 같이 오는 PART 스케줄(`schedule.blocks`)을 읽고, 세션마다 그 시각의 CAR(A·B·C 또는 SPARE)만 켜고 나머지는 닫아요. 허브의 자체 3교대 · 하루 한도 · 빈 시간 채우기는 쓰지 않아요.
 - V1을 못 읽거나 스케줄이 안 오면 60초 뒤 형에게 한 번 알려요 (Discord 웹훅 + 로그, 허브 화면에도 빨간 불). 예전 계획으로 돌아가지 않고, 마지막으로 받은 스케줄대로만 해요.
 - 허브의 안전장치(밴 표시, 자동 멈춤, 오류 · 끝난 계정, 수동 시험)는 이 모드에서 보류예요. 게임을 켜거나 끄는 데 쓰이지 않아요.
 

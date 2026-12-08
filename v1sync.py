@@ -4,6 +4,9 @@ its own (game) terms, so the controllers get them the way they always did (creat
 Preview: V1_SYNC=dry reads V1 the same way but changes nothing here (no plan mode, nothing added or taken out). It only logs and shows
 what V1_SYNC=1 would do: how many CAR / COMPONENTS / ENTRY V1 has, and which accounts, proxies and groups would be added or taken out.
 
+Realtime (owner, 2026-12-08): V1 is read every V1_SYNC_S (default 1) seconds at /api/all?hub=1 (no live rows, gzip). V1 answers
+304 with no body while nothing changed (ETag), and then nothing is applied here either.
+
 Off unless V1_SYNC=1 (and MIRROR_URL / MIRROR_TOKEN, the same V1 address and token the mirror uses). Every V1_SYNC_S seconds:
 GET {MIRROR_URL}/api/all, then
 
@@ -22,10 +25,12 @@ An ENTRY in no league does not become a group (V1 takes an ENTRY out of its leag
 from __future__ import annotations
 
 import hashlib
+import gzip
 import json
 import os
 import threading
 import time
+import urllib.error
 import urllib.request
 
 TIMEOUT_S = 10
@@ -72,13 +77,15 @@ class V1Sync:
         self.url = (url or "").rstrip("/")
         self.token = token or ""
         self.fleet, self.lock = fleet, lock
-        self.every_s = max(5.0, float(every_s))
+        self.every_s = max(1.0, float(every_s))
         self._get = get or self._http_get
         self.last: dict | None = None             # last result, for the log / state
         self.last_error: str | None = None
         self.last_at: float | None = None         # when V1 was last read and applied
         self._secrets_sig: str | None = None      # passwords go to the encrypted store only when they changed
         self._kick = threading.Event()
+        self._etag = ""                           # V1's ETag of the last applied read: an unchanged V1 answers 304 with no body
+        self._got_tag = ""
         self._since = time.time()                 # failing since (or started at): for the alert
         self.alerted = False
         self.dry = bool(dry)
@@ -105,7 +112,7 @@ class V1Sync:
         mode = os.environ.get("V1_SYNC", "").strip().lower()
         on = mode in ("1", "true", "on", "dry")
         return cls(os.environ.get("MIRROR_URL", "").strip() if on else None, os.environ.get("MIRROR_TOKEN", "").strip() or None,
-                   fleet, lock, float(os.environ.get("V1_SYNC_S", "15") or 15), dry=mode == "dry").start()
+                   fleet, lock, float(os.environ.get("V1_SYNC_S", "1") or 1), dry=mode == "dry").start()
 
     @property
     def on(self) -> bool:
@@ -113,7 +120,15 @@ class V1Sync:
 
     def run_once(self) -> dict:
         try:
-            data = self._get(self.url + "/api/all")
+            self._got_tag = ""
+            data = self._get(self.url + "/api/all?hub=1")
+            if data is None:                          # 304: V1 is the same as last time, nothing to apply
+                self.last_at, self.last_error = time.time(), None
+                self._since = time.time()
+                if self.alerted:
+                    self.alerted = False
+                    self._tell("HERV DASH: V1 스케줄을 다시 받아요.")
+                return {"ok": True, "changed": False, "same": True}
             want = translate(data)
             if self.dry:
                 return self._preview(data, want)
@@ -131,6 +146,7 @@ class V1Sync:
             with self.lock:                           # V1's PART schedule decides whose turn it is (fleet.set_v1plan)
                 self.fleet.set_v1plan(sched.get("blocks") or [], self.fleet._now())
             out = dict(out, plan=len(self.fleet.v1plan["blocks"]))
+            self._etag = self._got_tag                # only now: a read that failed to apply is fetched in full again
             self.last, self.last_error, self.last_at = out, None, time.time()
             self._since = time.time()
             if self.alerted:
@@ -191,11 +207,22 @@ class V1Sync:
             pass
 
     def _http_get(self, url: str):
-        req = urllib.request.Request(url, method="GET")
+        req = urllib.request.Request(url, method="GET", headers={"Accept-Encoding": "gzip"})
         if self.token:
             req.add_header("Authorization", "Bearer " + self.token)
-        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
-            return json.loads(resp.read().decode("utf-8"))
+        if self._etag and not self.dry:
+            req.add_header("If-None-Match", self._etag)
+        try:
+            with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
+                raw = resp.read()
+                if (resp.headers.get("Content-Encoding") or "").lower() == "gzip":
+                    raw = gzip.decompress(raw)
+                self._got_tag = resp.headers.get("ETag") or ""
+                return json.loads(raw.decode("utf-8"))
+        except urllib.error.HTTPError as error:
+            if error.code == 304:
+                return None
+            raise
 
     def _loop(self) -> None:
         while True:

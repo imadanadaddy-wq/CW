@@ -48,6 +48,15 @@ class T(unittest.TestCase):
         self.assertEqual(pv["groupsOut"], ["1-1"]); self.assertEqual(pv["proxiesIn"], 1)
         self.assertEqual(before, (sorted(self.fl.f["roster"]), list(self.fl.f["proxyPool"]), [g["accounts"] for g in self.fl.f["groups"]]))
 
+    def test_unchanged_v1_is_not_applied_again(self):
+        self.assertTrue(self.sync.run_once()["changed"])
+        seen = []
+        self.sync._get = lambda url: seen.append(url)                  # 304: None
+        out = self.sync.run_once()
+        self.assertEqual(out, {"ok": True, "changed": False, "same": True})
+        self.assertTrue(seen[0].endswith("/api/all?hub=1"))
+        self.assertEqual(self.sync.status()["result"]["accounts"], 6)   # the hub page keeps the last applied numbers
+
     def test_sync_adds_changes_removes(self):
         out = self.sync.run_once()
         self.assertTrue(out["ok"] and out["changed"], out)
