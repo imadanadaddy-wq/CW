@@ -210,13 +210,19 @@ try:
               and pg.get_attribute('#fs-classes .job[data-class="전사"] .fs-cp', "placeholder") == "생성-전사",
               "설정: creation profile per job is saved (empty = 생성-<job>), leveling profile stays the job's name")
         shot(pg, "sched-settings")
+        names = os.path.join(tempfile.mkdtemp(), "names.csv")
+        open(names, "w", encoding="utf-8").write("name,category,length\nBaddauv,monster,7\nBaedra,monster,6\nbaedra,npc,6\nx!,item,2\n")
+        pg.set_input_files("#names-file", names); pg.click("#names-add")
+        pg.wait_for_selector("#names-msg:has-text('추가했어요')"); pg.wait_for_selector("#names-head:has-text('남은 이름 2개')")
+        check("2개" in pg.inner_text("#names-msg") and pg.locator("#names-head:has-text('남은 이름 2개')").count() == 1
+              and "Baddauv" in pg.inner_text("#names-counts") and "pool" not in api("/api/farm/state")["names"],
+              "이름 목록: a CSV is added (header, a duplicate and a bad name left out), the count shows; the list itself is never sent out")
         pg.click('[data-sub="timeline"]'); pg.wait_for_selector(".tl-row")
         check(pg.locator(".tl-row").count() == 2, "스케줄: 2 session bars")
         check(pg.locator(".tl-bar .tl-segs > div").count() >= 6, "스케줄: 3+ colored segments per bar")
         check(pg.locator("#sub-timeline table").count() == 0, "스케줄: no table")
         pg.locator(".tl-row").first.click(); pg.wait_for_selector(".part-d")
         check("교대 1" in pg.inner_text("#part-detail") and "@mail.com" in pg.inner_text("#part-detail"), "스케줄: row click shows the session's 3 accounts")
-        pg.once("dialog", lambda d: d.accept())
         pg.click('#part-detail button[data-fast="on"]')
         pg.wait_for_selector("#part-detail :text('시험 교대 중')", timeout=8000)
         check("10분씩" in pg.inner_text("#part-detail") and "이 세션만 켬" in pg.inner_text("#part-detail"), "스케줄: 시험 교대 starts on the chosen seat (10 min blocks, this seat only)")

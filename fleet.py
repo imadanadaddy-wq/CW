@@ -3661,6 +3661,7 @@ class Fleet:
                 out["soonOn"] = {"n": len(soon), "top": soon[:8]}
                 out["events"] = farm.s["events"][-30:]
                 out["settings"] = farm.s["settings"]
+                out["names"] = farm.names_view()
                 out["classes"] = farm.s["classes"]
                 out["settingsProfiles"] = [str(x)[:100] for x in farm.s["profiles"][:200]]     # names the job -> profile choice offers
                 tally = self._group_tally()
