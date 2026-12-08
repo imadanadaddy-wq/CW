@@ -18,6 +18,26 @@ class Clock:
         return self.t
 
 
+
+class LoginRefused(unittest.TestCase):
+    """"Having trouble logging in?" at character select: counted per proxy, not against the account; 3 in 30 min stop the group."""
+    def test_three_refusals_on_one_proxy_hold_its_group_and_no_account_fails(self):
+        farm, fl, clock = make()
+        tower(fl)
+        g = sorted(fl.f["groups"], key=lambda g: (g["bundle"], g["n"]))[0]
+        pids = [str(fl.f["roster"][x]["profileId"]) for x in g["accounts"]]
+        for i, pid in enumerate([pids[0], pids[1], pids[0]]):
+            fl.report({"pc": 1, "account": int(pid), "event": "error", "code": "login_refused", "msg": "refused", "stage": "LOGIN"})
+            clock.t += 60_000
+            if i < 2:
+                self.assertIsNone(g.get("hold"))
+        self.assertEqual(g["hold"]["why"], "refused")
+        self.assertEqual(fl._group_state(g), "hold")
+        self.assertTrue(all((farm.s["accounts"].get(p) or {}).get("fails", 0) == 0 for p in pids))      # not the accounts' fault
+        self.assertTrue(any("입장이 3번 거부" in x for x in fl.hook.out))
+        other = [x for x in fl.f["groups"] if x is not g][0]
+        self.assertIsNone(other.get("hold"))                                           # another proxy: untouched
+
 class Said:
     """Stands in for notify.Notifier: keeps what would go to Discord."""
     def __init__(self):

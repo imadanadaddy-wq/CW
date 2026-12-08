@@ -429,4 +429,26 @@ g.run(150)
 errs = [b for b in g.bodies() if b.get("event") == "error" and b.get("code") == "login_failed"]
 check(list(g.W.logins.values()) == ["Triashoune", "Triashoune"] and errs and g.W.stage == 1,
       f"no way gets it selected: two wrong logins (switch, Select), then login_failed and no more tries ({list(g.W.logins.values())}, errors {len(errs)})")
+# "Having trouble logging in?" after Select: the game refuses the character (whole proxies, 2026-12-08). Told to the server
+# (login_refused), one more try a minute later, then a 10 min pause - no hammering on the same IP
+g = Game(cmd={"action": "level", "needCreate": False, "class": "궁수", "profile": "궁수", "charName": "Jatijia", "target": 21})
+g.lua.execute(SEL_UI + """
+W.selname = "Jatijia"; W.selects = 0
+local base_win = core.game_ui.get_windows
+core.game_ui.get_windows = function()
+  local ws = base_win()
+  if W.stage == 1 and W.box == "refuse" then ws[#ws + 1] = { get_position = function() return { x = 388, y = 289 } end,
+    get_size = function() return { width = 249, height = 142 } end, get_kind = function() return "dialog" end, get_controls = function() return {} end } end
+  for _, w in ipairs(ws) do
+    local gc = w.get_controls
+    w.get_controls = function() local cs = gc(); for _, c in ipairs(cs) do if c.get_id() == 2001 then local ck = c.click; c.click = function() W.selects = W.selects + 1; return ck() end end end; return cs end
+  end
+  return ws
+end
+core.input.call_wndproc = function(msg, wp) if msg == 0x0100 and wp == 0x0D then
+  if W.box == "pick" then W.box = "refuse" elseif W.box == "refuse" then W.box = nil end end; return 0 end""")
+g.run(150)
+refused = [b for b in g.bodies() if b.get("event") == "error" and b.get("code") == "login_refused"]
+check(len(refused) == 2 and g.W.selects == 2 and g.W.stage == 1 and any("no new try for 10 min" in m for m in g.logs()),
+      f"refused at character select: told to the server, once more a minute later, then a 10 min pause ({len(refused)} reports, {g.W.selects} Selects)")
 raise SystemExit(0 if ns["ok_all"] else 1)
