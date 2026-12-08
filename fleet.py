@@ -179,6 +179,9 @@ def day_fraction(seed: str, login: str, day: int) -> float:
     return random.Random(f"{seed}:cap:{login}:{day}").random()
 
 
+BAN_KEYS = ("bad", "badSrc", "banText", "banKind", "banCard")     # what a ban mark is made of on a roster entry
+
+
 def clean_proxy(value) -> str:
     text = str(value or "").strip()
     return text if PROXY_RE.match(text) else ""
@@ -2312,8 +2315,16 @@ class Fleet:
         if not u:
             return {"error": "nothing to undo"}
         data = u["data"]
+        marks = {login: {k: e[k] for k in BAN_KEYS if k in e} for login, e in self.f["roster"].items() if e.get("bad")}
+        px_bad = dict(self.f["proxyBad"])
         for k in ("roster", "order", "proxyPool", "proxyBad", "groups", "groupMode"):
             self.f[k] = data[k]
+        for login, m in marks.items():                # a ban is taken off only by 밴 해제, never by going back to an older layout
+            if login in self.f["roster"]:
+                self.f["roster"][login].update(m)
+        for label, v in px_bad.items():
+            if label in self.f["proxyPool"]:
+                self.f["proxyBad"].setdefault(label, v)
         for key, (gid, members) in data["seats"].items():
             if key in self.f["slots"]:
                 self.f["slots"][key]["group"], self.f["slots"][key]["members"] = gid, members
@@ -2371,13 +2382,13 @@ class Fleet:
         for login in accounts:
             ent = old.get(login) or {"login": login, "proxy": "", "profileId": None, "match": "none"}
             ent["proxy"] = ""
-            ent.pop("bad", None)
-            if login in bad:
+            if login in bad:                          # a layout adds ban marks; the ones already here stay (밴 해제 takes them off)
                 ent["bad"] = True
             self.f["roster"][login] = ent
         self.f["order"] = accounts
         self.f["proxyPool"] = pool
-        self.f["proxyBad"] = {p: {"t": self._now()} for p in (clean_proxy(x) for x in lay.get("proxyBad") or []) if p in pset}
+        self.f["proxyBad"] = {**{p: v for p, v in self.f["proxyBad"].items() if p in pset},
+                              **{p: {"t": self._now()} for p in (clean_proxy(x) for x in lay.get("proxyBad") or []) if p in pset and p not in self.f["proxyBad"]}}
         self.f["groups"] = groups
         for g in groups:
             self._set_group_proxy(g, g["proxy"])
@@ -2621,7 +2632,11 @@ class Fleet:
         by_id = {g["id"]: g for g in groups}
 
         def todo(g):                      # accounts of the group that still need a profile
+            if self._group_state(g) != "ok":
+                return []                 # held by the ban chain, a banned account, its proxy banned / in quarantine, short, no proxy:
+                                          # no profile is made for it (a banned account's profile got made with a banned proxy, 2026-12-08)
             return [login for login in g["accounts"] if (ent := self.f["roster"].get(login)) and ent.get("profileId") is None
+                    and not self._acct_bad(login) and not self._px_blocked(g.get("proxy") or ent.get("proxy") or "")
                     and ent.get("match") != "ambiguous"       # its profile may already exist (masked email fits more than one): never a second one
                     and int(ent.get("provTry") or 0) < PROV_MAX_TRY and self.sec.account_credentials(login)]
 
@@ -2646,7 +2661,7 @@ class Fleet:
                 p["cur"], p["left"] = target["id"], p["left"] - 1
         if not target:
             if p["on"] and not waiting:
-                p["on"], p["err"] = False, ("완료" if p["left"] <= 0 else "생성할 그룹 없음 (비밀번호가 저장된 미연결 계정이 있는 그룹이 없음)")
+                p["on"], p["err"] = False, ("완료" if p["left"] <= 0 else "생성할 그룹 없음 (비밀번호가 저장된 미연결 계정이 있는 정상 그룹이 없음 · 밴 · 격리 · 멈춘 그룹은 건너뜀)")
             return []
         login = pending(target)[0]
         ent, cred = self.f["roster"][login], self.sec.account_credentials(login)

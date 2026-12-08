@@ -911,6 +911,37 @@ class Provisioning(unittest.TestCase):
         self.assertFalse(fl.f["prov"]["on"])
         self.assertEqual(fl.f["prov"]["left"], 0)
 
+    def test_no_profile_for_a_held_or_banned_group_or_a_banned_proxy(self):
+        farm, fl, clock, store = self._fl()
+        g1, g2 = sorted(fl.f["groups"], key=lambda g: (g["bundle"], g["n"]))
+        fl.prov_set({"action": "start", "pc": 1, "count": 2, "type": "socks5"})
+        fl.mark({"target": "accounts", "items": [g1["accounts"][2]], "bad": True})     # a banned account: its group is held
+        op = fl._create_ops(1)[0]
+        self.assertIn(op["login"], g2["accounts"])                                      # the held group is skipped
+        self.assertEqual(op["proxy"]["ip"], g2["proxy"].rpartition(":")[0])
+        fl.mark({"target": "proxies", "items": [g2["proxy"]], "bad": True})            # now the other group's proxy is banned
+        clock.t += fleet.PROV_GAP_MAX_MS
+        fl.f["issued"].clear()
+        self.assertEqual(fl._create_ops(1), [])                                        # nothing at all: no profile on a banned proxy
+        self.assertFalse(fl.f["prov"]["on"])
+        self.assertIn("건너뜀", fl.f["prov"]["err"])
+
+    def test_undo_and_layout_import_never_take_a_ban_back(self):
+        farm, fl, clock, store = self._fl()
+        g1 = sorted(fl.f["groups"], key=lambda g: (g["bundle"], g["n"]))[0]
+        lay = fl.export_layout()
+        bad_login, bad_px = g1["accounts"][0], g1["proxy"]
+        fl._snapshot("before the proxy mark")
+        fl.mark({"target": "proxies", "items": [bad_px], "bad": True})
+        self.assertTrue(fl.undo()["ok"])
+        self.assertIn(bad_px, fl.f["proxyBad"])                                        # still banned after 되돌리기
+        fl.mark({"target": "accounts", "items": [bad_login], "bad": True})            # (an account ban clears the undo itself)
+        self.assertTrue(fl.import_layout({"layout": json.loads(json.dumps(lay))})["ok"])  # a layout saved before the marks
+        self.assertTrue(fl.f["roster"][bad_login].get("bad"))
+        self.assertIn(bad_px, fl.f["proxyBad"])
+        self.assertNotIn(bad_login, fl._free_accounts())
+        self.assertNotIn(bad_px, fl._free_proxies())
+
     def test_hourly_cap_and_profile_is_linked_by_reported_id_or_remembered_name(self):
         farm, fl, clock, store = self._fl()
         fl.prov_set({"action": "start", "pc": 1, "count": 2, "type": "http"})
