@@ -452,14 +452,17 @@ class App:
             name = s.get("entry") or f"ENTRY {s['n']}"
             name = name if len(name) <= 14 else name[:13] + "…"
             c.create_text(22, y + 18, text=name, anchor="w", fill=TEXT, font=(FS, 10))
-            c.create_text(22 + f10.measure(name) + 7, y + 19, text=f"L{s['pc']}", anchor="w", fill=MUTE, font=(D, 9, "bold"))
+            xl = 22 + f10.measure(name) + 7
+            c.create_text(xl, y + 19, text=f"L{s['pc']}", anchor="w", fill=MUTE, font=(D, 9, "bold"))
+            if s.get("spareCar"):                                     # the ENTRY has its own SPARE CAR
+                c.create_text(xl + 20, y + 19, text="+S", anchor="w", fill=LETTER["S"], font=(D, 9, "bold"))
             if turn is None:
                 sub, scol = "쉬는 중", MUTE
             else:
-                m = s["members"][turn] if isinstance(turn, int) and turn < len(s["members"]) else None
+                m = s.get("spareCar") if turn == "S" else s["members"][turn] if isinstance(turn, int) and turn < len(s["members"]) else None
                 on = bool(m and m.get("online"))
                 lv = f" · {skill_text(m)}" if m and m.get("level") is not None else ""
-                sub, scol = f"{letter(turn)} {'달리는 중' if on else '출발 대기'}{lv}", col if on else WARN
+                sub, scol = (f"{letter(turn)} 달리는 중{lv}", col) if on else (f"{letter(turn)} {s.get('why') or '출발 대기'}", WARN)
             if s.get("swap"):
                 sub += "  ⇄"
             c.create_text(22, y + 37, text=sub, anchor="w", fill=scol, font=(F, 9))
@@ -525,6 +528,14 @@ class App:
             b.pack(anchor="w", padx=12, pady=(0, 12)); b.set(enabled=False)
             self.racer.append({"frame": c, "st": st, "car": car, "lvl": lvl, "btn": b})
 
+        sp = tk.Frame(page, bg=CARD, highlightbackground=LINE, highlightthickness=1); sp.pack(fill="x", pady=(8, 0))
+        tk.Frame(sp, bg=LETTER["S"], width=3).pack(side="left", fill="y")
+        tk.Label(sp, text="S", bg=CARD, fg=LETTER["S"], font=(D, 16, "bold")).pack(side="left", padx=(10, 8))
+        self.sp_car = tk.Label(sp, text="SPARE CAR 없음", bg=CARD, fg=SUB, font=(FS, 10)); self.sp_car.pack(side="left")
+        self.sp_lvl = tk.Label(sp, text="", bg=CARD, fg=SUB, font=(F, 9)); self.sp_lvl.pack(side="left", padx=10)
+        self.sp_st = tk.Label(sp, text="", bg=CARD, fg=MUTE, font=(F, 9)); self.sp_st.pack(side="right", padx=12, pady=8)
+        self.sp_frame = sp
+
         ctl = tk.Frame(page, bg=BG); ctl.pack(fill="x", pady=(12, 0))
         tk.Label(ctl, text="달리는 시간", bg=BG, fg=SUB, font=(F, 9)).pack(side="left", padx=(0, 8))
         self.minutes = int(self.cfg.get("minutes") or 30)
@@ -560,6 +571,7 @@ class App:
             self.entry_btn.configure(text="ENTRY 고르기  ▾"); self.entry_sub.configure(text="")
             for r in self.racer:
                 r["car"].configure(text="-"); r["lvl"].configure(text=""); r["st"].configure(text=""); r["btn"].set(enabled=False)
+            self.sp_car.configure(text="SPARE CAR 없음", fg=MUTE); self.sp_lvl.configure(text=""); self.sp_st.configure(text="")
             return
         self.entry_btn.configure(text=f"{s.get('entry') or 'ENTRY ' + str(s['n'])}  ▾")
         sw = s.get("swap")
@@ -579,10 +591,26 @@ class App:
             if m.get("online"):
                 r["st"].configure(text="● 달리는 중", fg=GOOD)
             elif turn:
-                r["st"].configure(text="● 출발 대기", fg=WARN)
+                r["st"].configure(text="● " + (s.get("why") or "출발 대기"), fg=WARN)
             else:
                 r["st"].configure(text="쉬는 중", fg=MUTE)
             r["btn"].set(text="지금 차례" if turn else "전환", enabled=not turn)
+        spc = s.get("spareCar")
+        if not spc:
+            self.sp_car.configure(text="SPARE CAR 없음", fg=MUTE); self.sp_lvl.configure(text=""); self.sp_st.configure(text="")
+            self.sp_frame.configure(highlightbackground=LINE)
+        else:
+            login = spc["login"]
+            self.sp_car.configure(text=login if len(login) <= 22 else login[:21] + "…", fg=TEXT)
+            self.sp_lvl.configure(text=skill_text(spc))
+            on_turn = bool(s.get("spare"))
+            self.sp_frame.configure(highlightbackground=LETTER["S"] if on_turn else LINE)
+            if spc.get("online"):
+                self.sp_st.configure(text="● 달리는 중", fg=GOOD)
+            elif on_turn:
+                self.sp_st.configure(text="● " + (s.get("why") or "출발 대기"), fg=WARN)
+            else:
+                self.sp_st.configure(text="V1 스케줄 S 차례에만 달려요", fg=MUTE)
 
     def swap(self, i):
         s, c = self.seat(self.sel_seat), self.creds()

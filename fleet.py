@@ -1911,14 +1911,45 @@ class Fleet:
         ends = [e for _, _, e in self._seat_windows(slot, before - DAY, before + 1) if e <= before]
         return max(ends) if ends else None
 
-    def _launch_ready(self, login: str, slot: dict, start: int, now: int) -> bool:
+    def _launch_at(self, login: str, slot: dict, start: int) -> int:
         """Load spreading: a seat is not started in the very moment its block opens (or the server came back, or a halt was lifted),
-        but a fixed per-account, per-day delay later, and never before the seat's previous client had its time to close."""
+        but a fixed per-account, per-day delay later, and never before the seat's previous client had its time to close.
+        V1 mode: none of this (owner, 2026-12-09: the hub decides nothing): the launch is due when V1's block starts. The agent presses
+        Launch 1.5 s apart, which keeps Violet's rate limit."""
+        if self.plan_mode:
+            return start
         base = max(start, self._boot, self.f.get("resumedAt") or 0)
         prev = self._prev_end(slot, start)
         if prev is not None:
             base = max(base, prev + SPREAD_MAX_MS)
-        return now >= base + spread_ms(self.f["seed"], login, base // DAY)
+        return base + spread_ms(self.f["seed"], login, base // DAY)
+
+    def _launch_ready(self, login: str, slot: dict, start: int, now: int) -> bool:
+        return now >= self._launch_at(login, slot, start)
+
+    def _launch_why(self, slot: dict, login: str, now: int) -> str:
+        """Why the RACER whose turn it is does not run yet (agent 현황), checked in the order web_launch checks. Shows only."""
+        key = str(slot["pc"])
+        info = self.f["pcs"].get(key) or {}
+        if self.f["halt"]["on"] and not self.plan_mode:
+            return "전체 멈춤"
+        if not (info.get("web") and now - info["web"] < WEB_ALIVE_MS):
+            return "에이전트 못 읽음"
+        run = self._web_run(now)
+        if self._web_hold(slot, login, run) or self._ctl_hold(slot, login, now):
+            return "앞 RACER 들어오는 중"
+        cur = self._locate(slot, now)["cur"]
+        at = self._launch_at(login, slot, cur["start"]) if cur else now
+        if now < at:
+            return f"시간차 {max(1, (at - now) // 1000)}초"
+        ent = self.f["roster"].get(login) or {}
+        rec = self.f["issued"].get("w:" + login)
+        tries = int(ent.get("webTry") or 0)
+        if rec and tries >= WEB_TRY_ALERT:
+            return f"{tries}번 눌러도 안 켜짐 · 2분마다 다시" if self.plan_mode else f"{tries}번 눌러도 안 켜짐 · 10분마다 다시"
+        if rec:
+            return f"켜지는 중 ({tries}번째)"
+        return "곧 출발"
 
     def _web_hold(self, slot: dict, login: str, run: dict) -> bool:
         """Another account of this seat is still shown active on the site: a session runs one client at a time."""
@@ -1976,7 +2007,7 @@ class Fleet:
                     continue
                 rec = self.f["issued"].get("w:" + login)
                 tries = int(ent.get("webTry") or 0)
-                if rec and now - rec["t"] < (LAUNCH_RETRY_MS if tries < WEB_TRY_ALERT else WEB_RETRY_SLOW_MS):
+                if rec and now - rec["t"] < (LAUNCH_RETRY_MS if tries < WEB_TRY_ALERT or self.plan_mode else WEB_RETRY_SLOW_MS):
                     continue
                 mine.append((ent, tries, {"pc": pc, "profile": name, "login": login}))
                 if len(mine) >= WEB_LAUNCH_PER_PC:
@@ -2377,8 +2408,10 @@ class Fleet:
             key = f"{slot['pc']}-{slot['n']}"
             loc = self._locate(slot, now)
             turn = self._turn(slot, now, loc["cur"])
+            g = next((g for g in self.f["groups"] if g["id"] == slot.get("group")), None) if slot.get("group") is not None else None
+            spare_login = g.get("spare") if g else None
             members = []
-            for m in slot["members"]:
+            for m in list(slot["members"]) + [spare_login]:          # the last one: the ENTRY's own SPARE CAR (None when it has none)
                 x = self._member(m, now)
                 if x:
                     a = self._acct(m) or {}
@@ -2398,7 +2431,12 @@ class Fleet:
             else:
                 entry = None
                 plan = [{"idx": i, "spare": False, "start": st, "end": en} for i, st, en in self._seat_windows(slot, lo, hi)]
-            seats.append({"key": key, "pc": slot["pc"], "n": slot["n"], "entry": entry, "members": members,
+            spare = members.pop()
+            why = None
+            tm = members[slot["members"].index(turn)] if turn in slot["members"] else spare if turn and turn == spare_login else None
+            if tm and not tm.get("online"):
+                why = self._launch_why(slot, turn, now)
+            seats.append({"key": key, "pc": slot["pc"], "n": slot["n"], "entry": entry, "members": members, "why": why, "spareCar": spare,
                           "turn": slot["members"].index(turn) if turn in slot["members"] else None, "spare": bool(turn and turn not in slot["members"]),
                           "next": loc.get("next"), "swap": self._swap_view(key, now), "plan": plan[:40]})
         return {"now": now, "v1": self._plan_on(now), "hasPlan": bool(self.v1plan and self.v1plan.get("blocks")), "seats": seats}
@@ -3671,7 +3709,7 @@ class Fleet:
         if LAUNCH_VIA_WEB:
             a = self.farm.s["accounts"].get(aid)
             slot, idx = self._find_member(a["name"]) if a else (None, None)
-            if reason == "off_shift" and slot is not None:
+            if reason == "off_shift" and slot is not None and not self.plan_mode:     # V1 mode: closes when V1's block ends
                 now = self._now()
                 key = f"{slot['pc']}-{slot['n']}"
                 ends = [e for i, _, e in self._seat_windows(slot, now - DAY, now + 1) if i == idx and e <= now]
