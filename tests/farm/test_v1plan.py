@@ -349,7 +349,7 @@ class Sim(T):
         why = lambda: next(s for s in fl.agent_view(t[0])["seats"] if s["entry"] == "E1")["why"]
         fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True, "profiles": []})
         fl.web_sync({"ask": True, "launchDone": [{"login": "car1@m.com", "ok": False, "why": "nocard"}]})
-        self.assertEqual(why(), "카드 못 찾음 'car1@m.com'")
+        self.assertEqual(why(), "카드 못 찾음 '1-1-B'")
         for code, text in (("offline", "LEAGUE 컴퓨터 꺼짐"), ("dry", "에이전트 '스케줄대로 출발' 꺼짐")):
             fl.web_sync({"ask": True, "launchDone": [{"login": "car1@m.com", "ok": False, "why": code}]})
             self.assertEqual(why(), text)
@@ -359,6 +359,21 @@ class Sim(T):
         t[0] += 31_000
         fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True, "profiles": []})
         self.assertEqual(why(), "넘겼는데 에이전트 답 없음")
+
+    def test_launch_uses_v1_racer_code(self):
+        """형 (2026-12-09): the agent looked for '2-1-B' or an e-mail while the card is named 1-2-B, V1's RACER code. In V1 mode
+        the card to press is always the CAR's V1 code (<LEAGUE>-<ENTRY>-A|B|C|S), not the login or the name it was created with."""
+        import fleet as F
+        self.sync.run_once()
+        fl, t = self.fl, [self.now + 2 * F.SPREAD_MAX_MS]
+        fl._now = lambda: t[0]
+        fl.f["roster"]["car1@m.com"]["profName"] = "2-1-B"            # created while the CAR was in another ENTRY
+        self.assertEqual(fl._card_name("car1@m.com"), "1-1-B")
+        res = fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True,
+                           "profiles": [{"name": "1-1-B", "email": "ca***@m.com"}, {"name": "2-1-B", "email": "zz***@m.com"}]})
+        got = [x for x in res.get("launch", []) + fl.web_sync({"ask": True})["launch"] if x["login"] == "car1@m.com"]
+        self.assertEqual([x["profile"] for x in got], ["1-1-B"])
+
 
 if __name__ == "__main__":
     unittest.main()

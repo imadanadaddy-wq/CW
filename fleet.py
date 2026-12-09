@@ -1588,9 +1588,26 @@ class Fleet:
         self._save()
         return {"ok": True, "halt": self.f["halt"]}
 
+    def _v1_code(self, login: str):
+        """V1's RACER code of this CAR now: "<LEAGUE>-<ENTRY>-A|B|C", or "-S" for the ENTRY's SPARE CAR (V1 mode only, else None).
+        It follows V1: when 형 binds a CAR into another ENTRY, its code changes with it."""
+        if not self.plan_mode:
+            return None
+        for g in self.f["groups"]:
+            if login in g["accounts"]:
+                return f"{self._gname(g)}-{chr(65 + g['accounts'].index(login))}"
+            if g.get("spare") == login:
+                return f"{self._gname(g)}-S"
+        return None
+
     def _card_name(self, login: str) -> str:
-        """The display name of this account's profile card on the Violet site (what the agent looks for / presses Launch on)."""
+        """The display name of this account's profile card on the Violet site (what the agent looks for / presses Launch on).
+        V1 mode: the card named with V1's RACER code (형, 2026-12-09: the cards carry V1's names, e.g. 1-2-B; never the login or
+        an old name). Else the card found for it before (an old name), the name it was created with, or the login."""
         ent = self.f["roster"].get(login) or {}
+        code = self._v1_code(login)
+        if code:
+            return code
         return ent.get("webName") or ent.get("profName") or login
 
     def _web_resolve(self, profs: list, complete: bool):
@@ -1610,7 +1627,11 @@ class Fleet:
                 by_bare.setdefault(bare_login(nm).lower(), []).append(p)
         out, claims, unsure = {}, {}, set()
         for login, ent in roster.items():
-            tiers = ([by_name.get(str(ent["profName"]).lower())] if ent.get("profName") else []) + [by_name.get(login.lower()), by_bare.get(login.lower())]
+            code = self._v1_code(login)
+            if code and by_name.get(code.lower()):                # V1 mode: the card named with V1's RACER code is this CAR's card
+                tiers = [by_name.get(code.lower())]
+            else:
+                tiers = ([by_name.get(str(ent["profName"]).lower())] if ent.get("profName") else []) + [by_name.get(login.lower()), by_bare.get(login.lower())]
             sure = []
             for t in tiers:
                 if t and len(t) == 1:
