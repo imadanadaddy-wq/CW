@@ -115,6 +115,32 @@ class T(unittest.TestCase):
         self.sync.run_once()
         self.assertEqual(fl._create_ops(1)[0]["login"], "car5@m.com")
 
+    def test_components_swap_is_fitted_for_entries_on_track(self):
+        """V1 swaps an ENTRY's COMPONENTS: for an ENTRY set to 출전 the hub puts the new one on its existing profiles (one at a time,
+        never on a running one), and tells V1 which CARs are still being fitted."""
+        import fleet as F
+        for e in self.data["entries"]:
+            e["register"] = True
+        self.sync.run_once()
+        fl, t = self.fl, [self.now]
+        fl._now = lambda: t[0]
+        for i in range(6):                                            # profiles exist already, carrying the old COMPONENTS
+            fl.f["roster"][f"car{i}@m.com"]["profileId"] = 100 + i
+        fl.f["proxies"] = [{"id": 1, "ip": "10.0.0.0", "port": 80}, {"id": 2, "ip": "10.0.0.1", "port": 80}]
+        fl.f["profiles"] = [{"id": 100 + i, "name": f"p{i}", "running": False, "proxyId": 1 if i < 3 else 2} for i in range(6)]
+        self.data["components"].append({"name": "10.0.0.9:80:u9:p9", "a": "10.0.0.9", "b": "80", "c": "u9", "d": "p9"})
+        self.data["entries"][0]["component"] = "10.0.0.9:80:u9:p9"
+        self.sync.run_once()
+        self.assertEqual(fl.v1_register_status(t[0])["fitting"], ["car0@m.com", "car1@m.com", "car2@m.com"])
+        self.assertEqual(fl._proxy_ops(2), [])                        # not LEAGUE 2's
+        t[0] += F.PROV_GAP_MAX_MS
+        op = fl._proxy_ops(1)[0]
+        self.assertEqual((op["op"], op["profile"], op["proxy"]["ip"]), ("proxy", 100, "10.0.0.9"))
+        self.data["entries"][0]["register"] = False                   # 출전 멈춤: nothing more is fitted
+        self.sync.run_once()
+        t[0] += F.PROV_GAP_MAX_MS + F.LAUNCH_RETRY_MS
+        self.assertEqual(fl._proxy_ops(1), [])
+
     def test_turn_follows_v1(self):
         out = self.sync.run_once()
         self.assertEqual(out.get("plan"), 7, out)

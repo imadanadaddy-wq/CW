@@ -2907,7 +2907,8 @@ class Fleet:
                     stuck.append(login)
                 else:
                     wait += 1
-        return {"cars": sorted(done), "stuck": sorted(stuck), "left": wait, "hour": len([t for t in p["times"] if now - t < 3_600_000]),
+        fitting = sorted(l for l in done if (self.f["roster"].get(l) or {}).get("proxyFix"))   # COMPONENTS swapped in V1, not on yet
+        return {"cars": sorted(done), "stuck": sorted(stuck), "left": wait, "fitting": fitting, "hour": len([t for t in p["times"] if now - t < 3_600_000]),
                 "max": PROV_PER_HOUR}
 
     def _v1_prov_row(self, now: int) -> dict:
@@ -2982,6 +2983,13 @@ class Fleet:
         p, now = self.f["prov"], self._now()
         pa = self.f.get("pxApply") or {}
         on = (p.get("armed") and p["pc"] == pc) or (pa.get("on") and pa.get("pc") == pc)
+        regs = None
+        if self.plan_mode:          # V1 mode: an ENTRY set to 출전 in V1 keeps its COMPONENTS on its profiles (V1 swapped it -> fitted here)
+            regs = {l for g in self.f["groups"] if g.get("register") and g["bundle"] == pc for l in g["accounts"]}
+            on = bool(regs)
+            if on and now - (p.get("v1marked") or 0) > 60_000:
+                p["v1marked"] = now
+                self._mark_pxfix()
         if self.f["halt"]["on"] or not on or not self.sec or not self.sec.ready:
             return []
         if pa.get("on") and pa.get("pc") == pc and now - (pa.get("marked") or 0) > 60_000:
@@ -2997,7 +3005,7 @@ class Fleet:
         have = set(labels.values())
         for login, ent in self.f["roster"].items():
             label = ent.get("proxyFix")
-            if not label:
+            if not label or (regs is not None and login not in regs):
                 continue
             prof = profs.get(ent.get("profileId"))
             if label != ent.get("proxy") or self._px_blocked(label) or label not in self.f["proxyPool"]:
