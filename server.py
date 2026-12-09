@@ -52,7 +52,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from farm import FarmStore
-from fleet import Fleet
+from fleet import Fleet, status_sig
 from market import Market
 from secrets_store import SecretStore
 from typist import Typists
@@ -672,15 +672,16 @@ def main() -> None:
     def status_loop():
         # One line a minute: V1's schedule here or not, and what every game was told last and why (fleet.status_line). Read in
         # the Railway log when a RACER did not run: the reason is there, not only in the agent window at that moment.
-        last = None
+        last, shown = None, 0.0
         while True:
             time.sleep(60)
             try:
                 with farm._lock:
                     line = fleet.status_line(farm._now())
-                if line != last or int(time.time()) % 600 < 60:    # unchanged: once per 10 minutes
+                sig = status_sig(line)
+                if sig != last or time.time() - shown >= 600:      # unchanged (its clocks aside): once per 10 minutes
                     print(line[:3000], flush=True)
-                    last = line
+                    last, shown = sig, time.time()
             except Exception as exc:           # never let the status line take the thread down
                 print(f"status: {type(exc).__name__}: {str(exc)[:120]}", flush=True)
     threading.Thread(target=status_loop, daemon=True).start()
