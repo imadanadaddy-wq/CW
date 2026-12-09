@@ -1,9 +1,5 @@
 {
   "_help": "허브(HERV DASH)가 게임 이름을 V1 이름으로 바꾸는 표. 허브가 보관하고, 허브가 바꿔서 V1에 보내요. 왼쪽(게임 이름)은 그대로 두고 오른쪽(V1 화면 이름)만 바꾸면 돼요. 저장 후 재배포하면 바로 써요.",
-  "roles": {
-    "worker": "RACER",
-    "tower": "TOWER"
-  },
   "states": {
     "NEW": "NEWBIE",
     "WAIT": "READY",

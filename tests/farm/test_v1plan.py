@@ -41,6 +41,36 @@ class T(unittest.TestCase):
     def slot_of(self, login):
         return self.fl._find_member(login)[0]
 
+    def test_hub_decides_nothing_in_v1_mode(self):
+        """Owner, 2026-12-08: the hub's own safety checks are on hold. A hold, a ban mark, an ERROR account or a quarantined proxy of
+        the hub's own must not take an ENTRY off its track turn; only V1 does that (by taking the ENTRY out of its LEAGUE)."""
+        self.sync.run_once()
+        fl = self.fl
+        on_turn = lambda: fl._scheduled("car1@m.com")[2] is not None
+        self.assertTrue(on_turn())
+        g = next(g for g in fl.f["groups"] if "car1@m.com" in g["accounts"])
+        g["hold"] = {"t": self.now, "by": None, "proxy": g["proxy"], "why": "refused"}
+        fl.f["roster"]["car0@m.com"].update(bad=True, badSrc="web", banKind="perma")
+        fl.f["proxyQ"][g["proxy"]] = {"t": self.now, "until": self.now + 7 * 24 * H, "by": "car0@m.com", "group": "1-1"}
+        fl._after_groups()
+        self.assertEqual(fl._group_state(g), "ok")
+        self.assertTrue(on_turn())
+        # an agent report that shows a ban: passed on as it is, and nothing of the hub's own chain (hold / quarantine / delete queue)
+        sent = []
+        fl.on_ban = sent.extend
+        fl.f["proxyQ"].clear(); g.pop("hold"); fl.f["roster"]["car0@m.com"].pop("bad")
+        fl.f["roster"]["car2@m.com"]["profName"] = "card-c2"
+        fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True,
+                     "profiles": [{"name": "card-c2", "banned": True, "ban": "Perma ban"}]})
+        self.assertEqual([x["car"] for x in sent], ["car2@m.com"])
+        self.assertEqual(fl.f["proxyQ"], {}); self.assertEqual(fl.f["delQ"], {}); self.assertFalse(g.get("hold"))
+        self.assertTrue(on_turn())
+        # V1 takes the ENTRY out -> its cars leave
+        self.data = dict(self.good, entries=[e for e in self.good["entries"] if e["name"] != "E1"])
+        self.data["schedule"] = {"blocks": [b for b in self.good["schedule"]["blocks"] if b["entry"] != "E1"]}
+        self.sync.run_once()
+        self.assertFalse(on_turn())
+
     def test_turn_follows_v1(self):
         out = self.sync.run_once()
         self.assertEqual(out.get("plan"), 7, out)

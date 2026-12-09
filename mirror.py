@@ -24,9 +24,11 @@ naming.json "fault" by kind, default 고장; the site's ban text is never sent),
 Realtime (owner, 2026-12-08): sent every MIRROR_EVERY_S (default 1) seconds, gzip. A game's row goes only when something in it
 changed (the time aside), and at least every RESEND_S so V1 still sees it alive.
 
-Proxies are COMPONENTS on the other side: a row names its account's proxy (ip:port) and group, and the proxy list itself
-(ip:port:user:password from the secret store) goes along in the same POST as "components" whenever it changed. The account
-passwords and this server's tokens are never sent.
+V1 words only (owner, 2026-12-08: V1 talks about car racing, nothing else): a row goes out with V1's own field names - missions
+(how many are done), league_no (LEAGUE = where the RACER runs = the old PC number), entry (league-slot), component (the COMPONENTS'
+A:B) and points (one number). The map, the channel, the meso split and the job never leave the hub. The tower's own row is not sent:
+the tower works between the hub and the Lua only. V1 is where CAR / COMPONENTS / ENTRY are made: the hub's proxy list is never
+pushed to V1 (it came from V1). The account passwords and this server's tokens are never sent.
 """
 from __future__ import annotations
 
@@ -57,7 +59,7 @@ def points(naming: dict, meso, items_meso) -> dict:
     w = w if isinstance(w, (int, float)) and not isinstance(w, bool) and w >= 0 else 1
     pm = int((_num(meso) or 0) // per)
     pi = int((_num(items_meso) or 0) * w // per)
-    return {"points": pm + pi, "points_meso": pm, "points_items": pi}
+    return {"points": pm + pi}
 
 
 def mission_ids(m: dict) -> list:
@@ -84,6 +86,7 @@ def raw_of(body: dict) -> dict:
 
 
 BAN_WORD = re.compile(r"ban|밴", re.I)    # never goes to V1 (owner: V1 only knows 고장)
+ACTIVITY = {"leveling": "running"}        # the activity code as V1 gets it (idle / running / resting)
 CODES = {"BANNED": "BROKEN"}               # raw state codes renamed before they leave the hub (naming.json "codes" adds to this)
 FAULT = "고장"
 
@@ -115,31 +118,14 @@ def _num(v):
     return v if isinstance(v, (int, float)) and not isinstance(v, bool) else None
 
 
-def components_from(fleet) -> list:
-    """The proxy pool as COMPONENTS: [{"a": ip, "b": port, "c": user, "d": password}]. A proxy without a stored login is left out
-    (a COMPONENTS needs all four parts)."""
-    sec = getattr(fleet, "sec", None)
-    if fleet is None or not sec or not sec.ready:
-        return []
-    labels = list(dict.fromkeys(list(fleet.f.get("proxyPool") or []) + [g.get("proxy") for g in fleet.f.get("groups") or [] if g.get("proxy")]))
-    out = []
-    for label in labels:
-        cred = sec.proxy_credentials(label) or {}
-        ip, _, port = str(label).rpartition(":")
-        if ip and port and cred.get("user") and cred.get("pw"):
-            out.append({"a": ip, "b": port, "c": cred["user"], "d": cred["pw"]})
-    return out
-
-
 def where_of(fleet, login: str | None) -> dict:
-    """The account's proxy (ip:port) and group (bundle-n) in the fleet, for the row."""
+    """The account's proxy (ip:port: V1 finds its COMPONENTS by it) and group (bundle-n = V1's league-slot) in the fleet, for the row."""
     if fleet is None or not login:
         return {}
     ent = (fleet.f.get("roster") or {}).get(login) or {}
     g = next((g for g in fleet.f.get("groups") or [] if login in (g.get("accounts") or [])), None)
     return {"proxy": ent.get("proxyFix") or ent.get("proxy") or (g or {}).get("proxy") or None,
-            "group": f"{g['bundle']}-{g['n']}" if g else None,
-            "groupAccounts": list(g.get("accounts") or []) if g else None}
+            "group": f"{g['bundle']}-{g['n']}" if g else None}
 
 
 def _label(naming: dict, group: str, key):
@@ -169,16 +155,16 @@ def trait(naming: dict, cls) -> str | None:
 def rename(naming: dict, row: dict) -> dict:
     """A row from row_for, renamed with naming.json, in the shape V1 stores (snake_case, *_label, level_to)."""
     return {
-        "name": row["name"], "role": row["role"], "role_label": _label(naming, "roles", row["role"]), "t": row.get("t"),
+        "name": row["name"], "t": row.get("t"),
         "level": row.get("level"), "level_to": level_to(naming, row) if row.get("level") is not None else None,
         "trait": trait(naming, row.get("cls")) if row.get("level") is not None else None,
         "state": code(naming, row.get("state")), "state_label": _label(naming, "states", row.get("state")),
-        "activity": row.get("activity"), "activity_label": _label(naming, "activity", row.get("activity")),
+        "activity": ACTIVITY.get(row.get("activity"), row.get("activity")), "activity_label": _label(naming, "activity", row.get("activity")),
         "stage": row.get("stage"), "stage_label": _label(naming, "stages", row.get("stage")),
-        "run": row.get("run"), "run_main": bool(row.get("runMain")), "runs": row.get("runs"), "quests": row.get("quests"),
-        "ch": row.get("ch"), "map": row.get("map"), "map_name": row.get("mapName"), "pc": row.get("pc"),
+        "run": row.get("run"), "run_main": bool(row.get("runMain")), "runs": row.get("runs"), "missions": row.get("quests"),
+        "league_no": row.get("pc"),
         **points(naming, row.get("meso"), row.get("itemsMeso")),
-        "proxy": row.get("proxy"), "group": row.get("group"), "group_cars": row.get("groupAccounts"),
+        "component": row.get("proxy"), "entry": row.get("group"),
         "x": passed(naming, row),
     }
 
@@ -230,8 +216,6 @@ class Mirror:
         self.naming: dict | None = None           # the hub's naming.json (NAMING_FILE)
         self._naming_at = 0.0
         self._pending: dict[str, dict] = {}
-        self._components: list | None = None      # to send with the next POST (only when the list changed)
-        self._components_sig: str | None = None
         self._last_sent: dict[str, tuple] = {}    # name -> (row without its time, when sent): unchanged rows wait up to RESEND_S
         self._faults: list = []                   # the agent's ban signals, sent with the next POST as 고장 ("faults"; V1 does 반려 / REPAIR)
         self.on_missions = None                   # naming.json "missions" changed: (ids) -> farm runQuests (server.py)
@@ -257,20 +241,12 @@ class Mirror:
         return bool(self.url)
 
     def note(self, row: dict | None) -> None:
-        if not self.on or not row:
+        if not self.on or not row or row.get("role") == "tower":     # the tower's row stays in the hub
             return
         with self._lock:
             self._pending[row["name"]] = row
             while len(self._pending) > MAX_PENDING:
                 self._pending.pop(next(iter(self._pending)))
-
-    def note_components(self, comps: list) -> None:
-        if not self.on or not comps:
-            return
-        sig = json.dumps(comps, sort_keys=True)
-        with self._lock:
-            if sig != self._components_sig:
-                self._components_sig, self._components = sig, comps
 
     def note_faults(self, signals: list) -> None:
         if not self.on or not signals:
@@ -317,7 +293,6 @@ class Mirror:
             return False
         with self._lock:
             rows, self._pending = list(self._pending.values()), {}
-            comps, self._components = self._components, None
             faults, self._faults = self._faults, []
         now = time.time()
         out, sigs = [], {}
@@ -329,11 +304,9 @@ class Mirror:
                 continue                     # nothing new in this game since the last send
             out.append(row)
             sigs[row["name"]] = sig
-        if not out and comps is None and not faults:
+        if not out and not faults:
             return True
         body = {"rows": out}
-        if comps is not None:
-            body["components"] = comps
         if faults:
             body["faults"] = [fault(self.naming, x) for x in faults]
         try:
@@ -353,8 +326,6 @@ class Mirror:
             with self._lock:
                 for r in rows:               # keep them for the next try, unless a newer row came meanwhile
                     self._pending.setdefault(r["name"], r)
-                if comps is not None and self._components is None:
-                    self._components = comps
                 self._faults = (faults + self._faults)[-500:]   # a 고장 is never dropped: sent again with the next try
             return False
 
