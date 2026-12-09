@@ -327,7 +327,7 @@ class Sim(T):
         fl, t = self.fl, [self.now]
         fl._now = lambda: t[0]
         why = lambda: next(s for s in fl.agent_view(t[0])["seats"] if s["entry"] == "E1")["why"]
-        self.assertEqual(why(), "에이전트 못 읽음")
+        self.assertEqual(why(), "에이전트 꺼짐 · 연결 없음")
         fl._boot = t[0]                                               # the hub just started: no spreading delay in V1 mode
         self.assertEqual(fl._launch_at("car1@m.com", self.slot_of("car1@m.com"), t[0] - 5), t[0] - 5)
         fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True, "profiles": []})
@@ -339,6 +339,32 @@ class Sim(T):
             fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True, "profiles": []})
             fl.web_sync({"ask": True, "launchDone": [{"login": "car1@m.com", "ok": True}]})
         self.assertEqual(why(), "3번 눌렀는데 안 켜짐 · 2분마다 다시")
+
+    def test_agent_view_says_why_the_agent_shows_nothing(self):
+        """Today "에이전트 못 읽음" stood for hours with nothing to tell why. Now it says which: the agent is closed, its Violet
+        login is gone (it says so itself), its reads fail, or the LEAGUE's computer is off / not on the site under its number."""
+        import fleet as F
+        self.sync.run_once()
+        fl, t = self.fl, [self.now]
+        fl._now = lambda: t[0]
+        why = lambda: next(s for s in fl.agent_view(t[0])["seats"] if s["entry"] == "E1")["why"]
+        fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True, "profiles": []})
+        t[0] += F.WEB_ALIVE_MS + 60_000
+        self.assertEqual(why(), "에이전트 꺼짐 · 연결 없음 (4분째)")
+        self.assertEqual(fl.web_sync({"ask": True, "noTasks": True, "note": "login"}), {"ok": True})     # nothing handed out
+        self.assertEqual(why(), "Violet 로그인 풀림 · 에이전트 창에서 다시 로그인 (4분째)")
+        self.assertIn('"note": "login"', fl.status_line(t[0]))
+        fl.web_sync({"ask": True, "noTasks": True, "note": "read_fail", "msg": "Timeout 30000ms exceeded"})
+        self.assertEqual(why(), "에이전트가 Violet 화면을 못 읽음: Timeout 30000ms exceeded (4분째)")
+        fl.web_sync({"computers": [{"name": "PC1", "online": True}, {"name": "2", "online": True}], "complete": True, "profiles": []})
+        self.assertEqual(why(), "Violet에 컴퓨터 '1'가 없어요 (컴퓨터 이름 = LEAGUE 번호) · 있는 이름: PC1")
+        fl.web_sync({"computers": [{"name": "1", "online": False}], "complete": True, "profiles": []})
+        self.assertEqual(why(), "LEAGUE 1 컴퓨터 꺼짐 (Violet)")
+        t[0] += 60_000
+        fl.web_sync({"ask": True})                                    # it still talks, but no full read for 4 minutes
+        t[0] += F.WEB_ALIVE_MS
+        fl.web_sync({"ask": True})
+        self.assertEqual(why(), "에이전트가 Violet 컴퓨터 목록을 못 읽음 (4분째)")
 
     def test_agent_view_counts_only_real_presses(self):
         """형 (2026-12-09): "9번 눌러도 안 켜졌다는데 누른 것 같지 않아". The hub counted its hand-outs as presses. Now the agent says
