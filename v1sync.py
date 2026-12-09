@@ -53,7 +53,7 @@ def translate(data: dict) -> dict:
     """V1's /api/all -> {"accounts": [{id, pw}], "proxies": [{ip, port, user, pw}], "groups": [{bundle, n, accounts, proxy}]}."""
     cars = [c for c in data.get("cars") or [] if isinstance(c, dict) and _s(c.get("name"), 120)]
     comps = {_s(p.get("name")): p for p in data.get("components") or [] if isinstance(p, dict)}
-    leagues = {_s(l.get("name")): l for l in data.get("leagues") or [] if isinstance(l, dict)}
+    leagues = {_s(l.get("name")): {"no": l.get("no")} for l in data.get("leagues") or [] if isinstance(l, dict)}   # only the number is kept
     accounts = [{"id": _s(c["name"], 120), "pw": _s(c.get("secret")) or None} for c in cars]
     proxies = []
     for p in comps.values():
@@ -67,7 +67,7 @@ def translate(data: dict) -> dict:
             continue
         lg = leagues.get(_s(e.get("league")))
         try:
-            bundle, n = int(lg.get("no") or lg.get("name")), int(e.get("slot"))
+            bundle, n = int(lg.get("no")), int(e.get("slot"))     # LEAGUE: its number only, never its name (owner, 2026-12-08)
         except (AttributeError, TypeError, ValueError):
             continue
         members = [_s(x, 120) for x in e.get("cars") or []]

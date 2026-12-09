@@ -849,6 +849,12 @@ class Fleet:
         self._auto_refill()
         groups = {g["id"]: g for g in self.f["groups"]}
         alive = {gid for gid, g in groups.items() if self._group_state(g) == "ok"}
+        if self.f.get("leagueSeats"):       # V1: LEAGUE = the old PC. ENTRY (league N, slot s) plays in seat s of PC N, nowhere else
+            at = {(g["bundle"], g["n"]): g for g in groups.values() if g["id"] in alive}
+            for slot in self._ordered_slots():
+                g = at.get((slot["pc"], slot["n"]))
+                slot["group"], slot["members"] = (g["id"], list(g["accounts"])) if g else (None, [None] * PER_SLOT)
+            return
         used = set()
         for slot in self._ordered_slots():
             gid = slot.get("group")
@@ -2695,6 +2701,16 @@ class Fleet:
         if self.f.get("autoRefill"):                  # V1 decides the members: HERV DASH must not refill seats on its own
             self.f["autoRefill"] = False
             changed.append("autoRefill off")
+        seats = {}                                    # LEAGUE number = PC number; its seats = its highest ENTRY slot
+        for g in self.f["groups"]:
+            seats[g["bundle"]] = max(seats.get(g["bundle"], 0), g["n"])
+        if not self.f.get("leagueSeats"):
+            self.f["leagueSeats"] = True
+            changed.append("LEAGUE = PC")
+        for pc, n in sorted(seats.items()):
+            if 1 <= pc <= 999 and self.f["pcs"].get(str(pc), {}).get("sessions") != n:
+                self.ensure_pc(pc, min(n, 100))
+                changed.append(f"LEAGUE {pc}: {n}")
         if changed:
             self.f["groupMode"] = self.f["groupsUsed"] = True
             self._audit("V1 동기화: " + ", ".join(dict.fromkeys(changed))[:300])
