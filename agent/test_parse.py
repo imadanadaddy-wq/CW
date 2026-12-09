@@ -119,3 +119,17 @@ with sync_playwright() as p:
         assert not ok and err.startswith("proxy:") and v.card_proxy(pg, "1-1-B") == "9.9.9.9:10", err
     b.close()
 print("OK: proxy edit on a named card (native select and custom list), unknown card and unknown proxy refused")
+
+# 형 (2026-12-09): 1-1-A and 1-1-S were pressed, 1-2-A never. With its neighbours running (they show Stop, no Launch), the climb from
+# 1-2-A's Launch went past its own card up to the whole list, whose first line is another name: "no card". A card holds one e-mail.
+card = lambda n, btn: f'<div class=card><div><div>{n}</div><div>ab***@x.com</div></div><div>1.2.3.4:80</div>{btn}</div>'
+with sync_playwright() as p:
+    b = p.chromium.launch(); pg = b.new_page()
+    pg.set_content('<h2>Profiles</h2><div class=grid>' + card("1-1-A", "<button>Stop</button>") + card("1-1-S", "<button>Stop</button>")
+                   + card("1-2-A", "<button>Launch</button>") + card("1-2-B", "<button>Stop</button>") + '</div>')
+    assert pg.evaluate(v.JS_CLICK_LAUNCH, [v.LAUNCH, "1-2-A", False]) == "pressed"
+    assert pg.evaluate(v.JS_CLICK_LAUNCH, [v.LAUNCH, "1-1-A", False]) == "nocard"
+    names = [v.parse_profile(c["text"])["name"] for c in pg.evaluate(v.JS_PROFILE_CARDS, v.LAUNCH)]
+    assert "1-2-A" in names, names
+    b.close()
+print("OK: the only stopped card among running ones is found (its own card, not the whole list)")

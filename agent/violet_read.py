@@ -39,11 +39,13 @@ ACTION_WORDS = {"Launch", "실행", "Edit", "수정", "Delete", "삭제"}
 # Also returns the card's link to a computer page (…/?computer=ID) when it has one.
 JS_CARDS = """(labels) => {
   const sel = 'button, a, [role=button]';
+  // a profile card holds one masked e-mail: never climb into a parent that holds two (running neighbours show no Launch)
+  const mails = (x) => ((x.innerText || '').match(/[^\\s]*\\*{2,}@[^\\s]*/g) || []).length;
   // a link wrapping a button counts once: only the innermost element carrying the label is a "button"
   const isBtn = (x) => labels.includes((x.innerText || '').trim()) && ![...x.querySelectorAll(sel)].some((y) => labels.includes((y.innerText || '').trim()));
   return [...document.querySelectorAll(sel)].filter(isBtn).map((b) => {
     let el = b;
-    while (el.parentElement && [...el.parentElement.querySelectorAll(sel)].filter(isBtn).length === 1) el = el.parentElement;
+    while (el.parentElement && [...el.parentElement.querySelectorAll(sel)].filter(isBtn).length === 1 && mails(el.parentElement) <= 1) el = el.parentElement;
     const a = b.closest('a[href*="computer="]') || el.querySelector('a[href*="computer="]');
     return { text: el.innerText, href: a ? a.href : '' };
   });
@@ -52,10 +54,12 @@ JS_CARDS = """(labels) => {
 # too. Cards without a Launch button (a profile that is running right now, or a game with no path set) are caught this way.
 JS_PROFILE_CARDS = """(labels) => {
   const sel = 'button, a, [role=button]';
+  // a profile card holds one masked e-mail: never climb into a parent that holds two (running neighbours show no Launch)
+  const mails = (x) => ((x.innerText || '').match(/[^\\s]*\\*{2,}@[^\\s]*/g) || []).length;
   const isBtn = (x) => labels.includes((x.innerText || '').trim()) && ![...x.querySelectorAll(sel)].some((y) => labels.includes((y.innerText || '').trim()));
   const cards = [...document.querySelectorAll(sel)].filter(isBtn).map((b) => {
     let el = b;
-    while (el.parentElement && [...el.parentElement.querySelectorAll(sel)].filter(isBtn).length === 1) el = el.parentElement;
+    while (el.parentElement && [...el.parentElement.querySelectorAll(sel)].filter(isBtn).length === 1 && mails(el.parentElement) <= 1) el = el.parentElement;
     return el;
   });
   const all = new Set(cards);
@@ -230,12 +234,14 @@ LAUNCH_GAP_S = 1.5   # between two Launch presses on one computer page
 JS_CLICK_LAUNCH = """([labels, name, press]) => {
   // the Launch button on the card of profile `name` (its first line). press=false only looks. Returns "pressed" | "disabled" | "nocard".
   const sel = 'button, a, [role=button]';
+  // a profile card holds one masked e-mail: never climb into a parent that holds two (running neighbours show no Launch)
+  const mails = (x) => ((x.innerText || '').match(/[^\\s]*\\*{2,}@[^\\s]*/g) || []).length;
   const isBtn = (x) => labels.includes((x.innerText || '').trim()) && ![...x.querySelectorAll(sel)].some((y) => labels.includes((y.innerText || '').trim()));
   for (const b of [...document.querySelectorAll(sel)].filter(isBtn)) {
     let el = b;
-    while (el.parentElement && [...el.parentElement.querySelectorAll(sel)].filter(isBtn).length === 1) el = el.parentElement;
-    const first = (el.innerText || '').split('\\n').map((x) => x.trim()).filter(Boolean)[0] || '';
-    if (first !== name) continue;
+    while (el.parentElement && [...el.parentElement.querySelectorAll(sel)].filter(isBtn).length === 1 && mails(el.parentElement) <= 1) el = el.parentElement;
+    const ls = (el.innerText || '').split('\\n').map((x) => x.trim()).filter(Boolean), ix = ls.findIndex((x) => /\\*{2,}@/.test(x));
+    if (ls[0] !== name && !(ix > 0 && ls[ix - 1] === name)) continue;     // its name: the first line, or the line before its e-mail
     if (b.disabled || b.getAttribute('aria-disabled') === 'true') return 'disabled';
     if (!press) return 'pressed';
     // the whole pointer sequence, not only click(): some buttons start on pointerdown/mousedown and ignore a bare click
@@ -259,14 +265,16 @@ PROXY_WORDS = ["Proxy", "프록시"]
 JS_CLICK_IN_CARD = """([labels, name, words]) => {
   // the card of profile `name` (its first line), then the button in it whose text (or aria-label / title) is one of `words`
   const sel = 'button, a, [role=button]';
+  // a profile card holds one masked e-mail: never climb into a parent that holds two (running neighbours show no Launch)
+  const mails = (x) => ((x.innerText || '').match(/[^\\s]*\\*{2,}@[^\\s]*/g) || []).length;
   const says = (x) => [(x.innerText || '').trim(), (x.getAttribute('aria-label') || '').trim(), (x.getAttribute('title') || '').trim()];
   const isBtn = (x) => says(x).some((t) => labels.includes(t)) && ![...x.querySelectorAll(sel)].some((y) => says(y).some((t) => labels.includes(t)));
   const cards = [];
   for (const b of [...document.querySelectorAll(sel)].filter(isBtn)) {
     let el = b;
-    while (el.parentElement && [...el.parentElement.querySelectorAll(sel)].filter(isBtn).length === 1) el = el.parentElement;
-    const first = (el.innerText || '').split('\\n').map((x) => x.trim()).filter(Boolean)[0] || '';
-    if (first === name) cards.push(el);
+    while (el.parentElement && [...el.parentElement.querySelectorAll(sel)].filter(isBtn).length === 1 && mails(el.parentElement) <= 1) el = el.parentElement;
+    const ls = (el.innerText || '').split('\\n').map((x) => x.trim()).filter(Boolean), ix = ls.findIndex((x) => /\\*{2,}@/.test(x));
+    if (ls[0] === name || (ix > 0 && ls[ix - 1] === name)) cards.push(el);
   }
   if (cards.length !== 1) return cards.length ? 'many' : 'nocard';
   const btn = [...cards[0].querySelectorAll(sel)].find((x) => words.includes((x.innerText || '').trim()) || words.includes((x.getAttribute('aria-label') || '').trim()) || words.includes((x.getAttribute('title') || '').trim()));
