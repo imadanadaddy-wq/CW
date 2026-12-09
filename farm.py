@@ -416,6 +416,9 @@ class FarmStore:
         a["fails"] += 1
         a["note"] = msg
         a["activity"] = "idle"
+        if getattr(self, "errors_on_hold", False):      # V1 mode: the hub decides nothing; it says what went wrong and tries again
+            self._log("warn", f"{msg} (fail {a['fails']} · V1 모드: 멈추지 않고 다시 해요)", a["id"])
+            return
         if hard or a["fails"] >= self.s["settings"]["maxFails"]:
             a["state"] = "ERROR"
             self._log("error", f"{msg} -> ERROR (excluded until RESET)", a["id"])

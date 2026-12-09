@@ -2504,6 +2504,10 @@ class Fleet:
             return None
         up = stage.upper()
         text = next((t for k, t in self.STEPS if k in up), stage[:20])
+        ok = a.get("state") is None or (a.get("enabled", True) and a.get("state") in ("NEW", "ON") and not a.get("runDone"))
+        if not ok and not (a.get("state") == "WAIT" and a.get("charName")):     # the hub has nothing for it: say why
+            st = {"NEW": "NEWBIE", "WAIT": "READY", "ON": "CHALLENGE WEEK", "COMPLETE": "FINAL DAY", "ERROR": "PIT STOP", "BANNED": "고장"}
+            text += f" · 허브: {st.get(a.get('state'), a.get('state'))}" + (" 끝남" if a.get("runDone") else "") + ("" if a.get("enabled", True) else " 꺼짐")
         name = a.get("name")
         last = next((e for e in reversed(self.farm.s.get("events") or []) if e.get("account") == name and name), None)
         if last and now - int(last.get("t") or 0) < 3 * 60_000:
@@ -3707,6 +3711,13 @@ class Fleet:
         a = farm.s["accounts"].get(aid)
         if not a:
             return {"action": "idle", "reason": "unknown_account"}
+        farm.errors_on_hold = plan
+        if plan and (a["state"] == "ERROR" or not a["enabled"]):
+            # V1 mode: an ERROR / switched-off mark of the hub's own never keeps a RACER waiting at character select (it said
+            # "idle" for ever while V1 showed it on its turn). It carries on where it was: a run in progress, else NEWBIE.
+            back = "ON" if (a.get("run") or a.get("runs") or a.get("mainChar")) else "NEW"
+            farm._log("warn", f"V1 모드: 허브의 멈춤 표시({a['state']}{'' if a['enabled'] else ', 꺼짐'} · {a.get('note') or '-'})를 풀고 이어서 해요", aid)
+            a.update(state=back if a["state"] == "ERROR" else a["state"], enabled=True, fails=0, note="")
         if not self._runnable(a) and not plan:
             a["activity"] = "idle"
             return self._leave(aid, pc, reason="error" if a.get("state") == "ERROR" else "off")
@@ -3741,6 +3752,10 @@ class Fleet:
             if a["activity"] != "resting" or abs((a["restUntil"] or 0) - end) > 60_000:
                 a.update(activity="resting", restUntil=end, restMinutes=round((end - now) / 60_000))
             return farm._rest_cmd(a)
+        key = (aid, "nothing")
+        if now - self._leave_logged.get(key, -10 ** 15) >= 10 * 60_000:
+            self._leave_logged[key] = now
+            farm._log("warn", f"할 일 없음: {a['state']}{' · 끝난 기량' if a.get('runDone') else ''}{' · 기량 없음' if not a.get('charName') else ''}", aid)
         return {"action": "idle", "reason": "waiting"}
 
     def _web_running(self, login, now=None) -> bool:
