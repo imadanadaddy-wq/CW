@@ -563,6 +563,17 @@ def summarize(dump):
         print(f"컴퓨터 {c['name']}: {'온라인' if c['online'] else '오프라인'}  프로필 {len(ps)}개" + (f"/{exp}" if exp is not None else "") + f"  밴 {sum(1 for x in ps if x['banned'])}개{warn}")
 
 
+def tell(server, token, note, msg=""):
+    """Tell the hub why nothing is read now ("login": the Violet login is gone, "read_fail": reading the site failed). It hands
+    out no work for it (noTasks). Best effort: a hub that cannot be reached is not an error here."""
+    if not server:
+        return
+    try:
+        push(server, token, {"ask": True, "noTasks": True, "note": note, "msg": msg})
+    except Exception:
+        pass
+
+
 def nap(a, token, page):
     """Wait a.loop seconds, but look at the dashboard every 5 s: a "refresh now" press ends the wait early, and a forced
     "launch now" press is carried out at once."""
@@ -650,6 +661,7 @@ def main():
                     print(time.strftime("%H:%M:%S"), "읽기 실패:", str(exc).splitlines()[0][:200])
                     if not (a.server and a.loop):
                         raise
+                    tell(a.server, token, "read_fail", str(exc).splitlines()[0][:120])   # the hub shows why nothing starts
                     time.sleep(a.loop)
                     continue
                 if not dump["computers"] and not logged_in(page) and hidden and not a.headless:
@@ -662,9 +674,10 @@ def main():
                         print("로그인이 확인되지 않아 종료합니다."); ctx.close(); return 1
                     continue
                 if not dump["computers"] and not logged_in(page):
-                    print(time.strftime("%H:%M:%S"), "Violet 로그인이 풀린 것 같아요. 창을 숨기지 않고 다시 켜서 로그인해 주세요. (아무것도 보내지 않음)")
+                    print(time.strftime("%H:%M:%S"), "Violet 로그인이 풀린 것 같아요. 창을 숨기지 않고 다시 켜서 로그인해 주세요. (허브에는 이유만 알림)")
                     if not (a.server and a.loop):
                         break
+                    tell(a.server, token, "login")             # 현황: "Violet 로그인 풀림" instead of only "not read"
                     time.sleep(max(a.loop, 30))
                     continue
                 with open(a.out, "w", encoding="utf-8") as f:

@@ -37,6 +37,8 @@ SIGMA_MS = HOUR                  # typical day-to-day change of a block length
 PEAK_MS = int(2.5 * HOUR)        # no block deviates more than this from 8 h
 GAP_MAX_MS = 15 * 60_000
 WEB_ALIVE_MS = 180_000           # the browser agent reports about once a minute
+AGENT_NOTES = {"login": "Violet 로그인 풀림 · 에이전트 창에서 다시 로그인",   # what the agent may say about itself (web_sync note)
+               "read_fail": "에이전트가 Violet 화면을 못 읽음"}
 ALIVE_MS = 30_000                # a client counts as alive if it reported within this time
 LAUNCH_RETRY_MS = 120_000
 SPREAD_MIN_MS = 3_000            # load spreading (Violet rate limits: 5 requests at once, then 1 per second): every seat's
@@ -1723,6 +1725,13 @@ class Fleet:
         (and un-marks it again, if the mark came from here)."""
         now = self._now()
         self.f["webSeen"] = now
+        if body.get("note") in AGENT_NOTES:
+            # the agent says why it cannot read the site (its Violet login is gone, reading keeps failing): shown in 현황 and
+            # the log line instead of only "not read". It asks for no work then (noTasks): nothing is handed out to it.
+            self.f["webNote"] = {"t": now, "kind": body["note"], "msg": str(body.get("msg") or "")[:120]}
+            if body.get("noTasks"):
+                self._save()
+                return {"ok": True}
         done = self._web_px_done(body.get("pxDone"), now) + self._web_launch_done(body.get("launchDone"), now)
         if body.get("ask"):                                 # the agent's 5-second look: anything urgent?
             # forced presses first, then the schedule's own launches that are due now (not only with the next full read, which
@@ -1736,6 +1745,13 @@ class Fleet:
         for k in [k for k, v in self.f["issued"].items() if now - v.get("t", 0) > ISSUED_KEEP_MS]:
             del self.f["issued"][k]
         comps = body.get("computers") if isinstance(body.get("computers"), list) else []
+        if comps:                                           # a real read of the site (its computer list): what 현황 tells apart
+            self.f["webFull"] = now
+            self.f.pop("webNote", None)
+            self.f["webComps"] = {str(int(n)): bool(c.get("online")) for c in comps[:200] if isinstance(c, dict)
+                                  for n in [str(c.get("name") or "").strip()] if n.isdigit() and 1 <= int(n) <= 999}
+            self.f["webOther"] = sorted({str(c.get("name") or "").strip()[:30] for c in comps[:200] if isinstance(c, dict)}
+                                        - set(self.f["webComps"]) - {""})[:10]     # computers not named by a LEAGUE number
         for c in comps[:200]:
             name = str(c.get("name") or "").strip() if isinstance(c, dict) else ""
             if not name.isdigit() or not 1 <= int(name) <= 999:
@@ -2006,7 +2022,7 @@ class Fleet:
         if self._halted():
             return "전체 멈춤"
         if not (info.get("web") and now - info["web"] < WEB_ALIVE_MS):
-            return "에이전트 못 읽음"
+            return self._agent_why(key, now)
         run = self._web_run(now)
         if self._web_hold(slot, login, run) or self._ctl_hold(slot, login, now):
             return "앞 RACER 들어오는 중"
@@ -2030,6 +2046,29 @@ class Fleet:
         if rec:
             return "출발 넘김"
         return "곧 출발"
+
+    def _agent_note(self, now: int):
+        """What the agent said about itself in the last 3 minutes ("login" / "read_fail"), or None."""
+        note = self.f.get("webNote") or {}
+        return note.get("kind") if note and now - note["t"] < WEB_ALIVE_MS and note.get("kind") in AGENT_NOTES else None
+
+    def _agent_why(self, key: str, now: int) -> str:
+        """Why the agent has not shown LEAGUE `key`'s computer online lately: the agent is not talking at all, it talks but its
+        Violet login is gone or its reads fail, or it reads fine and that computer is off / not on the site under its number."""
+        seen, full, note = self.f.get("webSeen"), self.f.get("webFull"), self.f.get("webNote") or {}
+        mins = lambda t: f" ({max(1, (now - t) // 60_000)}분째)" if t else ""
+        if not seen or now - seen >= WEB_ALIVE_MS:
+            return "에이전트 꺼짐 · 연결 없음" + mins(seen)
+        if note and now - note["t"] < WEB_ALIVE_MS:
+            return (AGENT_NOTES[note["kind"]] + (f": {note['msg'][:40]}" if note.get("msg") and note["kind"] == "read_fail" else "")
+                    + mins(full))
+        if not full or now - full >= WEB_ALIVE_MS:
+            return "에이전트가 Violet 컴퓨터 목록을 못 읽음" + mins(full)
+        comps = self.f.get("webComps") or {}
+        if key not in comps:
+            other = self.f.get("webOther") or []
+            return f"Violet에 컴퓨터 '{key}'가 없어요 (컴퓨터 이름 = LEAGUE 번호)" + (f" · 있는 이름: {', '.join(other[:3])}" if other else "")
+        return f"LEAGUE {key} 컴퓨터 꺼짐 (Violet)"
 
     def _web_hold(self, slot: dict, login: str, run: dict) -> bool:
         """Another account of this seat is still shown active on the site: a session runs one client at a time."""
@@ -2568,7 +2607,13 @@ class Fleet:
                 login = (self.farm.s["accounts"].get(aid) or {}).get("name")
                 show[k].append(f"{self._v1_code(login) or login or aid} {c.get('why') or ''}".strip())
         plan = self.v1plan
-        out = {"v1": None if not self.plan_mode else ("ok" if self._plan_known(now) else "NO SCHEDULE"),
+        age = lambda t: None if not t else round((now - t) / 1000)
+        note = self.f.get("webNote") or {}
+        agent = {"talk": age(self.f.get("webSeen")), "read": age(self.f.get("webFull")),
+                 "on": sorted((k for k, v in (self.f.get("webComps") or {}).items() if v), key=int)}
+        if note and now - note["t"] < WEB_ALIVE_MS:
+            agent["note"] = note["kind"]
+        out = {"agent": agent, "v1": None if not self.plan_mode else ("ok" if self._plan_known(now) else "NO SCHEDULE"),
                "blocks": len(plan["blocks"]) if plan else 0,
                "v1Answer": None if not self.v1_answer_at else round((now - self.v1_answer_at) / 1000),
                "goals": len(self.v1goals), "games": counts}
@@ -3490,7 +3535,9 @@ class Fleet:
               [{"k": "halt", "ok": not f["halt"]["on"], "text": "전체 정지 아님" if not f["halt"]["on"] else "전체 정지 중이에요"}]),
             {"k": "tower", "ok": tower_on and tctl >= EXTRA_CTL,
              "text": "타워 켜짐 · 스크립트 최신" if tower_on and tctl >= EXTRA_CTL else "타워가 꺼져 있어요" if not tower_on else "타워 스크립트가 옛 버전이에요 (v0.7.2로 교체)"},
-            {"k": "agent", "ok": agent == "on", "text": "웹 에이전트 연결됨" if agent == "on" else "웹 에이전트가 꺼져 있어요 (세션을 켤 수 없어요)"},
+            {"k": "agent", "ok": agent == "on" and not self._agent_note(now),
+             "text": (AGENT_NOTES[self._agent_note(now)] if self._agent_note(now) else "웹 에이전트 연결됨") if agent == "on"
+             else "웹 에이전트가 꺼져 있어요 (세션을 켤 수 없어요)"},
             {"k": "groups", "ok": bool(groups), "text": f"그룹 {len(groups)}개" if groups else "그룹이 없어요"},
             {"k": "seats", "ok": bool(groups) and seats >= len(groups),
              "text": f"세션 {seats}개 ≥ 그룹 {len(groups)}개" if seats >= len(groups) else f"세션이 모자라요: 세션 {seats}개 < 그룹 {len(groups)}개 (스케줄 › PC · 세션)"},
