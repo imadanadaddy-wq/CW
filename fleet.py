@@ -2358,6 +2358,34 @@ class Fleet:
         return {"login": sw["login"], "idx": sl["members"].index(sw["login"]) if sl and sw["login"] in sl["members"] else None,
                 "left": sw["until"] - now}
 
+    def agent_view(self, now: int) -> dict:
+        """The agent window's 현황 / RACER 전환 tabs: every ENTRY seat with its RACERs, who runs now, and V1's blocks of that ENTRY from
+        1 h ago to 24 h ahead (own plan when V1 is off). Shows the state only."""
+        seats = []
+        for slot in self._ordered_slots():
+            if not any(slot["members"]):
+                continue
+            key = f"{slot['pc']}-{slot['n']}"
+            loc = self._locate(slot, now)
+            turn = self._turn(slot, now, loc["cur"])
+            members = []
+            for m in slot["members"]:
+                x = self._member(m, now)
+                members.append({k: x.get(k) for k in ("login", "level", "online", "state")} if x else None)
+            lo, hi = now - HOUR, now + DAY
+            if self._plan_on(now):
+                entry = self._plan_entry(slot)
+                plan = [{"idx": slot["members"].index(b["car"]) if b["car"] in slot["members"] else None, "spare": b["spare"],
+                         "start": b["start"], "end": b["end"]}
+                        for b in (self.v1plan or {}).get("blocks") or [] if entry and b["entry"] == entry and b["end"] > lo and b["start"] < hi]
+            else:
+                entry = None
+                plan = [{"idx": i, "spare": False, "start": st, "end": en} for i, st, en in self._seat_windows(slot, lo, hi)]
+            seats.append({"key": key, "pc": slot["pc"], "n": slot["n"], "entry": entry, "members": members,
+                          "turn": slot["members"].index(turn) if turn in slot["members"] else None, "spare": bool(turn and turn not in slot["members"]),
+                          "next": loc.get("next"), "swap": self._swap_view(key, now), "plan": plan[:40]})
+        return {"now": now, "v1": self._plan_on(now), "hasPlan": bool(self.v1plan and self.v1plan.get("blocks")), "seats": seats}
+
     def _fast_view(self, key: str, now: int):
         fs = self._fast(key, now)
         return {"min": fs["ms"] // 60_000, "left": fs["until"] - now, "only": bool(fs.get("only"))} if fs else None

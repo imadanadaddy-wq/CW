@@ -249,6 +249,19 @@ class Sim(T):
         fl.swap_set({"seat": seat, "off": True})                        # ended early
         self.assertTrue(turn("car1@m.com"))
 
+    def test_agent_view(self):
+        """The agent window's 현황: each ENTRY with its RACERs, who runs now and V1's blocks of that ENTRY (state only)."""
+        self.sync.run_once()
+        v = self.fl.agent_view(self.now)
+        self.assertTrue(v["v1"]); self.assertTrue(v["hasPlan"])
+        e1 = next(s for s in v["seats"] if s["entry"] == "E1")
+        self.assertEqual(e1["turn"], 1)
+        self.assertEqual([m["login"] for m in e1["members"]], ["car0@m.com", "car1@m.com", "car2@m.com"])
+        self.assertEqual(sorted(b["idx"] for b in e1["plan"]), [0, 1])        # car2's block ended 4 h ago: not shown
+        e2 = next(s for s in v["seats"] if s["entry"] == "E2")
+        self.assertTrue(e2["spare"]); self.assertIsNone(e2["turn"])
+        self.assertTrue(any(b["spare"] for b in e2["plan"]))
+
 
 if __name__ == "__main__":
     unittest.main()
