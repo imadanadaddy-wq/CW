@@ -224,8 +224,15 @@ class FarmStore:
         self.s["events"].append({"t": self._now(), "level": level, "msg": msg, "account": acct["name"] if acct else None})
         if level in ("warn", "error") and getattr(self, "echo", False):
             # also in the server log (server.py sets echo): the event list lives only in the hub's state, and a day that went
-            # wrong is read afterwards from the log. The callers already say each thing once per 10-30 minutes.
-            print(f"farm {level}: {acct['name'] if acct else '-'} {msg}"[:400], flush=True)
+            # wrong is read afterwards from the log. The same line of the same CAR at most once per 10 minutes (a worker repeats
+            # its error every 15 s).
+            seen = self.__dict__.setdefault("_echoed", {})
+            key, now = (acct["name"] if acct else "-", "".join("#" if ch.isdigit() else ch for ch in msg[:80])), self._now()
+            if now - seen.get(key, -10 ** 15) >= 10 * 60_000:
+                if len(seen) > 5000:
+                    seen.clear()
+                seen[key] = now
+                print(f"farm {level}: {key[0]} {msg}"[:400], flush=True)
         if len(self.s["events"]) > MAX_EVENTS:
             del self.s["events"][: len(self.s["events"]) - MAX_EVENTS]
 
