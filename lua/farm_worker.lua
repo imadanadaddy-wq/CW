@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Worker",
-    version = "0.10.4",
+    version = "0.10.5",
     author = "VXNQR",
     description = "Farm session: creates the character, levels, reports to the dashboard, follows its commands (gather, close, switch).",
     load = true,
@@ -906,12 +906,17 @@ end
 ---------------------------------------------------------------- typing the character name key by key (0.10.4)
 -- At the start of every character creation the script asks the server for a typist (POST /api/fleet/typist, typists.json =
 -- 난수.json: 300 recorded typists; the same account always gets the same one) and types the name with that typist's timing
--- (key gaps, hold times, rollover, the odd typo fixed with Backspace). TYPE_NAME = "keys" types; anything else pastes the name
--- (set_text) as before. Names with anything but letters and digits are pasted. If the typed text does not come out right
--- TYPE_MAX_TRIES times in a row, every later name is pasted (st.type_broken). No server reply: DEFAULT_TYPIST is used.
+-- (key gaps, hold times, the odd typo fixed with Backspace). TYPE_NAME = "keys" types; anything else pastes the name
+-- (set_text) as before. Names with anything but letters and digits are pasted. No server reply: DEFAULT_TYPIST is used.
+-- 0.10.5: each key goes to the name box with Violet's control:press_key(vk) (docs.violet.cx/game_ui: "presses and releases a
+-- virtual-key code"), one key per typist key-down, instead of raw WM_KEYDOWN/WM_CHAR through call_wndproc (those did not reach
+-- the box, so after TYPE_MAX_TRIES the script switched to pasting for good). Capitals: Shift is held with core.input.hold_key /
+-- release_key around the key. A wrong result is cleared and typed again (up to TYPE_MAX_TRIES per name); only then is that one
+-- name pasted. Typing is never switched off for later names.
 local TYPE_NAME      = "keys"   -- "keys": type the name key by key with the rules; "paste": old set_text
 local TYPE_TYPOS     = true     -- make (and fix with Backspace) typos at the typist's own rate
-local TYPE_MAX_TRIES = 2        -- typing that leaves a wrong text this many times in a row -> paste from then on
+local TYPE_MAX_TRIES = 3        -- tries to type one name right; after that only this name is pasted
+local TYPE_KEY_WAY   = "control" -- "control": box:press_key(vk) (Violet SDK, recommended); "wndproc": old WM_KEYDOWN/WM_CHAR
 local TYPIST_PATH    = "/typist" -- under API (/api/fleet or /api/farm)
 local TYPIST_WAIT_MS = 6000     -- how long the name step waits for the server's typist before using DEFAULT_TYPIST
 local TYPIST_FIELDS  = { "base_iki", "hold", "hold_cv", "roll", "typo", "iki_cv", "pause_p", "pause_ms", "left", "right", "alt", "rep" }
@@ -1126,15 +1131,48 @@ local function key_msg(ch, down)
         pcall(core.input.call_wndproc, 0x0101, vk, lp + 0xC0000000)          -- WM_KEYUP
     end
 end
+-- Violet SDK way: one key tap into the box (control:press_key); Shift held with core.input.hold_key while a capital goes in
+local function shift_hold(down)
+    if not core.input then return end
+    if down then
+        if core.input.hold_key then pcall(core.input.hold_key, 0x10) end
+        if core.input.call_wndproc then pcall(core.input.call_wndproc, 0x0100, 0x10, 0x002A0001) end   -- WM_KEYDOWN VK_SHIFT
+    else
+        if core.input.release_key then pcall(core.input.release_key, 0x10) end
+        if core.input.call_wndproc then pcall(core.input.call_wndproc, 0x0101, 0x10, 0xC02A0001) end   -- WM_KEYUP VK_SHIFT
+    end
+end
+local function key_vk(ch)
+    if ch == "BS" then return 0x08 end
+    if ch == "SHIFT" then return 0x10 end
+    return string.byte(string.upper(ch))     -- 'A'..'Z' = 0x41..0x5A, '0'..'9' = 0x30..0x39
+end
+local function key_send(ty, box, e)
+    if TYPE_KEY_WAY ~= "control" then key_msg(e.ch, e.down); return end
+    if e.ch == "SHIFT" then shift_hold(e.down); return end
+    if not e.down then return end           -- press_key is a whole tap: key-ups need nothing
+    local ok, done, err = pcall(function() return box:press_key(key_vk(e.ch)) end)
+    if not (ok and done) then
+        ty.key_err = (ty.key_err or 0) + 1
+        log_once("type_key", "name box refused a key: " .. tostring(ok and err or done), 10000)
+    end
+end
 local function typing_release(ty)
     if not ty or not ty.held then return end
-    for ch in pairs(ty.held) do key_msg(ch, false) end
+    if TYPE_KEY_WAY == "control" then
+        if ty.held.SHIFT then shift_hold(false) end
+    else
+        for ch in pairs(ty.held) do key_msg(ch, false) end
+    end
     ty.held = {}
 end
 -- start typing `text` into the edit control `box`; returns the typing state or nil (then paste)
 local function typing_start(cmd, box, text, t)
-    if TYPE_NAME ~= "keys" or st.type_broken or not typable(text) then return nil end
-    if not (core.input and core.input.call_wndproc) then return nil end
+    if TYPE_NAME ~= "keys" or not typable(text) or not box then return nil end
+    if TYPE_KEY_WAY == "control" then
+        local okm, m = pcall(function() return box.press_key end)
+        if not (okm and m) then return nil end
+    elseif not (core.input and core.input.call_wndproc) then return nil end
     local p = pick_typist(cmd)
     local ev, keys = plan_timeline(text, p)
     pcall(function() return box:set_text("") end)
@@ -1147,11 +1185,11 @@ local function typing_start(cmd, box, text, t)
     return { text = text, ev = ev, i = 1, t0 = t, held = {} }
 end
 -- send what is due; returns true when every event has been sent
-local function typing_step(ty, t)
+local function typing_step(ty, t, box)
     local el = t - ty.t0
     while ty.ev[ty.i] and ty.ev[ty.i].at <= el do
         local e = ty.ev[ty.i]
-        key_msg(e.ch, e.down)
+        key_send(ty, box, e)
         ty.held[e.ch] = e.down or nil
         ty.i = ty.i + 1
     end
@@ -1468,28 +1506,31 @@ local function click_create(cmd, step, n)
         cc.from_server = srv ~= nil and not cc.refused[string.lower(srv)]
         local want = cc.from_server and srv or gen_name(cc.tries > 2)
         cc.want = want
+        cc.type_tries = 1
         cc.ty = typing_start(cmd, have[5000], want, t)   -- typed key by key (phase "typing"); nil = pasted below
         if cc.ty then cc.phase, cc.t = "typing", t; return end
+        log("create: name " .. tostring(want) .. " cannot be typed key by key -> pasted")
         local okt, done = pcall(function() return have[5000]:set_text(want) end)
         if not (okt and done) then log_once("cc_name", "the name box refused the text", 10000) end
         submit_name(cc, have, want, t)
         return
     end
     if cc.phase == "typing" then
-        if not typing_step(cc.ty, t) then return end
-        if not cc.ok_at then cc.ok_at = t + 150 + lognorm(450, 0.5); return end   -- a short look at the name before OK
+        if not typing_step(cc.ty, t, have[5000]) then return end
+        if not cc.ok_at then cc.ok_at = t + 150 + lognorm(450, 0.5); return end   -- a short look at the name before OK (keys land meanwhile)
         if t < cc.ok_at then return end
         local want = cc.want
         local okg, got = pcall(function() return have[5000]:get_text() end)
-        if okg and got == want then
-            st.type_fails = 0
-        else
-            st.type_fails = (st.type_fails or 0) + 1
-            log("create: typed text came out as " .. tostring(okg and got) .. ", wanted " .. tostring(want) .. " -> pasted instead")
-            if st.type_fails >= TYPE_MAX_TRIES and not st.type_broken then
-                st.type_broken = true
-                log_once("type_broken", "typing keys does not reach the name box: names are pasted (set_text) from now on", 60000)
+        if not (okg and got == want) then
+            typing_release(cc.ty)
+            cc.type_tries = (cc.type_tries or 1) + 1
+            if cc.type_tries <= TYPE_MAX_TRIES then        -- clear the box and type the same name again
+                log("create: typed text came out as " .. tostring(okg and got) .. ", wanted " .. tostring(want) .. " -> typing again (" .. tostring(cc.type_tries) .. "/" .. tostring(TYPE_MAX_TRIES) .. ")")
+                cc.ok_at = nil
+                cc.ty = typing_start(cmd, have[5000], want, t)
+                if cc.ty then cc.t = t; return end
             end
+            log("create: typing " .. tostring(want) .. " did not come out right " .. tostring(TYPE_MAX_TRIES) .. " times -> this name is pasted")
             pcall(function() return have[5000]:set_text(want) end)
         end
         submit_name(cc, have, want, t)
