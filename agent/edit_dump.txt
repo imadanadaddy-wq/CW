@@ -22,3 +22,15 @@ None
 home (1.2.3.4:80)
 5.6.7.8:81
 SaveCancel
+--- 2026-12-09 08:40:49 1-1-B -> 4.4.4.4:4: proxy:nooption
+Proxy
+None
+1.2.3.4:80
+Save
+--- 2026-12-09 08:41:19 1-1-B -> 4.4.4.4:4: proxy:nooption
+Name
+ProxyNone
+None
+home (1.2.3.4:80)
+5.6.7.8:81
+SaveCancel

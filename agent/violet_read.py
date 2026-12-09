@@ -205,7 +205,9 @@ def open_computer(page, base, comp, index):
         goto(page, base); time.sleep(2)
         # a DOM click, not Playwright's mouse click: a minimized window draws nothing, so the mouse click waits forever for the page to "settle"
         page.locator(", ".join(f"button:text-is('{w}'), a:text-is('{w}')" for w in OPEN)).nth(index).evaluate("e => e.click()")
-    page.wait_for_selector(", ".join(f"button:text-is('{w}'), a:text-is('{w}')" for w in LAUNCH), timeout=25000)
+    # the profile cards are there: a Launch button, or a card's masked e-mail (when every RACER on the page runs, none shows Launch)
+    page.wait_for_function("""(labels) => [...document.querySelectorAll('button, a, [role=button]')].some((x) => labels.includes((x.innerText || '').trim()))
+                              || /\\*{2,}@/.test(document.body.innerText || '')""", arg=LAUNCH, timeout=25000)
     settle(page)
     time.sleep(1)
 
