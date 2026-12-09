@@ -26,6 +26,38 @@ class T(unittest.TestCase):
         self.assertEqual(kicked, [["E1"]])
         self.assertTrue(m.flush()); self.assertEqual(len(sent), 1)    # sent once
 
+    def test_a_fault_v1_took_is_not_sent_again_when_it_refused_the_rows(self):
+        """H1 /api/feed takes the 고장 signals first, on their own, and answers 400 {"ok": false, "repairs"} when only the rows
+        were wrong. The signal is done then: sent again it would put a CAR 형 has fixed back in REPAIR. The rows wait a moment."""
+        import io, urllib.error
+        sent, kicked, mode = [], [], ["refuse"]
+        def post(url, body):
+            sent.append(body)
+            if mode[0] == "refuse":
+                raise urllib.error.HTTPError(url, 400, "Bad Request", {}, io.BytesIO(json.dumps({"ok": False, "error": "x", "repairs": ["E1"]}).encode()))
+            if mode[0] == "down":
+                raise urllib.error.HTTPError(url, 502, "Bad Gateway", {}, io.BytesIO(b"<html>"))
+            return {"ok": True}
+        m = Mirror("http://h1", "", 999, post=post, get=get)
+        m.on_repair = kicked.append
+        m.note({"name": "c1", "role": "worker", "level": 5, "state": "ON"})
+        m.note_faults([{"car": "c1", "t": 1, "kind": "perma"}])
+        self.assertFalse(m.flush())
+        self.assertEqual((kicked, len(sent[0]["faults"])), ([["E1"]], 1))
+        mode[0] = "ok"
+        m.note_faults([])
+        self.assertTrue(m.flush())                                    # the rows wait (30 s), and the 고장 is not sent again
+        self.assertEqual(len(sent), 1)
+        m._rows_hold = 0
+        self.assertTrue(m.flush())
+        self.assertEqual((len(sent), sent[1]["rows"][0]["name"], sent[1].get("faults")), (2, "c1", None))
+        mode[0] = "down"                                              # V1 not reached (502 from the way there): kept
+        m.note_faults([{"car": "c2", "t": 2, "kind": "perma"}])
+        self.assertFalse(m.flush())
+        mode[0] = "ok"
+        self.assertTrue(m.flush())
+        self.assertEqual(sent[-1]["faults"][0]["car"], "c2")
+
     def test_no_ban_word_reaches_v1(self):
         from mirror import fault
         nm = dict(NAMING, fault={"temp": "일시 고장", "perma": "밴됨"}, states={"BANNED": "BAN"}, **{"pass": ["banText", "note"]})

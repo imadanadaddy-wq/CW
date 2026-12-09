@@ -810,8 +810,12 @@ class GroupsFromProfiles(unittest.TestCase):
             fl._op_result(1, {"op": "proxy", "ok": False, "login": login0, "error": "failed"})
         self.assertEqual([x["profile"] for x in fl.web_sync({"ask": True})["proxy"]], ["p0"])   # the tower failed twice on it
         clock.t += 61_000                                                     # the tower went quiet
+        first = fl.web_sync({"ask": True})                                    # the 5 s look hands out due launches first (#157)
+        self.assertTrue(first["launch"]); self.assertEqual(first["proxy"], [])
+        launched = {x["profile"] for x in first["launch"]}
         tasks = fl.web_sync({"ask": True})["proxy"]
-        self.assertEqual(len(tasks), 3)                                       # a few per look
+        self.assertTrue(1 <= len(tasks) <= 3)                                 # a few per look
+        self.assertFalse(launched & {x["profile"] for x in tasks})            # a Launch just handed out: not its card's Edit form now
         self.assertNotIn("p5", [x["profile"] for x in tasks])                 # two cards with that name: never
         fl.f["forceLaunch"].append({"t": clock.t, "pc": 1, "profile": "p4", "login": "x"})
         r = fl.web_sync({"ask": True})
