@@ -461,7 +461,7 @@ class App:
             if s.get("spareCar"):                                     # the ENTRY has its own SPARE CAR
                 c.create_text(xl + 20, y + 19, text="+S", anchor="w", fill=LETTER["S"], font=(D, 9, "bold"))
             if turn is None:
-                sub, scol = "쉬는 중", MUTE
+                sub, scol = (s["why"], WARN) if s.get("why") else ("쉬는 중", MUTE)     # e.g. the hub has no V1 schedule
             else:
                 m = s.get("spareCar") if turn == "S" else s["members"][turn] if isinstance(turn, int) and turn < len(s["members"]) else None
                 on = bool(m and m.get("online"))

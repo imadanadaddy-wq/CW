@@ -204,5 +204,51 @@ def _attention_view_chain_and_webhook_routes(self):
 Http.test_5b_attention_view_chain_and_webhook_routes = _attention_view_chain_and_webhook_routes      # numbered: before the SIGTERM test ends the server
 
 
+class V1Mode(unittest.TestCase):
+    """V1 mode: the hub only relays. Its own controls (old dashboard) are refused; the games, the agent and the typist still get through."""
+    PORT = PORT + 1
+
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.mkdtemp()
+        env = dict(os.environ, MARKET_URL="", PROXYCHECK_HOST="127.0.0.1", PROXYCHECK_PORT=str(cls.PORT), PROXYCHECK_TOKEN=TOKEN,
+                   PROXYCHECK_DATA_DIR=cls.dir, V1_SYNC="1", MIRROR_URL="http://127.0.0.1:9", MIRROR_TOKEN="x")
+        env.pop("PORT", None); env.pop("FARM_UNLOCK_PATTERN", None)
+        cls.srv = subprocess.Popen([sys.executable, "server.py"], cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        for _ in range(80):
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{cls.PORT}/api/health", timeout=1); break
+            except Exception:
+                time.sleep(.1)
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.srv.poll() is None:
+            cls.srv.send_signal(signal.SIGTERM)
+            cls.srv.wait(timeout=10)
+
+    def post(self, path, body):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.PORT}{path}", data=json.dumps(body).encode(),
+                                     headers={"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_own_controls_are_refused_and_the_relay_stays_open(self):
+        for path, body in (("/api/fleet/halt", {"action": "halt"}), ("/api/fleet/hold", {"minutes": 60}), ("/api/fleet/mark", {"target": "accounts", "items": [], "bad": True}),
+                           ("/api/fleet/gather", {"action": "on"}), ("/api/fleet/group", {"action": "clear"}), ("/api/fleet/force", {"logins": ["a"]}),
+                           ("/api/fleet/import", {"accounts": []}), ("/api/farm/settings", {"targetLevel": 99}), ("/api/farm/account", {"id": "1", "action": "reset"})):
+            code, out = self.post(path, body)
+            self.assertEqual((code, out.get("error")), (409, "v1_mode"), path)
+        self.assertEqual(self.post("/api/farm/hello", {"current": 1, "accounts": [{"id": 1, "name": "a"}]}), (200, {"cmd": {"action": "idle", "reason": "v1_mode"}}))
+        code, out = self.post("/api/fleet/web", {"ask": True})
+        self.assertEqual((code, out.get("ok")), (200, True))
+        code, out = self.post("/api/fleet/hello", {"pc": 1, "role": "tower", "current": None, "profiles": [], "proxies": []})
+        self.assertEqual((code, "cmd" in out), (200, True))
+        self.assertEqual(self.post("/api/fleet/swap", {"seat": "9-9", "off": True})[1].get("error"), "no such entry")   # reaches the hub (형's test button)
+
+
 if __name__ == "__main__":
     unittest.main()

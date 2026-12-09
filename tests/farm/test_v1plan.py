@@ -410,5 +410,97 @@ class Sim(T):
         self.assertEqual(a["state"], "NEW")
 
 
+class Relay(T):
+    """형 (2026-12-09): the hub is only the switchboard between V1 and the Lua / the agent. Nothing of its own (a stop, a hold, a
+    mark, daily hours, a transfer command) may start, stop or keep a RACER in V1 mode, and without V1's schedule it decides nothing."""
+
+    def acct(self, login, pid, **kw):
+        import farm as FM
+        a = self.farm.s["accounts"].setdefault(str(pid), FM._new_account(str(pid), login))
+        self.fl.f["roster"][login]["profileId"] = pid
+        a.update(kw)
+        return a
+
+    def agent_on(self):
+        return self.fl.web_sync({"computers": [{"name": "1", "online": True}], "profiles": [], "complete": True})
+
+    def test_a_stop_left_from_before_stops_nothing(self):
+        self.sync.run_once()
+        fl = self.fl
+        fl.f["halt"] = {"on": True, "t": self.now, "reason": "old"}
+        self.acct("car1@m.com", 901)
+        self.assertIn("car1@m.com", [x["login"] for x in self.agent_on()["launch"]])               # its Launch is still handed out
+        self.assertEqual(fl._decide("901", 1)["action"], "level")                                     # and it is not told to close
+        self.assertNotIn("halt", [r["k"] for r in fl._preflight(self.now)])
+
+    def test_manual_hold_and_seat_only_test_do_nothing(self):
+        self.sync.run_once()
+        fl = self.fl
+        fl._hold_until = self.now + H                                    # 수동 시험 left on: off-turn games must still close
+        self.acct("car0@m.com", 900)
+        self.assertEqual(fl._decide("900", 1)["action"], "finish")
+        fl.f["fast"] = {"seat": "1-2", "ms": 600_000, "t0": self.now - 1, "until": self.now + H, "only": True}
+        self.assertIn("car1@m.com", [x["login"] for x in self.agent_on()["launch"]])               # seat 1-1 still starts
+
+    def test_no_schedule_means_no_decision(self):
+        fl = self.fl
+        self.sync.run_once()
+        a = self.acct("car0@m.com", 900, activity="leveling", charName="Abcd", needCreate=False)   # running, off its turn
+        fl.v1plan = None                                                 # the hub restarted: V1 not read yet
+        self.assertEqual(fl._decide("900", 1)["action"], "level")        # it is not closed: the hub does not know
+        b = self.acct("car2@m.com", 902)
+        self.assertEqual(fl._decide("902", 1), {"action": "idle", "reason": "no_v1"})              # and nothing new is started
+        self.assertEqual(self.agent_on()["launch"], [])
+        self.assertIn("V1 스케줄 못 받음", fl.agent_view(self.now)["seats"][0]["why"])
+        self.assertFalse(next(r for r in fl._preflight(self.now) if r["k"] == "plan_known")["ok"])
+        self.sync._etag = ""
+        self.sync.run_once()                                             # V1 is back: its schedule again
+        self.assertEqual(fl._decide("900", 1)["action"], "finish")
+        # the day of the last schedule is over and V1 cannot be read: unknown again (not "nobody's turn")
+        fl.v1plan["day"] -= 1
+        self.assertEqual(fl._decide("902", 1)["reason"], "no_v1")
+        fl.v1_seen(self.now)                                             # V1 answers "nothing changed": known again
+        self.assertEqual(fl._decide("900", 1)["action"], "finish")
+
+    def test_ready_runs_as_long_as_v1_says(self):
+        """No daily hours of the hub's own: a READY (WAIT here) RACER rests-runs to the end of V1's block."""
+        self.sync.run_once()
+        fl = self.fl
+        a = self.acct("car1@m.com", 901, state="WAIT", charName="Abcd", needCreate=False, waitSince=self.now - 5 * H,
+                      waitUntil=self.now + 60 * H, dayN=self.now // 86_400_000, dayMs=20 * H, dayDone=self.now // 86_400_000)
+        cmd = fl._decide("901", 1)
+        self.assertEqual((cmd["action"], cmd["runUntil"]), ("rest", self.now + H))
+
+    def test_hub_marks_do_not_keep_components_off(self):
+        self.sync.run_once()
+        fl = self.fl
+        fl.f["proxyQ"]["10.0.0.0:80"] = {"t": self.now, "until": self.now + 99 * H, "by": "x", "group": None}
+        fl.f["proxyBad"]["10.0.0.0:80"] = {"t": self.now}
+        self.assertFalse(fl._px_blocked("10.0.0.0:80"))
+
+    def test_gather_left_on_is_not_sent(self):
+        self.sync.run_once()
+        fl = self.fl
+        fl.f["gather"].update(on=True, channel=3, map=100000000, t=self.now - H)
+        cmd = {"action": "level", "charName": "Abcd"}
+        self.assertIs(fl._gather_cmd("901", cmd, {"ctl": 99, "stage": "FIELD"}), cmd)
+
+    def test_no_slot_does_not_end_a_racer(self):
+        self.sync.run_once()
+        a = self.acct("car1@m.com", 901)
+        self.fl._decide("901", 1)
+        self.fl.report({"pc": 1, "account": 901, "event": "error", "code": "no_slot", "msg": "no empty character slot"})
+        self.assertEqual(a["state"], "NEW")
+        self.assertIn("기량 자리", a["note"])
+
+    def test_entries_the_hub_cannot_take_are_said(self):
+        self.data["entries"].append({"name": "E9", "league": "1", "slot": 3, "cars": ["car6@m.com"], "component": "10.0.0.1:80:u1:p1"})
+        out = self.sync.run_once()
+        self.assertEqual((out["skipped"], out["skippedNames"]), (1, "E9"))
+        self.data["entries"][-1]["league"] = ""                          # in no LEAGUE (REPAIR): V1 does not want it run, nothing to say
+        self.sync._etag = ""
+        self.assertEqual(self.sync.run_once()["skipped"], 0)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -649,6 +649,12 @@ class FarmStore:
                 if body.get("code") == "bad_class":       # only a controller older than v0.6.0 passes the job to Violet's Auto Char as a class
                     a["note"] = "old controller script (needs v0.6.0)"
                     self._log("warn", "controller script is older than v0.6.0: it cannot create a Classic character. Replace farm_worker.lua", aid)
+                elif body.get("code") in SLOT_ERRORS and getattr(self, "errors_on_hold", False):
+                    # V1 mode: the hub does not end a RACER by itself (V1 says when it is FINAL DAY). Said once, shown in 현황.
+                    msg = "빈 기량 자리가 없어요 (새 기량을 만들 수 없음)"
+                    if a.get("note") != msg:
+                        self._log("warn", msg, aid)
+                    a["note"] = msg
                 elif body.get("code") in SLOT_ERRORS:
                     if a["state"] != "COMPLETE":
                         a.update(state="COMPLETE", activity="idle", runDone=False, run=None, fails=0, note="빈 캐릭터 슬롯이 없어요")
