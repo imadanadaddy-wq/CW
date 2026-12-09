@@ -161,7 +161,9 @@ class V1Sync:
             if sched is None:
                 raise ValueError("V1 sent no schedule: the last one is kept")
             with self.lock:                           # V1's PART schedule decides whose turn it is (fleet.set_v1plan)
-                self.fleet.set_v1plan(sched.get("blocks") or [], self.fleet._now(), sched.get("now"))
+                self.fleet.set_v1plan(sched.get("blocks") or [], self.fleet._now(), sched.get("now"), entries={
+                    _s(e.get("name"), 120): [_s(x, 120) for x in e.get("cars") or []]
+                    for e in data.get("entries") or [] if isinstance(e, dict) and _s(e.get("name"), 120)})
             out = dict(out, plan=len(self.fleet.v1plan["blocks"]), skipped=len(want["skipped"]), skippedNames=", ".join(want["skipped"][:8]))
             self._note_free(data)
             self._note_goals(data)
