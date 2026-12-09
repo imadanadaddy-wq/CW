@@ -2467,6 +2467,8 @@ class Fleet:
                     a = self._acct(m) or {}
                     run = a.get("run") or {}
                     x = {k: x.get(k) for k in ("login", "level", "online", "state")}
+                    if x.get("online"):
+                        x["where"] = self._entry_step(a, now)     # still getting in: which step (None once on the field)
                     if x.get("level") is not None:       # which 기량 the level counts for (naming.json levelTo) and the RACER 성격, never the job
                         from mirror import level_to, trait
                         row = {"state": a.get("state"), "run": run.get("n"), "runMain": bool(run.get("main"))}
@@ -2490,6 +2492,27 @@ class Fleet:
                           "turn": slot["members"].index(turn) if turn in slot["members"] else None, "spare": bool(turn and turn not in slot["members"]),
                           "next": loc.get("next"), "swap": self._swap_view(key, now), "plan": plan[:40]})
         return {"now": now, "v1": self._plan_on(now), "hasPlan": bool(self.v1plan and self.v1plan.get("blocks")), "seats": seats}
+
+    STEPS = (("CREATE", "기량 만드는 중"), ("CHAR", "기량 고르는 중"), ("CHANNEL", "채널 고르는 중"), ("WORLD", "WINDIA 고르는 중"),
+             ("SERVER", "WINDIA 고르는 중"), ("LOGIN", "LOGIN 화면"), ("LOAD", "켜지는 중"), ("INTRO", "켜지는 중"))
+
+    def _entry_step(self, a: dict, now: int):
+        """Where a running RACER is on its way in (Launch -> game -> LOGIN -> WINDIA -> 기량), from the stage its worker reports,
+        plus the worker's last line about it in the last 3 minutes. None once it is on the field. Shows only."""
+        stage = str(a.get("stage") or "")
+        if not stage or stage.upper() == "FIELD":
+            return None
+        up = stage.upper()
+        text = next((t for k, t in self.STEPS if k in up), stage[:20])
+        ok = a.get("state") is None or (a.get("enabled", True) and a.get("state") in ("NEW", "ON") and not a.get("runDone"))
+        if not ok and not (a.get("state") == "WAIT" and a.get("charName")):     # the hub has nothing for it: say why
+            st = {"NEW": "NEWBIE", "WAIT": "READY", "ON": "CHALLENGE WEEK", "COMPLETE": "FINAL DAY", "ERROR": "PIT STOP", "BANNED": "고장"}
+            text += f" · 허브: {st.get(a.get('state'), a.get('state'))}" + (" 끝남" if a.get("runDone") else "") + ("" if a.get("enabled", True) else " 꺼짐")
+        name = a.get("name")
+        last = next((e for e in reversed(self.farm.s.get("events") or []) if e.get("account") == name and name), None)
+        if last and now - int(last.get("t") or 0) < 3 * 60_000:
+            text += " · " + str(last.get("msg") or "")[:40]
+        return text
 
     def _fast_view(self, key: str, now: int):
         fs = self._fast(key, now)
@@ -3688,6 +3711,13 @@ class Fleet:
         a = farm.s["accounts"].get(aid)
         if not a:
             return {"action": "idle", "reason": "unknown_account"}
+        farm.errors_on_hold = plan
+        if plan and (a["state"] == "ERROR" or not a["enabled"]):
+            # V1 mode: an ERROR / switched-off mark of the hub's own never keeps a RACER waiting at character select (it said
+            # "idle" for ever while V1 showed it on its turn). It carries on where it was: a run in progress, else NEWBIE.
+            back = "ON" if (a.get("run") or a.get("runs") or a.get("mainChar")) else "NEW"
+            farm._log("warn", f"V1 모드: 허브의 멈춤 표시({a['state']}{'' if a['enabled'] else ', 꺼짐'} · {a.get('note') or '-'})를 풀고 이어서 해요", aid)
+            a.update(state=back if a["state"] == "ERROR" else a["state"], enabled=True, fails=0, note="")
         if not self._runnable(a) and not plan:
             a["activity"] = "idle"
             return self._leave(aid, pc, reason="error" if a.get("state") == "ERROR" else "off")
@@ -3722,6 +3752,10 @@ class Fleet:
             if a["activity"] != "resting" or abs((a["restUntil"] or 0) - end) > 60_000:
                 a.update(activity="resting", restUntil=end, restMinutes=round((end - now) / 60_000))
             return farm._rest_cmd(a)
+        key = (aid, "nothing")
+        if now - self._leave_logged.get(key, -10 ** 15) >= 10 * 60_000:
+            self._leave_logged[key] = now
+            farm._log("warn", f"할 일 없음: {a['state']}{' · 끝난 기량' if a.get('runDone') else ''}{' · 기량 없음' if not a.get('charName') else ''}", aid)
         return {"action": "idle", "reason": "waiting"}
 
     def _web_running(self, login, now=None) -> bool:

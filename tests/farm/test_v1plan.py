@@ -375,5 +375,40 @@ class Sim(T):
         self.assertEqual([x["profile"] for x in got], ["1-1-B"])
 
 
+    def test_agent_view_shows_the_step_in(self):
+        """형 (2026-12-09): getting in through the worker (LOGIN -> WINDIA -> 기량) is not smooth. 현황 shows where a running RACER is."""
+        self.sync.run_once()
+        fl = self.fl
+        a = self.farm.s["accounts"].setdefault("900", {"id": "900", "name": "1-1-B"})
+        fl.f["roster"]["car1@m.com"]["profileId"] = 900
+        a.update(lastSeen=self.now, stage="LOGIN")
+        self.farm.s["events"].append({"t": self.now, "level": "info", "msg": "login button clicked", "account": "1-1-B"})
+        where = lambda: next(m for s in fl.agent_view(self.now)["seats"] if s["entry"] == "E1" for m in s["members"] if m and m["login"] == "car1@m.com").get("where")
+        self.assertEqual(where(), "LOGIN 화면 · login button clicked")
+        a["stage"] = "CHARACTER_SELECT"
+        self.assertTrue(where().startswith("기량 고르는 중"))
+        a["stage"] = "FIELD"
+        self.assertIsNone(where())
+
+
+    def test_error_mark_never_keeps_a_racer_waiting(self):
+        """형 (2026-12-09): 1-1-B got in up to character select (0 characters) and the hub said "idle" for ever while V1 had it on
+        its turn. A hub ERROR / switched-off mark is on hold in V1 mode: the RACER carries on (creates its 기량), and new failures
+        do not mark it ERROR again."""
+        self.sync.run_once()
+        fl = self.fl
+        a = self.farm.s["accounts"].setdefault("900", {"id": "900", "name": "car1@m.com"})
+        import farm as FM
+        a.update({k: v for k, v in FM._new_account("900", "car1@m.com").items() if k not in a})
+        fl.f["roster"]["car1@m.com"]["profileId"] = 900
+        a.update(state="ERROR", note="create failed", fails=3, enabled=False)
+        cmd = fl._decide("900", 1)
+        self.assertEqual((cmd["action"], cmd.get("needCreate")), ("level", True))
+        self.assertEqual((a["state"], a["enabled"]), ("NEW", True))
+        for _ in range(5):
+            self.farm._set_error(a, "create failed", False)
+        self.assertEqual(a["state"], "NEW")
+
+
 if __name__ == "__main__":
     unittest.main()
