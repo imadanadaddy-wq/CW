@@ -1675,7 +1675,7 @@ class Fleet:
         (and un-marks it again, if the mark came from here)."""
         now = self._now()
         self.f["webSeen"] = now
-        done = self._web_px_done(body.get("pxDone"), now)
+        done = self._web_px_done(body.get("pxDone"), now) + self._web_launch_done(body.get("launchDone"), now)
         if body.get("ask"):                                 # the agent's 5-second look: anything urgent?
             # forced presses first, then the schedule's own launches that are due now (not only with the next full read, which
             # can be a minute or more away); each is handed out once and not again within LAUNCH_RETRY_MS, as in the full report
@@ -1725,7 +1725,7 @@ class Fleet:
                     ent.pop("webName", None)
                 if self._card_name(login) in run:
                     ent.setdefault("webSince", now)
-                    ent.pop("webTry", None)
+                    ent.pop("webTry", None); ent.pop("webPress", None); ent.pop("webRes", None)
                 else:
                     ent.pop("webSince", None)
         marked = cleared = 0
@@ -1803,6 +1803,27 @@ class Fleet:
             if len(out) >= WEB_PX_MAX:
                 break
         return out
+
+    LAUNCH_MISS = {"nocard": "카드 못 찾음", "offline": "LEAGUE 컴퓨터 꺼짐", "dry": "에이전트 '스케줄대로 출발' 꺼짐",
+                   "disabled": "Launch 버튼 잠김", "noeffect": "눌렀는데 안 켜짐", "error": "누르다 실패"}
+
+    def _web_launch_done(self, items, now: int) -> int:
+        """What the agent really did with each Launch handed to it: [{"login", "ok", "why"}]. ok = the button was pressed;
+        why = nocard | disabled | noeffect (pressed, the card still offers Launch a few seconds later) | offline | dry | error. Only real presses count as presses (the hub's own count of
+        hand-outs, webTry, only paces the retries)."""
+        n = 0
+        for it in (items if isinstance(items, list) else [])[:50]:
+            if not isinstance(it, dict):
+                continue
+            ent = self.f["roster"].get(str(it.get("login") or "")[:120])
+            if ent is None:
+                continue
+            n += 1
+            ok = bool(it.get("ok"))
+            ent["webRes"] = {"t": now, "ok": ok, "why": "" if ok else str(it.get("why") or "error")[:20]}
+            if ok:
+                ent["webPress"] = int(ent.get("webPress") or 0) + 1
+        return n
 
     def _web_px_done(self, items, now: int) -> int:
         """The agent's results: [{"login", "proxy", "ok", "error"}]. ok = the card showed the proxy after saving."""
@@ -1944,11 +1965,19 @@ class Fleet:
             return f"시간차 {max(1, (at - now) // 1000)}초"
         ent = self.f["roster"].get(login) or {}
         rec = self.f["issued"].get("w:" + login)
-        tries = int(ent.get("webTry") or 0)
-        if rec and tries >= WEB_TRY_ALERT:
-            return f"{tries}번 눌러도 안 켜짐 · 2분마다 다시" if self.plan_mode else f"{tries}번 눌러도 안 켜짐 · 10분마다 다시"
+        res = ent.get("webRes") or {}
+        if rec and res.get("t", 0) >= rec["t"] and not res.get("ok"):
+            why = self.LAUNCH_MISS.get(res.get("why"), "누르다 실패")
+            return f"{why} '{self._card_name(login)}'" if res.get("why") == "nocard" else why
+        if rec and res.get("t", 0) < rec["t"] and now - rec["t"] > 30_000:
+            return "넘겼는데 에이전트 답 없음"
+        press = int(ent.get("webPress") or 0)
+        if rec and press >= WEB_TRY_ALERT:
+            return f"{press}번 눌렀는데 안 켜짐 · 2분마다 다시" if self.plan_mode else f"{press}번 눌렀는데 안 켜짐 · 10분마다 다시"
+        if rec and press:
+            return f"켜지는 중 ({press}번 누름)"
         if rec:
-            return f"켜지는 중 ({tries}번째)"
+            return "출발 넘김"
         return "곧 출발"
 
     def _web_hold(self, slot: dict, login: str, run: dict) -> bool:
@@ -1998,7 +2027,7 @@ class Fleet:
                 if not ent or (not self.plan_mode and (ent.get("bad") or (a is not None and not self._runnable(a)))):     # no farm record yet = never started = NEW
                     continue
                 if a is not None and a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS:
-                    ent.pop("webTry", None)                       # its controller reports: it runs
+                    ent.pop("webTry", None); ent.pop("webPress", None); ent.pop("webRes", None)   # its controller reports: it runs
                     continue
                 name = self._card_name(login)
                 if name in run or self._web_hold(slot, login, run) or self._ctl_hold(slot, login, now):

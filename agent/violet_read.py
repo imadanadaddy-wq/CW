@@ -14,6 +14,7 @@ Run:    python violet_read.py            (add --url, --all for offline computers
 """
 import argparse
 import json
+import os
 import re
 import sys
 import time
@@ -226,17 +227,28 @@ def build_payload(dump, complete=True):
 
 
 LAUNCH_GAP_S = 1.5   # between two Launch presses on one computer page
-JS_CLICK_LAUNCH = """([labels, name]) => {
+JS_CLICK_LAUNCH = """([labels, name, press]) => {
+  // the Launch button on the card of profile `name` (its first line). press=false only looks. Returns "pressed" | "disabled" | "nocard".
   const sel = 'button, a, [role=button]';
   const isBtn = (x) => labels.includes((x.innerText || '').trim()) && ![...x.querySelectorAll(sel)].some((y) => labels.includes((y.innerText || '').trim()));
   for (const b of [...document.querySelectorAll(sel)].filter(isBtn)) {
     let el = b;
     while (el.parentElement && [...el.parentElement.querySelectorAll(sel)].filter(isBtn).length === 1) el = el.parentElement;
     const first = (el.innerText || '').split('\\n').map((x) => x.trim()).filter(Boolean)[0] || '';
-    if (first === name) { b.click(); return true; }
+    if (first !== name) continue;
+    if (b.disabled || b.getAttribute('aria-disabled') === 'true') return 'disabled';
+    if (!press) return 'pressed';
+    // the whole pointer sequence, not only click(): some buttons start on pointerdown/mousedown and ignore a bare click
+    b.scrollIntoView({block: 'center'});
+    const r = b.getBoundingClientRect(), at = {bubbles: true, cancelable: true, view: window, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2, button: 0};
+    for (const t of ['pointerover', 'pointerenter', 'mouseover', 'pointerdown', 'mousedown', 'pointerup', 'mouseup'])
+      b.dispatchEvent(t.startsWith('pointer') ? new PointerEvent(t, {...at, pointerId: 1, pointerType: 'mouse', isPrimary: true}) : new MouseEvent(t, at));
+    b.click();
+    return 'pressed';
   }
-  return false;
+  return 'nocard';
 }"""
+LAUNCH_CHECK_S = 8   # after the presses on one page: a card that still shows an enabled Launch this long after did not start
 
 
 EDIT = ["Edit", "수정", "편집"]
@@ -417,18 +429,21 @@ def do_proxies(page, base, items, real):
     return out
 
 
-def do_launches(page, base, items, real):
-    """items: [{"pc": 1, "profile": "name"}] from the dashboard. Dry run (real=False) only says what would be pressed. Returns how many were pressed.
-    Each computer's page is opened once and all of its profiles are pressed there, LAUNCH_GAP_S apart (Violet's launcher takes about
-    one start a second), instead of going back to the computer list before every single press."""
-    pressed, by_pc = 0, {}
+def do_launches(page, base, items, real, server=None, token=None):
+    """items: [{"pc": 1, "profile": "name", "login": ...}] from the dashboard. Dry run (real=False) only says what would be pressed.
+    Returns how many were pressed. Each computer's page is opened once and all of its profiles are pressed there, LAUNCH_GAP_S
+    apart (Violet's launcher takes about one start a second). What really happened to each one goes back to the hub
+    (launchDone: pressed, or why not: nocard / offline / dry / error), so the hub never counts a press that did not happen."""
+    pressed, by_pc, done = 0, {}, []
     for it in items:
         by_pc.setdefault(str(it["pc"]), []).append(it)
+    note = lambda it, ok, why="": it.get("login") and done.append({"login": it["login"], "ok": ok, "why": why})
     comps = None
     for pc, its in by_pc.items():
         if not real:
             for it in its:
-                print("  [드라이런] Launch 누를 예정:", f"컴퓨터 {pc} · 프로필 '{it['profile']}'")
+                print("  [드라이런] Launch 안 누름 ('스케줄대로 출발' 꺼짐):", f"컴퓨터 {pc} · 프로필 '{it['profile']}'")
+                note(it, False, "dry")
             continue
         try:
             if comps is None:
@@ -436,19 +451,51 @@ def do_launches(page, base, items, real):
                 comps = read_computers(page)
             idx = next((i for i, c in enumerate(comps) if c["name"] == pc and c["online"]), None)
             if idx is None:
-                print("  Launch 건너뜀 (컴퓨터가 온라인이 아님):", f"컴퓨터 {pc}", len(its), "개"); continue
+                print("  Launch 못 누름 (컴퓨터가 온라인이 아님):", f"컴퓨터 {pc}", len(its), "개")
+                for it in its:
+                    note(it, False, "offline")
+                continue
             open_computer(page, base, comps[idx], idx)
             if not comps[idx].get("href"):
                 comps = None                          # opened by clicking on the list page: read the list again for the next computer
+            sent = []
             for it in its:
                 label = f"컴퓨터 {pc} · 프로필 '{it['profile']}'"
-                ok = page.evaluate(JS_CLICK_LAUNCH, [LAUNCH, it["profile"]])
-                print("  Launch 눌렀음:" if ok else "  Launch 버튼 없음 (카드를 못 찾았거나 이미 실행 중):", label)
-                pressed += bool(ok)
+                got = page.evaluate(JS_CLICK_LAUNCH, [LAUNCH, it["profile"], True])
+                if got == "pressed":
+                    print("  Launch 누름:", label); sent.append(it)
+                else:
+                    why = "그 이름의 카드에 Launch 버튼이 없음" if got == "nocard" else "Launch 버튼이 잠겨 있음"
+                    print(f"  Launch 못 누름 ({why}):", label); note(it, False, got)
                 time.sleep(LAUNCH_GAP_S)
+            if sent:                                  # did it take? a started profile's card no longer offers Launch
+                time.sleep(max(0.0, LAUNCH_CHECK_S - LAUNCH_GAP_S))
+                miss = []
+                for it in sent:
+                    label = f"컴퓨터 {pc} · 프로필 '{it['profile']}'"
+                    still = page.evaluate(JS_CLICK_LAUNCH, [LAUNCH, it["profile"], False]) == "pressed"
+                    if still:
+                        print(f"  Launch 눌렀는데 {LAUNCH_CHECK_S}초 뒤에도 그대로:", label); note(it, False, "noeffect"); miss.append(it)
+                    else:
+                        print("  Launch 눌렀음:", label); note(it, True); pressed += 1
+                if miss:
+                    try:
+                        shot = os.path.join(os.path.dirname(os.path.abspath(__file__)), "launch_check.png")
+                        page.screenshot(path=shot, full_page=True)
+                        print("  화면 저장:", shot)
+                    except Exception:
+                        pass
         except Exception as exc:
             print("  Launch 실패:", f"컴퓨터 {pc}", str(exc).splitlines()[0][:150])
+            for it in its:
+                if not any(d["login"] == it.get("login") for d in done):
+                    note(it, False, "error")
             comps = None
+    if done and server and token:
+        try:
+            push(server, token, {"ask": True, "launchDone": done})
+        except Exception as exc:
+            print("  누른 결과 전송 실패:", exc)
     return pressed
 
 
@@ -518,7 +565,7 @@ def nap(a, token, page):
             continue
         if res.get("launch"):                         # sessions first, always
             print(time.strftime("%H:%M:%S"), "대시보드에서 바로 켜기 요청")
-            if do_launches(page, a.url, res["launch"], a.launch) > 0:
+            if do_launches(page, a.url, res["launch"], a.launch, a.server, token) > 0:
                 time.sleep(3)
                 return True
         elif res.get("proxy"):
@@ -618,7 +665,7 @@ def main():
                         res = push(a.server, token, build_payload(dump))
                         print("  서버 반영:", {k: v for k, v in res.items() if k != "launch"})
                         if res.get("launch"):
-                            fast = do_launches(page, a.url, res["launch"], a.launch) > 0
+                            fast = do_launches(page, a.url, res["launch"], a.launch, a.server, token) > 0
                         if res.get("proxy") and not res.get("launch"):
                             done = do_proxies(page, a.url, res["proxy"], a.proxy)
                             if done:
