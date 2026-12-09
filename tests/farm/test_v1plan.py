@@ -699,6 +699,16 @@ class Stage(Relay):
         self.assertIn('"idle:no_task": 1', line)
         self.assertIn("1-1-B 기량 시작 못 함", line)
 
+    def test_status_line_is_news_only_when_more_than_its_clocks_moved(self):
+        from fleet import status_sig
+        line = lambda talk, v1, games: ('status: {"agent": {"on": [], "read": null, "talk": %d}, "blocks": 9, "games": %s, '
+                                        '"goals": 3, "v1": "ok", "v1Answer": %d}' % (talk, games, v1))
+        self.assertEqual(status_sig(line(14520, 0, "{}")), status_sig(line(14580, 1, "{}")))    # agent gone for hours: one minute later
+        self.assertEqual(status_sig(line(5, 1, "{}")), status_sig(line(65, 0, "{}")))           # agent here: still here
+        self.assertNotEqual(status_sig(line(65, 1, "{}")), status_sig(line(125, 1, "{}")))      # the agent went quiet
+        self.assertNotEqual(status_sig(line(5, 1, "{}")), status_sig(line(5, 130, "{}")))        # V1 stopped answering
+        self.assertNotEqual(status_sig(line(5, 1, "{}")), status_sig(line(5, 1, '{"level": 2}')))  # what the games were told
+
     def test_no_stage_from_v1_means_no_decision(self):
         self.sync.run_once()
         self.acct("car1@m.com", 901)

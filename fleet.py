@@ -40,7 +40,14 @@ WEB_ALIVE_MS = 180_000           # the browser agent reports about once a minute
 AGENT_NOTES = {"login": "Violet 로그인 풀림 · 에이전트 창에서 다시 로그인",   # what the agent may say about itself (web_sync note)
                "read_fail": "에이전트가 Violet 화면을 못 읽음"}
 ALIVE_MS = 30_000                # a client counts as alive if it reported within this time
+STATUS_AGE_RE = re.compile(r'"(talk|read|v1Answer)": (\d+)')
 LAUNCH_RETRY_MS = 120_000
+
+
+def status_sig(line: str) -> str:
+    """The status line without its clocks (server.py prints a line again only when this changed, or after 10 minutes). The seconds
+    since the agent / V1 last answered move every minute; only whether they are under 2 minutes (here / gone) counts as news."""
+    return STATUS_AGE_RE.sub(lambda m: f'"{m.group(1)}": ' + ('"fresh"' if int(m.group(2)) < 120 else '"old"'), line)
 SPREAD_MIN_MS = 3_000            # load spreading (Violet rate limits: 5 requests at once, then 1 per second): every seat's
 SPREAD_MAX_MS = 60_000           # launch / close is moved by a fixed per-account, per-day delay between these two
 PROV_GAP_MIN_MS = 15_000         # same for profile / proxy requests handed to a tower: never two in the same moment
