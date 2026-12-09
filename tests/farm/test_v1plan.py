@@ -301,6 +301,20 @@ class Sim(T):
         self.assertEqual((m["level"], m["skill"], m["trait"]), (12, "speed", "승부사"))
         self.assertNotIn("전사", json.dumps(m, ensure_ascii=False))
 
+    def test_agent_quick_look_hands_out_due_launches(self):
+        """형 (2026-12-09): Launch was pressed late. The agent's 5-second look now gets the schedule's due launches too, not only
+        with the next full read; each one still only once per LAUNCH_RETRY_MS."""
+        import fleet as F
+        self.sync.run_once()
+        fl, t = self.fl, [self.now + 2 * F.SPREAD_MAX_MS]
+        fl._now = lambda: t[0]
+        fl._boot = 0
+        fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True, "profiles": []})
+        fl.f["issued"].clear()                                         # as if it became due only after that full read
+        got = fl.web_sync({"ask": True})["launch"]
+        self.assertIn("car1@m.com", [x["login"] for x in got])
+        self.assertEqual([x for x in fl.web_sync({"ask": True})["launch"] if x["login"] == "car1@m.com"], [])
+
 
 if __name__ == "__main__":
     unittest.main()
