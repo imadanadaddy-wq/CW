@@ -226,6 +226,29 @@ class Sim(T):
         self.assertEqual(self.fl.f["v1force"]["car0@m.com"].get("err"), "old")
         self.assertEqual(self.farm.s["accounts"]["900"]["state"], "ON")
 
+    def test_racer_swap_from_agent(self):
+        """Owner, 2026-12-09: the agent's RACER 전환 test button. The chosen RACER of the ENTRY runs (the one on its V1 turn closes),
+        only for the minutes given, then V1's schedule again. Only a RACER of that ENTRY; the hub picks nobody itself."""
+        self.sync.run_once()
+        fl, t = self.fl, [self.now]
+        fl._now = lambda: t[0]
+        turn = lambda login: fl._scheduled(login)[2] is not None
+        seat = "%d-%d" % (self.slot_of("car1@m.com")["pc"], self.slot_of("car1@m.com")["n"])
+        self.assertTrue(turn("car1@m.com")); self.assertFalse(turn("car2@m.com"))
+        self.assertIn("error", fl.swap_set({"seat": seat, "car": "car3@m.com", "minutes": 10}))   # not of this ENTRY
+        self.assertIn("error", fl.swap_set({"seat": seat, "car": "car2@m.com", "minutes": 1}))
+        self.assertIn("error", fl.swap_set({"seat": "9-9", "car": "car2@m.com", "minutes": 10}))
+        self.assertTrue(fl.swap_set({"seat": seat, "car": "car2@m.com", "minutes": 10})["ok"])
+        self.assertTrue(turn("car2@m.com")); self.assertFalse(turn("car1@m.com"))
+        other = self.slot_of("car3@m.com")
+        self.assertEqual(fl._plan_turn(other, t[0]), "car6@m.com")    # other ENTRYs: V1 as before (SPARE car6 block)
+        t[0] += 11 * 60_000                                            # time is up: V1's schedule again by itself
+        self.assertTrue(turn("car1@m.com")); self.assertFalse(turn("car2@m.com"))
+        fl.swap_set({"seat": seat, "car": "car0@m.com", "minutes": 30})
+        self.assertTrue(turn("car0@m.com"))
+        fl.swap_set({"seat": seat, "off": True})                        # ended early
+        self.assertTrue(turn("car1@m.com"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -44,3 +44,12 @@ python violet_read.py --server https://hcw.up.railway.app --all --launch --loop 
 - 저장 뒤 카드에 그 주소가 보여야 성공으로 보냅니다. 같은 이름 카드가 둘 이상이면 손대지 않습니다. 켜져 있는 프로필도 손대지 않습니다.
 - 양식이 예상과 다르면 멈추고, 양식의 보이는 글자(입력값 제외)를 `edit_dump.txt`에 남깁니다. 그 파일을 보내면 양식에 맞춥니다.
 - 한 프로필에서 실패하면 10분 동안 타워가 먼저 맡고, 3번 실패하면 에이전트는 그 프로필을 더 맡지 않습니다.
+
+## RACER 전환 (시험, 2026-12-09)
+`dash_agent.pyw`의 `RACER 전환 (시험)` 탭: LEAGUE → ENTRY를 고르고 RACER A/B/C 중 하나의 `이 RACER로 전환`을 누르면,
+그 RACER가 정한 시간(10/30/60/120분) 동안 그 ENTRY 자리에서 달립니다. 지금 달리던 RACER는 들어오고, 에이전트가 고른 RACER를 출발시킵니다(1~2분).
+시간이 지나면(또는 `V1 스케줄로 되돌리기`) 그 ENTRY는 다시 V1 스케줄대로 달립니다.
+- 허브 명령: `POST /api/fleet/swap {"seat": "1-1", "car": <CAR>, "minutes": 5..120}` / `{"seat": "1-1", "off": true}` (허브 토큰). 읽기는 `GET /api/fleet/state?v=all`.
+- 허브는 아무도 고르지 않습니다. 명령이 없으면 V1 스케줄 그대로이고, 그 ENTRY의 RACER만 고를 수 있습니다.
+- 화면 글자는 V1 용어(LEAGUE, ENTRY, RACER, COMPONENTS, 고장, 출발)로 보입니다.
+- 저장소의 `dash_agent.pyw`는 `TOKEN = ""`입니다. 형에게 주는 파일에만 토큰이 들어 있습니다(공개 저장소에 커밋 금지).

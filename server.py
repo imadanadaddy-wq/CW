@@ -177,7 +177,7 @@ FARM_POST_ROUTES = {"/api/farm/hello", "/api/farm/report", "/api/farm/account", 
 FLEET_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/import", "/api/fleet/pc", "/api/fleet/roster", "/api/fleet/proxies",
                      "/api/fleet/group", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/undo", "/api/fleet/layout", "/api/fleet/web",
                      "/api/fleet/secrets", "/api/fleet/prov", "/api/fleet/pxapply", "/api/fleet/halt", "/api/fleet/force", "/api/fleet/chain", "/api/fleet/webhook", "/api/fleet/secrets/export",
-                     "/api/fleet/profiles", "/api/fleet/gather", "/api/fleet/hold", "/api/fleet/fast", "/api/fleet/xfer", "/api/fleet/items"}
+                     "/api/fleet/profiles", "/api/fleet/gather", "/api/fleet/hold", "/api/fleet/fast", "/api/fleet/swap", "/api/fleet/xfer", "/api/fleet/items"}
 TYPIST_ROUTES = {"/api/fleet/typist", "/api/farm/typist"}
 AGENT_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/web", "/api/farm/hello", "/api/farm/report", "/api/fleet/typist", "/api/farm/typist"}
 LIST_POST_ROUTES = {"/api/farm/names", "/api/fleet/hello", "/api/fleet/profiles", "/api/fleet/import", "/api/fleet/proxies", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/layout", "/api/fleet/web", "/api/fleet/secrets"}
@@ -491,6 +491,8 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                             return self._send(200, fleet.xfer_set(payload))
                         if path == "/api/fleet/hold":
                             return self._send(200, fleet.hold_set(payload))
+                        if path == "/api/fleet/swap":
+                            return self._send(200, fleet.swap_set(payload))
                         if path == "/api/fleet/fast":
                             return self._send(200, fleet.fast_set(payload))
                         if path == "/api/fleet/halt":
