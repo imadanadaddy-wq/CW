@@ -252,10 +252,15 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 for r in fleet.hold.it["last"].values():
                     if now_ms - (r.get("t") or 0) < 3 * 60_000:
                         games["towers" if r.get("role") == "tower" else "workers"] += 1
+        prov = None
+        if fleet is not None and fleet.plan_mode:
+            with farm._lock:
+                prov = fleet._v1_prov_status(now_ms)
         return {"now": time.time(), "games": games, "checklist": checklist(now_ms),
                 "feed": mirror.status() if mirror is not None else {"on": False},
                 "sync": v1sync.status() if v1sync is not None else {"on": False},
-                "market": {"items": len(market.s["items"]), "fetchedAt": market.s["fetchedAt"]} if market is not None else None}
+                "market": {"items": len(market.s["items"]), "fetchedAt": market.s["fetchedAt"]} if market is not None else None,
+                "prov": prov}
 
     class Handler(BaseHTTPRequestHandler):
         timeout = REQUEST_TIMEOUT_S

@@ -2721,6 +2721,15 @@ class Fleet:
 
     def prov_set(self, body: dict) -> dict:
         p = self.f["prov"]
+        if self.plan_mode and body.get("action") in ("stop", "start"):     # V1 mode: the hub page's button (owner, 2026-12-09)
+            p["v1On"] = body.get("action") == "start"
+            if p["v1On"]:
+                for ent in self.f["roster"].values():
+                    ent.pop("provTry", None)
+            self._audit("ENTRY 프로필 만들기 " + ("시작" if p["v1On"] else "멈춤"))
+            self._save()
+            self.touch()
+            return {"ok": True, "on": p["v1On"]}
         if body.get("action") == "stop":
             p["on"], p["left"], p["armed"] = False, 0, False
             self._audit("프로필 생성 중지")
@@ -2782,6 +2791,8 @@ class Fleet:
         Groups refilled by autoRefill come first and do not count against `left`; they are served whenever provisioning is armed
         (started once and not stopped). Violet allows 30 profile creates per hour and 500 profiles per account; we hand out
         PROV_PER_HOUR, never two within PROV_GAP_MIN_MS."""
+        if self.plan_mode:
+            return self._create_ops_v1(pc)
         p, now = self.f["prov"], self._now()
         auto = bool(self.f.get("autoRefill") and p.get("armed") and p.get("refill"))
         if self.f["halt"]["on"] or not (p["on"] or auto) or p["pc"] != pc or not self.sec or not self.sec.ready:
@@ -2840,6 +2851,72 @@ class Fleet:
         p["times"].append(now)
         p["last"] = now
         return [op]
+
+    def _v1_todo(self, g: dict) -> list:
+        """V1 mode: the ENTRY's CARs that still need a Violet profile. The hub's own marks (ban / quarantine) are on hold here like in
+        _group_state: V1 says which ENTRY exists (a 고장 ENTRY leaves through V1's REPAIR, and then it is gone from the sync)."""
+        if self._group_state(g) != "ok":
+            return []
+        return [login for login in g["accounts"] if (ent := self.f["roster"].get(login)) and ent.get("profileId") is None
+                and ent.get("match") != "ambiguous"
+                and int(ent.get("provTry") or 0) < PROV_MAX_TRY and self.sec.account_credentials(login)]
+
+    def _create_ops_v1(self, pc: int) -> list:
+        """V1 mode (owner, 2026-12-09): the profiles of the ENTRYs made in V1 are created on the owner's button. The tower of LEAGUE N (PC_ID = N) creates the
+        profiles of LEAGUE N's ENTRYs, slot by slot, A/B/C, with the ENTRY's COMPONENTS as proxy. The old HERV rule stays: at most
+        PROV_PER_HOUR (25) creates in any hour over all towers together (Violet counts per Violet account), and 15..75 s between two.
+        Runs only after the owner pressed "프로필 만들기 시작" on the hub page (prov_set start -> p["v1On"]) and until "멈춤"; while on,
+        an ENTRY added in V1 later is served too."""
+        p, now = self.f["prov"], self._now()
+        if self.f["halt"]["on"] or not p.get("v1On") or not self.sec or not self.sec.ready:
+            return []
+        p["times"] = [t for t in p["times"] if now - t < 3_600_000]
+        if len(p["times"]) >= PROV_PER_HOUR or not self._prov_gap_ok(now):
+            return []
+        for g in sorted((g for g in self.f["groups"] if g["bundle"] == pc), key=lambda g: g["n"]):
+            for login in self._v1_todo(g):
+                rec = self.f["issued"].get("c:" + login)
+                if rec and now - rec["t"] < LAUNCH_RETRY_MS:
+                    continue
+                ent, cred = self.f["roster"][login], self.sec.account_credentials(login)
+                op = {"op": "create", "login": login, "email": login, "password": cred["pw"], "name": self._prov_name(g, login)}
+                if p.get("settings"):
+                    op["settings"] = p["settings"]
+                label = g.get("proxy") or ent.get("proxy")
+                if label:
+                    op["proxy"] = self._proxy_payload(label)
+                self.f["issued"]["c:" + login] = {"t": now, "name": op["name"]}
+                ent["provTry"] = int(ent.get("provTry") or 0) + 1
+                p["times"].append(now)
+                p["last"] = now
+                return [op]
+        return []
+
+    def _v1_prov_status(self, now: int) -> dict:
+        """V1-mode profile creation for the hub page: on/off, this hour's count, ENTRY CARs still without a profile per LEAGUE."""
+        p = self.f["prov"]
+        wait, gaveup, nopw = {}, 0, 0
+        for g in self.f["groups"]:
+            for login in g["accounts"]:
+                ent = self.f["roster"].get(login) or {}
+                if ent.get("profileId") is not None:
+                    continue
+                if not (self.sec and self.sec.account_credentials(login)):
+                    nopw += 1
+                elif int(ent.get("provTry") or 0) >= PROV_MAX_TRY:
+                    gaveup += 1
+                else:
+                    wait[str(g["bundle"])] = wait.get(str(g["bundle"]), 0) + 1
+        return {"on": bool(p.get("v1On")), "hour": len([t for t in p["times"] if now - t < 3_600_000]), "hourMax": PROV_PER_HOUR,
+                "left": sum(wait.values()), "byLeague": wait, "gaveUp": gaveup, "noPw": nopw, "halt": bool(self.f["halt"]["on"]),
+                "store": bool(self.sec and self.sec.ready), "err": p.get("err") or ""}
+
+    def _v1_prov_row(self, now: int) -> dict:
+        s = self._v1_prov_status(now)
+        if not s["left"] and not s["gaveUp"] and not s["noPw"]:
+            return {"k": "prov", "ok": True, "text": "ENTRY 프로필이 모두 만들어져 있어요"}
+        text = f"프로필 없는 ENTRY CAR {s['left'] + s['gaveUp'] + s['noPw']}개" + (" · 만드는 중" if s["on"] else " · 위 '프로필 만들기 시작'을 눌러 주세요")
+        return {"k": "prov", "ok": False, "text": text}
 
     def _proxy_payload(self, label: str) -> dict:
         host, _, port = label.rpartition(":")
@@ -3120,6 +3197,8 @@ class Fleet:
             {"k": "quests", "ok": True if st.get("runQuests") else None,
              "text": f"21 run 퀘스트 ID {len(st['runQuests'])}개" if st.get("runQuests") else "21 run 퀘스트 ID가 비어 있어요 (레벨만 봐요)"},
         ]
+        if self.plan_mode:
+            rows.append(self._v1_prov_row(now))
         return rows
 
     def _tower_pid(self, body: dict) -> None:

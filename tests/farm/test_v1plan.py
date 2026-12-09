@@ -71,6 +71,39 @@ class T(unittest.TestCase):
         self.sync.run_once()
         self.assertFalse(on_turn())
 
+    def test_entry_profiles_created_by_themselves(self):
+        """Owner, 2026-12-09: after the hub page's start button, the ENTRYs made in V1 get their profiles, at most 25 creates an hour (old HERV rule),
+        from the tower of its own LEAGUE only, with the ENTRY's COMPONENTS as proxy."""
+        import fleet as F
+        self.sync.run_once()
+        fl, t = self.fl, [self.now]
+        fl._now = lambda: t[0]
+        self.assertEqual(fl._create_ops(1), [])                       # nothing before the button
+        self.assertTrue(fl.prov_set({"action": "start"})["on"])
+        self.assertEqual(fl._create_ops(2), [])                       # LEAGUE 2's tower: none of its ENTRYs
+        op = fl._create_ops(1)[0]
+        self.assertEqual((op["op"], op["login"], op["name"]), ("create", "car0@m.com", "1-1-A"))
+        self.assertEqual((op["proxy"]["ip"], op["password"]), ("10.0.0.0", "PW0"))
+        self.assertEqual(fl._create_ops(1), [])                       # never two at once (15..75 s apart)
+        fl.report({"pc": 1, "event": "op_result", "op": "create", "login": "car0@m.com", "ok": True, "profileId": 70})
+        made = {"car0@m.com"}
+        for _ in range(40):
+            t[0] += F.PROV_GAP_MAX_MS
+            for o in fl._create_ops(1):
+                made.add(o["login"])
+                fl.report({"pc": 1, "event": "op_result", "op": "create", "login": o["login"], "ok": True, "profileId": 71 + len(made)})
+        self.assertEqual(made, {f"car{i}@m.com" for i in range(6)})   # SPARE car6 is in no ENTRY: no profile
+        fl.f["prov"]["times"] = [t[0]] * F.PROV_PER_HOUR             # this hour is full
+        fl.f["roster"]["car5@m.com"]["profileId"] = None
+        t[0] += F.PROV_GAP_MAX_MS
+        self.assertEqual(fl._create_ops(1), [])
+        self.assertEqual(fl._v1_prov_status(t[0])["hour"], 25)
+        t[0] += H
+        self.assertFalse(fl.prov_set({"action": "stop"})["on"])
+        self.assertEqual(fl._create_ops(1), [])
+        fl.prov_set({"action": "start"})
+        self.assertEqual(fl._create_ops(1)[0]["login"], "car5@m.com")
+
     def test_turn_follows_v1(self):
         out = self.sync.run_once()
         self.assertEqual(out.get("plan"), 7, out)

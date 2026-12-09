@@ -42,6 +42,13 @@
   .ready li.no::before { content: "✕"; color: var(--bad); } .ready li.opt::before { content: "–"; color: var(--muted); }
   .ready li.no span { color: var(--text); } .ready li span { color: var(--muted); }
   @media (max-width: 640px) { .ready ul { grid-template-columns: 1fr; } }
+  .prov { margin-top: 18px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 14px 18px;
+    display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+  .prov h2 { margin: 0; font-size: 15px; }
+  .prov p { margin: 0; color: var(--muted); font-size: 14px; flex: 1 1 320px; }
+  .prov button { font: inherit; font-weight: 600; padding: 8px 18px; border-radius: 10px; border: 1px solid var(--accent); background: transparent; color: var(--accent); cursor: pointer; }
+  .prov button.on { border-color: var(--warn); color: var(--warn); }
+  .prov button:disabled { opacity: .5; cursor: default; }
   footer { margin-top: 18px; color: var(--muted); font-size: 12px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
   footer a { color: var(--accent); cursor: pointer; text-decoration: none; }
 </style>
@@ -84,12 +91,18 @@
 
   <div class="alert" id="alert"></div>
 
+  <section class="prov" aria-live="polite">
+    <h2>ENTRY 프로필 만들기</h2>
+    <p id="prov-text">-</p>
+    <button id="prov-btn" type="button" disabled>-</button>
+  </section>
+
   <section class="ready" aria-live="polite">
     <h2>전체 구동 준비 <b id="ready-head" class="no">-</b></h2>
     <ul id="ready-list"></ul>
   </section>
 
-  <footer><span>계정 · 그룹 · 스케줄은 V1에서, 이름 표와 점수 기준은 허브 naming.json에서 바꿔요. 이 화면은 보기만 해요.</span></footer>
+  <footer><span>계정 · 그룹 · 스케줄은 V1에서, 이름 표와 점수 기준은 허브 naming.json에서 바꿔요. 이 화면에서 누르는 것은 'ENTRY 프로필 만들기' 하나예요.</span></footer>
 </main>
 <script>
 (() => {
@@ -128,10 +141,35 @@
       const ul = $("ready-list"); ul.textContent = "";
       rows.forEach((x) => { const li = document.createElement("li"); li.className = x.ok === false ? "no" : x.ok === null ? "opt" : "";
         const sp = document.createElement("span"); sp.textContent = x.text; li.appendChild(sp); ul.appendChild(li); });
+      const p = s.prov, btn = $("prov-btn");
+      if (p) {
+        provOn = p.on;
+        const lg = Object.keys(p.byLeague || {}).map((k) => "LEAGUE " + k + ": " + p.byLeague[k] + "개").join(" · ");
+        const bits = [p.left ? "남은 " + p.left + "개" + (lg ? " (" + lg + ")" : "") : "만들 것 없음",
+          "이번 1시간 " + p.hour + "/" + p.hourMax];
+        if (p.gaveUp) bits.push("5번 실패해 멈춘 것 " + p.gaveUp + "개 (다시 시작하면 다시 해요)");
+        if (p.noPw) bits.push("비밀번호 없는 CAR " + p.noPw + "개");
+        if (!p.store) bits.push("비밀번호 저장소 꺼짐");
+        if (p.halt) bits.push("전체 정지 중");
+        if (p.on && p.left) bits.push("LEAGUE 번호와 같은 PC_ID 타워가 켜져 있어야 만들어요");
+        $("prov-text").textContent = (p.on ? "만드는 중 · " : "멈춤 · ") + bits.join(" · ");
+        btn.textContent = p.on ? "멈춤" : "프로필 만들기 시작";
+        btn.className = p.on ? "on" : ""; btn.disabled = false;
+      } else { $("prov-text").textContent = "V1 동기화가 켜져야 써요"; btn.disabled = true; btn.textContent = "-"; }
       $("alert").style.display = errs.length ? "block" : "none";
       $("alert").textContent = errs.join(" / ");
     } catch (e) { $("at").textContent = "연결 안 됨"; }
   }
+  let provOn = false;
+  $("prov-btn").addEventListener("click", async () => {
+    const btn = $("prov-btn"); btn.disabled = true;
+    try {
+      const r = await fetch("/api/fleet/prov", { method: "POST", headers: { ...H, "Content-Type": "application/json" },
+        body: JSON.stringify({ action: provOn ? "stop" : "start" }) });
+      if (!r.ok) $("prov-text").textContent = r.status === 401 ? "잠금 해제가 필요해요 (로고)" : "실패 (" + r.status + ")";
+    } catch (e) { $("prov-text").textContent = "연결 안 됨"; }
+    tick();
+  });
   tick(); setInterval(tick, 5000);
 })();
 </script>
