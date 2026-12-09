@@ -180,6 +180,12 @@ FLEET_POST_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/import
                      "/api/fleet/profiles", "/api/fleet/gather", "/api/fleet/hold", "/api/fleet/fast", "/api/fleet/swap", "/api/fleet/xfer", "/api/fleet/items"}
 TYPIST_ROUTES = {"/api/fleet/typist", "/api/farm/typist"}
 AGENT_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/web", "/api/farm/hello", "/api/farm/report", "/api/fleet/typist", "/api/farm/typist"}
+# V1 mode (V1_SYNC=1): the hub is a switchboard between V1 and the Lua / the agent (owner, 2026-12-09). What it relays stays open:
+# the games' hello / report, the agent's read and its RACER 전환 test, the typist. Every other route was a control of the hub's own
+# (old dashboard: stop, hold, marks, groups, own plan, 집결 / 이전, settings) and is refused then: those are set in V1.
+V1_OPEN_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/web", "/api/fleet/swap", "/api/fleet/typist", "/api/farm/typist",
+                  "/api/fleet/webhook", "/api/fleet/secrets/export", "/api/fleet/items", "/api/farm/names"}
+V1_MODE_ERROR = {"error": "v1_mode", "text": "V1 기준으로 움직이는 중이라 허브에서는 바꿀 수 없어요. V1에서 바꿔 주세요."}
 LIST_POST_ROUTES = {"/api/farm/names", "/api/fleet/hello", "/api/fleet/profiles", "/api/fleet/import", "/api/fleet/proxies", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/layout", "/api/fleet/web", "/api/fleet/secrets"}
 
 
@@ -235,6 +241,9 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 plan = (fleet.v1plan or {}).get("blocks") if fleet is not None else None
                 rows.append({"k": "plan", "ok": bool(y["on"] and plan),
                              "text": f"V1 스케줄 받음 (오늘 {len(plan)}구간)" if y["on"] and plan else "V1 스케줄 아직 없음"})
+                if y["on"] and res.get("skipped"):
+                    rows.append({"k": "v1skip", "ok": False,
+                                 "text": f"V1 ENTRY {res['skipped']}개는 허브가 못 받았어요 (CAR 3대 · COMPONENTS · LEAGUE 번호 · 자리 번호 확인): {res.get('skippedNames')}"})
             rows.append({"k": "v1out", "ok": f["on"] and fresh(f.get("lastOk"), 60) and (f.get("sent") or 0) > 0,
                          "text": f"V1로 RACER 송신 확인 ({(f.get('sent') or 0):,}줄)" if f["on"] and fresh(f.get("lastOk"), 60) and f.get("sent")
                                  else "V1로 보내기 꺼짐 (MIRROR_URL)" if not f["on"] else f"V1로 못 보내고 있어요: {f.get('error')}" if f.get("error") else "V1로 보낸 줄이 아직 없어요 (게임 보고를 기다려요)"})
@@ -460,6 +469,12 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
             payload = self._read_json_body(MAX_LIST_POST_BYTES if path in LIST_POST_ROUTES else MAX_POST_BYTES)
             if payload is None:
                 return
+            v1_mode = fleet is not None and fleet.plan_mode
+            if v1_mode and path in ("/api/farm/hello", "/api/farm/report"):
+                # a game of the old single-client kind (PC_ID = 0) would get the hub's own picks: in V1 mode it gets none
+                return self._send(200, {"cmd": {"action": "idle", "reason": "v1_mode"}})
+            if v1_mode and (path in FLEET_POST_ROUTES or path in FARM_POST_ROUTES) and path not in V1_OPEN_ROUTES:
+                return self._send(409, V1_MODE_ERROR)
             if path in FLEET_POST_ROUTES:
                 if not isinstance(payload, dict):
                     return self._send(400, {"error": "body must be a JSON object"})

@@ -302,6 +302,7 @@ class Fleet:
         self._loc = {}                   # slot key -> (computed at, valid until, locate() result)
         self.plan_mode = False           # V1_SYNC on (v1sync.py): whose turn it is comes from V1's schedule only, never from the own plan
         self.v1plan = None               # the last V1 schedule: {"at", "blocks", "entryCars"}
+        self.v1goals = {}                # CAR -> V1's goal {"stage", "skill", "level", "missions"} (v1sync): the hub counts no stage itself
         self.v1free = {}                 # V1 SIMULATION 꺼짐 신호 끄기: CAR -> until (ms), from v1sync
         if f["groupsUsed"] and not f["groupMode"]:      # state saved while "last group deleted" still meant "fill the seats from the queue"
             f["groupMode"] = True
@@ -371,11 +372,27 @@ class Fleet:
             clean.append({"entry": b["entry"], "car": b["car"], "spare": b.get("letter") == "S", "start": int(st), "end": int(en)})
             if b.get("letter") != "S":
                 entry_cars.setdefault(b["entry"], set()).add(b["car"])
-        self.v1plan = {"at": now, "blocks": sorted(clean, key=lambda x: x["start"]), "entryCars": entry_cars}
+        self.v1plan = {"at": now, "day": now // DAY, "blocks": sorted(clean, key=lambda x: x["start"]), "entryCars": entry_cars}
         self._loc.clear()
 
     def _plan_on(self, now: int = 0) -> bool:
         return self.plan_mode
+
+    def _halted(self) -> bool:
+        """The hub's own stop (전체 정지). V1 mode: it does not exist; a mark left from before stops nothing (owner, 2026-12-09: the hub
+        only passes V1's signals on)."""
+        return bool(self.f["halt"]["on"]) and not self.plan_mode
+
+    def v1_seen(self, now: int) -> None:
+        """V1 answered (also "nothing changed"): the schedule the hub holds is V1's schedule of this moment."""
+        if self.v1plan is not None:
+            self.v1plan["day"] = now // DAY
+
+    def _plan_known(self, now: int) -> bool:
+        """V1 mode: does the hub hold V1's schedule for today (UTC)? Not right after a restart until V1 was read once, and not once
+        the day of the last schedule is over while V1 cannot be read. Then the hub does not know whose turn it is, and not knowing
+        is not "nobody's turn": it starts nothing and closes nothing, and says so (owner: no data from V1 = no decision here)."""
+        return self.v1plan is not None and self.v1plan.get("day") == now // DAY
 
     def _plan_entry(self, slot: dict):
         if not self.v1plan:
@@ -590,7 +607,7 @@ class Fleet:
     # runs a NEW account of a group that has no seat meanwhile. Never two games on one proxy: the filler's proxy must not be in use
     # by any game (a reporting controller, a card the site shows active, the account whose turn it is in a seat, another filler).
     def _filler(self, slot: dict, key: str, now: int):
-        if not self.farm.s["settings"].get("fillIdle", True) or self.f["halt"]["on"]:
+        if not self.farm.s["settings"].get("fillIdle", True) or self._halted():
             self.f["fill"].pop(key, None)
             return None
         fe = self.f["fill"].get(key)
@@ -835,7 +852,7 @@ class Fleet:
         """autoRefill on: a group that lost something to a ban repairs itself from the spares. Banned / errored accounts leave the
         group (they stay registered, marked, unplaced), a banned or missing proxy is swapped for an unused one, empty places are
         filled with unplaced accounts. Never during a halt. Refilled groups are queued for profile creation (see _create_ops)."""
-        if not self.f.get("autoRefill") or self.f["halt"]["on"]:
+        if not self.f.get("autoRefill") or self._halted():
             return
         roster, free_a, free_p = self.f["roster"], None, None
         for g in sorted(self.f["groups"], key=lambda g: (g["bundle"], g["n"])):
@@ -1343,6 +1360,8 @@ class Fleet:
         return bool(q) and (now if now is not None else self._now()) < q["until"]
 
     def _px_blocked(self, label: str) -> bool:
+        if self.plan_mode:               # V1 mode: which COMPONENTS an ENTRY runs on is V1's to say (its REPAIR keeps the 7 days)
+            return False
         return label in self.f["proxyBad"] or self._quarantined(label)
 
     def _say(self, lines) -> None:
@@ -1794,7 +1813,7 @@ class Fleet:
         (the agent never types an address or a login), only a card whose name is unique on the site, never a running profile.
         One change goes to one side at a time ("x:<login>" in issued, shared with the tower's proxy ops)."""
         pa = self.f.get("pxApply") or {}
-        if self.f["halt"]["on"] or not pa.get("on") or not self.f.get("webSeen") or now - self.f["webSeen"] > WEB_ALIVE_MS:
+        if self._halted() or not pa.get("on") or not self.f.get("webSeen") or now - self.f["webSeen"] > WEB_ALIVE_MS:
             return []
         tower_on = bool(self.pm.ctl_seen and now - self.pm.ctl_seen < 60_000)   # the tower goes first; the agent takes what it cannot
         profs = {x["id"]: x for x in self.f["profiles"]}
@@ -1882,7 +1901,7 @@ class Fleet:
     def _take_forced(self) -> list:
         now, keep, out = self._now(), [], []
         for x in self.f["forceLaunch"]:
-            if now - x["t"] > 600_000 or self.f["halt"]["on"]:
+            if now - x["t"] > 600_000 or self._halted():
                 continue                                   # a request nobody picked up for 10 minutes is stale
             (out if len(out) < 10 else keep).append(x)
         self.f["forceLaunch"] = keep
@@ -1899,7 +1918,7 @@ class Fleet:
             self.f["readNow"] = True
             self._save()
             return {"ok": True}
-        if self.f["halt"]["on"]:
+        if self._halted():
             return {"error": "halt"}
         now, queued, skipped, running = self._now(), 0, [], []
         run = self._web_run(now)
@@ -1973,7 +1992,7 @@ class Fleet:
         """Why the RACER whose turn it is does not run yet (agent 현황), checked in the order web_launch checks. Shows only."""
         key = str(slot["pc"])
         info = self.f["pcs"].get(key) or {}
-        if self.f["halt"]["on"] and not self.plan_mode:
+        if self._halted():
             return "전체 멈춤"
         if not (info.get("web") and now - info["web"] < WEB_ALIVE_MS):
             return "에이전트 못 읽음"
@@ -2019,11 +2038,11 @@ class Fleet:
         the same seat is still active, each one after its own spreading delay. Dealt round the PCs: at most WEB_LAUNCH_PER_PC per PC and
         WEB_LAUNCH_MAX in all per report, and the PC the round starts with moves on every time (no PC is always last)."""
         now, out = self._now(), []
-        if self.f["halt"]["on"]:
+        if self._halted():
             return out
         run = self._web_run(now)
         fs = self.f.get("fast")
-        only = fs["seat"] if fs and fs.get("only") and fs["t0"] <= now < fs["until"] else None
+        only = fs["seat"] if fs and fs.get("only") and fs["t0"] <= now < fs["until"] and not self.plan_mode else None
         keys = sorted(self.f["pcs"], key=int)
         if keys:
             self._web_rr = (getattr(self, "_web_rr", -1) + 1) % len(keys)
@@ -2097,7 +2116,7 @@ class Fleet:
                     return {"error": "bad channel"}
                 if mp is None:
                     return {"error": "bad map"}
-            if self.f["halt"]["on"]:
+            if self._halted():
                 return {"error": "halt"}
             label = re.sub(r"[\x00-\x1f]", " ", str(body.get("label") or "")).strip()[:60]
             g.update(on=True, follow=follow, channel=ch, map=mp, label=label, t=now)      # a new start replaces the old target: one target at a time
@@ -2289,7 +2308,7 @@ class Fleet:
             items = self._xfer_items(body["items"]) if body.get("items") else self._xfer_items(self.hold.it["watch"][:XFER_MAX_ITEMS])
         if items is None:
             return {"error": "bad items"}
-        if self.f["halt"]["on"]:
+        if self._halted():
             return {"error": "halt"}
         if (x and x["on"] and now - x["t"] < XFER_MAX_MS) or (self._xq and self._xq["on"]):
             return {"error": "busy"}
@@ -2488,10 +2507,13 @@ class Fleet:
             tm = members[slot["members"].index(turn)] if turn in slot["members"] else spare if turn and turn == spare_login else None
             if tm and not tm.get("online"):
                 why = self._launch_why(slot, turn, now)
+            if self.plan_mode and not self._plan_known(now):
+                why = "V1 스케줄 못 받음 · 그대로 둠"       # the hub decides nothing without it (no start, no close)
             seats.append({"key": key, "pc": slot["pc"], "n": slot["n"], "entry": entry, "members": members, "why": why, "spareCar": spare,
                           "turn": slot["members"].index(turn) if turn in slot["members"] else None, "spare": bool(turn and turn not in slot["members"]),
                           "next": loc.get("next"), "swap": self._swap_view(key, now), "plan": plan[:40]})
-        return {"now": now, "v1": self._plan_on(now), "hasPlan": bool(self.v1plan and self.v1plan.get("blocks")), "seats": seats}
+        return {"now": now, "v1": self._plan_on(now), "hasPlan": bool(self.v1plan and self.v1plan.get("blocks")),
+                "planKnown": self._plan_known(now) if self.plan_mode else None, "seats": seats}
 
     STEPS = (("CREATE", "기량 만드는 중"), ("CHAR", "기량 고르는 중"), ("CHANNEL", "채널 고르는 중"), ("WORLD", "WINDIA 고르는 중"),
              ("SERVER", "WINDIA 고르는 중"), ("LOGIN", "LOGIN 화면"), ("LOAD", "켜지는 중"), ("INTRO", "켜지는 중"))
@@ -2528,12 +2550,14 @@ class Fleet:
         return until if until > now else 0
 
     def _hold_left(self, now: int) -> int:
-        return max(0, self._hold_until - now)
+        return 0 if self.plan_mode else max(0, self._hold_until - now)     # V1 mode: no 수동 시험 of the hub's own
 
     def _gather_cmd(self, aid: str, cmd: dict, body: dict) -> dict:
         """While 집결 is on, a worker that would level or rest in the field goes to the target instead. Everything that closes or
         holds a client (halt, finish, off shift, idle) keeps its command, and so does a game that still has to reach its character."""
         g, now = self.f["gather"], self._now()
+        if self.plan_mode:          # V1 mode: the worker gets V1's turn as it is. 집결 / 이전 were commands of the hub's own (old dashboard)
+            return cmd
         a = self.farm.s["accounts"].get(aid)
         xf = self._xfer_cmd(aid, cmd, body, now)
         if xf is not None:                               # 드롭 이전: the worker stands on the tower's spot and drops
@@ -3025,7 +3049,7 @@ class Fleet:
             return self._create_ops_v1(pc)
         p, now = self.f["prov"], self._now()
         auto = bool(self.f.get("autoRefill") and p.get("armed") and p.get("refill"))
-        if self.f["halt"]["on"] or not (p["on"] or auto) or p["pc"] != pc or not self.sec or not self.sec.ready:
+        if self._halted() or not (p["on"] or auto) or p["pc"] != pc or not self.sec or not self.sec.ready:
             return []
         p["times"] = [t for t in p["times"] if now - t < 3_600_000]
         if len(p["times"]) >= PROV_PER_HOUR or not self._prov_gap_ok(now):
@@ -3097,7 +3121,7 @@ class Fleet:
         PROV_PER_HOUR (25) creates in any hour over all towers together (Violet counts per Violet account), and 15..75 s between two.
         Only ENTRYs the owner set to 등록 in V1 (PIT, entry.register = true -> group "register") are served; 등록 멈춤 stops them."""
         p, now = self.f["prov"], self._now()
-        if self.f["halt"]["on"] or not self.sec or not self.sec.ready:
+        if self._halted() or not self.sec or not self.sec.ready:
             return []
         p["times"] = [t for t in p["times"] if now - t < 3_600_000]
         if len(p["times"]) >= PROV_PER_HOUR or not self._prov_gap_ok(now):
@@ -3221,7 +3245,7 @@ class Fleet:
             if on and now - (p.get("v1marked") or 0) > 60_000:
                 p["v1marked"] = now
                 self._mark_pxfix()
-        if self.f["halt"]["on"] or not on or not self.sec or not self.sec.ready:
+        if self._halted() or not on or not self.sec or not self.sec.ready:
             return []
         if pa.get("on") and pa.get("pc") == pc and now - (pa.get("marked") or 0) > 60_000:
             pa["marked"] = now
@@ -3419,7 +3443,8 @@ class Fleet:
                     pend += 1
         agent = self._agent_state(now)
         rows = [
-            {"k": "halt", "ok": not f["halt"]["on"], "text": "전체 정지 아님" if not f["halt"]["on"] else "전체 정지 중이에요"},
+            *([] if self.plan_mode else       # V1 mode: the hub has no stop of its own
+              [{"k": "halt", "ok": not f["halt"]["on"], "text": "전체 정지 아님" if not f["halt"]["on"] else "전체 정지 중이에요"}]),
             {"k": "tower", "ok": tower_on and tctl >= EXTRA_CTL,
              "text": "타워 켜짐 · 스크립트 최신" if tower_on and tctl >= EXTRA_CTL else "타워가 꺼져 있어요" if not tower_on else "타워 스크립트가 옛 버전이에요 (v0.7.2로 교체)"},
             {"k": "agent", "ok": agent == "on", "text": "웹 에이전트 연결됨" if agent == "on" else "웹 에이전트가 꺼져 있어요 (세션을 켤 수 없어요)"},
@@ -3440,6 +3465,13 @@ class Fleet:
         ]
         if self.plan_mode:
             rows.append(self._v1_prov_row(now))
+            out = [self._gname(g) for g in sorted(groups, key=lambda g: (g["bundle"], g["n"])) if self._group_state(g) != "ok"]
+            rows.append({"k": "seated", "ok": not out,
+                         "text": "V1이 보낸 ENTRY 모두 자리 잡음" if not out else
+                                 f"자리를 못 잡은 ENTRY {len(out)}개 (CAR 3대 또는 COMPONENTS가 비어 있어요): " + ", ".join(out[:8])})
+            rows.append({"k": "plan_known", "ok": self._plan_known(now),
+                         "text": "오늘 V1 스케줄대로 움직여요" if self._plan_known(now) else
+                                 "V1 스케줄을 못 받았어요: 허브는 새로 출발시키지도 닫지도 않고 그대로 둬요"})
         return rows
 
     def _tower_pid(self, body: dict) -> None:
@@ -3703,7 +3735,7 @@ class Fleet:
         farm = self.farm
         farm._sweep_timers()
         plan = self._plan_on()                         # V1 mode: halt / ban / broken account / 수동 시험 are on hold (see set_v1plan)
-        if self.f["halt"]["on"] and not plan:          # mass-ban stop: every running client closes itself
+        if self._halted():          # mass-ban stop: every running client closes itself
             a0 = farm.s["accounts"].get(aid)
             if a0:
                 a0["activity"] = "idle"
@@ -3711,17 +3743,38 @@ class Fleet:
         a = farm.s["accounts"].get(aid)
         if not a:
             return {"action": "idle", "reason": "unknown_account"}
-        farm.errors_on_hold = plan
-        if plan and (a["state"] == "ERROR" or not a["enabled"]):
+        farm.errors_on_hold = farm.v1 = plan
+        if plan and (a["state"] in ("ERROR", "BANNED") or not a["enabled"]):
             # V1 mode: an ERROR / switched-off mark of the hub's own never keeps a RACER waiting at character select (it said
             # "idle" for ever while V1 showed it on its turn). It carries on where it was: a run in progress, else NEWBIE.
             back = "ON" if (a.get("run") or a.get("runs") or a.get("mainChar")) else "NEW"
             farm._log("warn", f"V1 모드: 허브의 멈춤 표시({a['state']}{'' if a['enabled'] else ', 꺼짐'} · {a.get('note') or '-'})를 풀고 이어서 해요", aid)
-            a.update(state=back if a["state"] == "ERROR" else a["state"], enabled=True, fails=0, note="")
+            a.update(state=back if a["state"] in ("ERROR", "BANNED") else a["state"], enabled=True, fails=0, note="")
         if not self._runnable(a) and not plan:
             a["activity"] = "idle"
             return self._leave(aid, pc, reason="error" if a.get("state") == "ERROR" else "off")
         self._day_rules(a, self._now())             # (the report that reached the target level turned it to WAIT a moment ago)
+        if plan and not self._plan_known(self._now()) and not self._v1_free(a["name"], self._now()):
+            # V1's schedule is not here (restart, or V1 unreachable past its day): the hub does not know whose turn it is, so it
+            # neither starts nor closes anything. The game keeps doing what it was doing; the owner is told (v1sync alert, 현황).
+            key = (aid, "no_v1")
+            if self._now() - self._leave_logged.get(key, -10 ** 15) >= 10 * 60_000:
+                self._leave_logged[key] = self._now()
+                farm._log("warn", "V1 스케줄을 못 받아서 허브는 아무것도 정하지 않아요 (그대로 둠)", aid)
+            if a["activity"] == "leveling" and farm._eligible(a):
+                return farm._level_cmd(a)
+            if a["activity"] == "resting" and a["state"] == "WAIT" and a["charName"]:
+                return farm._rest_cmd(a)
+            return {"action": "idle", "reason": "no_v1"}
+        if plan:
+            goal = self.v1goals.get(a["name"])
+            if not goal:                            # V1 said nothing about this CAR's stage: the hub does not guess one
+                key = (aid, "no_goal")
+                if self._now() - self._leave_logged.get(key, -10 ** 15) >= 10 * 60_000:
+                    self._leave_logged[key] = self._now()
+                    farm._log("warn", "V1이 이 CAR의 단계를 보내지 않아서 허브는 아무것도 정하지 않아요", aid)
+                return {"action": "idle", "reason": "no_v1"}
+            farm.follow_v1(a, goal)
         slot, idx, win = self._scheduled(a["name"])
         free = self._v1_free(a["name"], self._now()) if plan else 0
         if free and win is None:                    # V1 SIMULATION 꺼짐 신호 끄기: this CAR plays now whatever the schedule says
@@ -3744,7 +3797,9 @@ class Fleet:
                 return cmd
             return self._leave(aid, pc, reason="error")     # _start_task marked it ERROR
         if a["state"] == "WAIT" and a["charName"]:
-            if self._tail_on(a, now):
+            if plan:
+                end = win["end"]                           # V1 mode: V1's block says how long; no daily hours of the hub's own
+            elif self._tail_on(a, now):
                 end = a["tailUntil"]                       # the 1-2 h after the target level (may run past the block: see _turn)
             else:
                 cap = self._day_cap(a, a["name"], now)
@@ -3786,7 +3841,7 @@ class Fleet:
         Tower launch mode: never the last client of a PC while a scheduled account still has to be launched (it launches it)."""
         if self._hold_left(self._now()):
             return {"action": "idle", "reason": "hold"}
-        if reason == "not_seated" and self._now() - self._boot < BOOT_GRACE_MS:
+        if reason == "not_seated" and self._now() - self._boot < BOOT_GRACE_MS and not self.plan_mode:
             a0 = self.farm.s["accounts"].get(aid)
             if a0 and a0["name"] not in self._grouped() and (self._pc_login(aid) or "") not in self._grouped():
                 return {"action": "idle", "reason": "boot"}  # the server just (re)started: a game that is in no group (started by hand) is not closed in that moment
@@ -3822,7 +3877,7 @@ class Fleet:
         return None
 
     def _ops(self, pc: int, trusted: bool = True, ctl: bool = False) -> list:
-        if self.f["halt"]["on"]:
+        if self._halted():
             return []
         now, ops = self._now(), []
         running = {p["id"]: p["running"] for p in self.f["profiles"]}

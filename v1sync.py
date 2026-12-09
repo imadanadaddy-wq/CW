@@ -61,7 +61,7 @@ def translate(data: dict) -> dict:
         if ip and port:
             proxies.append({"ip": ip, "port": port, "user": user or None, "pw": pw or None})
     known = {a["id"] for a in accounts}
-    groups, seen = [], set()
+    groups, seen, skipped = [], set(), []
     for e in data.get("entries") or []:
         if not isinstance(e, dict):
             continue
@@ -69,10 +69,13 @@ def translate(data: dict) -> dict:
         try:
             bundle, n = int(lg.get("no")), int(e.get("slot"))     # LEAGUE: its number only, never its name (owner, 2026-12-08)
         except (AttributeError, TypeError, ValueError):
-            continue
+            if _s(e.get("league")):                # in a LEAGUE, but the hub cannot place it (no league number / slot): said, not hidden
+                skipped.append(_s(e.get("name"), 40) or "?")
+            continue                               # in no LEAGUE (REPAIR, not entered yet): V1 does not want it run
         members = [_s(x, 120) for x in e.get("cars") or []]
         comp = comps.get(_s(e.get("component")))
         if (bundle, n) in seen or len(members) != 3 or not all(m in known for m in members) or comp is None:
+            skipped.append(_s(e.get("name"), 40) or f"{bundle}-{n}")     # the hub cannot run it as V1 sent it: shown on the checklist
             continue
         seen.add((bundle, n))
         spare = _s(e.get("spare"), 120)            # the ENTRY's own SPARE CAR (owner, 2026-12-09: ENTRY = 3 CAR + 1 SPARE CAR)
@@ -80,7 +83,7 @@ def translate(data: dict) -> dict:
                        "spare": spare if spare in known and spare not in members else None,
                        "register": e.get("register") is True})      # V1 PIT: ENTRY 등록 -> the tower creates its profiles (25 an hour)
     groups.sort(key=lambda g: (g["bundle"], g["n"]))
-    return {"accounts": accounts, "proxies": proxies, "groups": groups}
+    return {"accounts": accounts, "proxies": proxies, "groups": groups, "skipped": skipped}
 
 
 class V1Sync:
@@ -134,6 +137,9 @@ class V1Sync:
             self._got_tag = ""
             data = self._get(self.url + "/api/all?hub=1")
             if data is None:                          # 304: V1 is the same as last time, nothing to apply
+                if not self.dry:
+                    with self.lock:
+                        self.fleet.v1_seen(self.fleet._now())
                 self.last_at, self.last_error = time.time(), None
                 self._since = time.time()
                 if self.alerted:
@@ -156,11 +162,9 @@ class V1Sync:
                 raise ValueError("V1 sent no schedule: the last one is kept")
             with self.lock:                           # V1's PART schedule decides whose turn it is (fleet.set_v1plan)
                 self.fleet.set_v1plan(sched.get("blocks") or [], self.fleet._now())
-            out = dict(out, plan=len(self.fleet.v1plan["blocks"]))
+            out = dict(out, plan=len(self.fleet.v1plan["blocks"]), skipped=len(want["skipped"]), skippedNames=", ".join(want["skipped"][:8]))
             self._note_free(data)
-            forced = self._apply_force(data)
-            if forced:
-                out["forced"] = forced
+            self._note_goals(data)
             self._etag = self._got_tag                # only now: a read that failed to apply is fetched in full again
             self.last, self.last_error, self.last_at = out, None, time.time()
             self._since = time.time()
@@ -187,6 +191,27 @@ class V1Sync:
                     pass
         with self.lock:
             self.fleet.v1free = free
+
+    def _note_goals(self, data: dict) -> None:
+        """V1 counts the stages (owner, 2026-12-09): each CAR comes with goal {"stage", "skill", "level", "missions"}. The hub keeps
+        it and makes its own record say the same (farm.follow_v1); 단계 바꾸기 on V1 changes V1's own numbers, so it arrives here too."""
+        goals = {}
+        for c in data.get("cars") or []:
+            g = c.get("goal") if isinstance(c, dict) else None
+            if isinstance(g, dict) and g.get("stage"):
+                goals[_s(c.get("name"), 120)] = {"stage": g.get("stage"), "skill": g.get("skill"), "level": g.get("level"), "missions": g.get("missions")}
+        with self.lock:
+            fleet = self.fleet
+            fleet.v1goals = goals
+            fleet.farm.errors_on_hold = fleet.farm.v1 = True
+            changed = False
+            for login, goal in goals.items():
+                pid = (fleet.f["roster"].get(login) or {}).get("profileId")
+                a = fleet.farm.s["accounts"].get(str(pid)) if pid is not None else None
+                if a is not None and fleet.farm.follow_v1(a, goal):
+                    changed = True
+            if changed:
+                fleet.farm._save_soon()
 
     def _apply_force(self, data: dict) -> int:
         """단계 바꾸기 (V1 PIT): V1 puts {"id", "to", "at"} on a CAR, the hub carries it out once with the old test actions. The hub

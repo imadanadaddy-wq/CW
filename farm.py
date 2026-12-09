@@ -247,7 +247,63 @@ class FarmStore:
             return "resting"
         return "finished" if accts else "empty"
 
+    # -------- V1 모드: the hub counts no stage of its own (owner, 2026-12-09). V1 says for each CAR which stage it is in, which 기량 to
+    # level, to which level and how many 임무 to check (goal); the hub only turns that into its own words and the task for the game.
+    V1_STATE = {"NEWBIE": "NEW", "READY": "WAIT", "CHALLENGE WEEK": "ON", "FINAL DAY": "COMPLETE"}
+    V1_RUN_NO = {"speed": 1, "safety": 2, "perf": 3}          # only a number for the old run display; the 기량 itself comes from V1
+
+    def _v1_skill_now(self, a: dict) -> str:
+        if a.get("skill"):
+            return a["skill"]
+        run = a.get("run") or {}
+        if a.get("state") == "ON" and run and not run.get("main"):
+            return {1: "speed", 2: "safety"}.get(run.get("n"), "perf")
+        return "perf"
+
+    def follow_v1(self, a: dict, goal: dict) -> bool:
+        """Make this CAR's record say what V1 says: stage, the 기량 being leveled, target level, 임무. Returns True when it changed.
+        The 기량 the hub has seen made are remembered by V1's 기량 name (a["chars"]); one it has never seen is made new."""
+        state = self.V1_STATE.get(goal.get("stage"))
+        if not state:
+            return False
+        skill = goal.get("skill") if goal.get("skill") in self.V1_RUN_NO else None
+        chars = a.setdefault("chars", {})
+        cur = self._v1_skill_now(a)
+        if a.get("charName") and not a.get("needCreate"):
+            chars[cur] = {"name": a["charName"], "class": (a.get("run") or {}).get("class") or a.get("class")}
+        if a.get("mainChar") and "perf" not in chars:
+            chars["perf"] = {"name": a["mainChar"], "class": a.get("mainClass") or a.get("class")}
+        level = goal.get("level") if isinstance(goal.get("level"), (int, float)) else None
+        quests = [int(q) for q in self.s["settings"].get("runQuests") or []] if goal.get("missions") else []
+        sig = [state, skill, level, quests]
+        if a.get("v1sig") == sig and a.get("state") == state:
+            return False
+        moved = a.get("state") != state or (skill is not None and skill != cur) or a.get("skill") is None
+        a["v1sig"] = sig
+        a["goal"] = {"stage": goal.get("stage"), "skill": skill, "level": level, "missions": len(quests)}
+        if moved:
+            if a.get("statKind"):
+                self._stat_end(a, a["statKind"], {})
+            self._log("info", f"V1: {goal.get('stage')}" + (f" · {skill} → {level}" if skill and level else ""), a["id"])
+            a.update(state=state, activity="idle", fails=0, note="", waitSince=None, waitUntil=None, restDone=False, restUntil=None,
+                     runDone=False, run=None)
+            if skill and (skill != cur or a.get("skill") is None):
+                a["skill"] = skill
+                have = chars.get(skill)
+                if skill != cur or not a.get("charName"):
+                    a.update(charName=have["name"] if have else None, needCreate=not have, level=None, quests={})
+                    a["class"] = have["class"] if have else None
+                    if a.get("nameRes") and have:
+                        self._name_release(a)
+        if state == "ON" and skill:
+            run = a.get("run") or {"n": self.V1_RUN_NO[skill], "class": a.get("class"), "main": skill == "perf", "startedAt": self._now()}
+            run.update(target=level, quests=quests)
+            a["run"] = run
+        return True
+
     def _sweep_timers(self) -> bool:
+        if getattr(self, "v1", False):
+            return False                                   # V1 mode: V1 counts the 72 hours
         now, changed = self._now(), False
         for a in self.s["accounts"].values():
             # 72 h after the first 기량 reached 15 the CHALLENGE WEEK (READY here) starts at that moment, also in the middle of a
@@ -400,7 +456,7 @@ class FarmStore:
             new_name = None
         return {"action": "level", "needCreate": bool(a["needCreate"]), "class": cls, "newName": new_name,
                 "profile": self._profile_for(cls), "createProfile": self._create_profile_for(cls), "charName": a["charName"],
-                "target": run["target"] if run else self.s["settings"]["targetLevel"],
+                "target": (a.get("goal") or {}).get("level") if getattr(self, "v1", False) else run["target"] if run else self.s["settings"]["targetLevel"],
                 "quests": list(run.get("quests") or []) if run else []}
 
     def _quests_done(self, a: dict) -> bool:
@@ -447,7 +503,20 @@ class FarmStore:
 
     def _start_task(self, a: dict) -> dict | None:
         if self._eligible(a):
-            if a["state"] == "ON":                    # READY: a 21-run on a NEW character; the server picks the job once and it stays
+            if a["state"] == "ON" and getattr(self, "v1", False):      # V1 mode: the run is what V1's goal says (follow_v1)
+                run = a.get("run")
+                if not run:
+                    return None
+                if not run.get("class"):
+                    cls = self._choose_class()
+                    if not cls:
+                        self._set_error(a, "no class available (check the excluded list / class report)", True)
+                        return None
+                    run["class"] = cls
+                    a.update({"class": cls, "charName": None, "needCreate": True, "level": None, "quests": {}})
+                if a.get("statKind") != "r21":
+                    self._stat_begin(a, "r21")
+            elif a["state"] == "ON":                    # READY: a 21-run on a NEW character; the server picks the job once and it stays
                 if not a.get("run"):
                     st = self.s["settings"]
                     if a["charName"] and not a.get("mainChar") and not a.get("runs"):
@@ -606,6 +675,8 @@ class FarmStore:
             if event == "heartbeat":
                 char = body.get("charName")
                 char_ok = not a["charName"] or not char or a["charName"] == char
+                if getattr(self, "v1", False) and not a["charName"]:
+                    char_ok = False                    # V1 mode: the 기량 V1 asked for is not made yet; a level of another 기량 is not its level
                 if isinstance(level, (int, float)) and char_ok and not (a["needCreate"] and not char):
                     a["level"] = level
                 run = a.get("run")
@@ -613,7 +684,8 @@ class FarmStore:
                 q = body.get("quests")
                 if run and isinstance(q, dict) and char_ok:
                     a["quests"] = {str(k)[:12]: v for k, v in list(q.items())[:20] if isinstance(v, int)}
-                if (a["activity"] == "leveling" and self._eligible(a) and not a["needCreate"] and char_ok
+                if (not getattr(self, "v1", False)        # V1 mode: V1 sees the level and 임무 and says what comes next
+                        and a["activity"] == "leveling" and self._eligible(a) and not a["needCreate"] and char_ok
                         and isinstance(level, (int, float)) and level >= goal and (not run or self._quests_done(a))):
                     self._finish_run(a) if run else self._finish_leveling(a)
                 if a["fails"] and a["activity"] != "idle" and body.get("stage") == "FIELD":
@@ -624,6 +696,8 @@ class FarmStore:
                 a.pop("nameRes", None)
                 if body.get("class") and not a.get("run"):     # a run's class is fixed by the server
                     a["class"] = str(body["class"])[:64]
+                if getattr(self, "v1", False):
+                    a.setdefault("chars", {})[self._v1_skill_now(a)] = {"name": a["charName"], "class": (a.get("run") or {}).get("class") or a.get("class")}
                 self._log("info", f"character created: {a['charName']} ({a['class']})", aid)
             elif event == "name_taken":                # the game refused the name (0x0013: taken / not allowed): never offered again
                 name = str(body.get("name") or "")[:20]
@@ -637,6 +711,8 @@ class FarmStore:
                     if a.get("run") and a["run"].get("main"):
                         a["run"]["main"] = False
                     a.update(charName=None, needCreate=True, level=None)
+                    for k in [k for k, v in (a.get("chars") or {}).items() if (v.get("name") or "").lower() == name.lower()]:
+                        del a["chars"][k]
                     self._log("warn", f"캐릭터 {name}이(가) 계정에 없어요 (삭제됨) -> 새로 만들어요", aid)
             elif event == "unload":                    # the controller script stopped (see on_unload): say why, the game goes on without it
                 why = {"disabled": "스크립트가 꺼졌어요", "panic": "패닉 모드", "deleted": "스크립트가 삭제됐어요"}.get(str(body.get("reason")), str(body.get("reason"))[:20])
@@ -649,6 +725,12 @@ class FarmStore:
                 if body.get("code") == "bad_class":       # only a controller older than v0.6.0 passes the job to Violet's Auto Char as a class
                     a["note"] = "old controller script (needs v0.6.0)"
                     self._log("warn", "controller script is older than v0.6.0: it cannot create a Classic character. Replace farm_worker.lua", aid)
+                elif body.get("code") in SLOT_ERRORS and getattr(self, "errors_on_hold", False):
+                    # V1 mode: the hub does not end a RACER by itself (V1 says when it is FINAL DAY). Said once, shown in 현황.
+                    msg = "빈 기량 자리가 없어요 (새 기량을 만들 수 없음)"
+                    if a.get("note") != msg:
+                        self._log("warn", msg, aid)
+                    a["note"] = msg
                 elif body.get("code") in SLOT_ERRORS:
                     if a["state"] != "COMPLETE":
                         a.update(state="COMPLETE", activity="idle", runDone=False, run=None, fails=0, note="빈 캐릭터 슬롯이 없어요")
