@@ -85,6 +85,7 @@ NAMES_CTL = 8                  # ... and from this one they also count the items
 HOLD_MAX_MIN = 360            # 수동 시험: the longest the server may be told not to close games (it ends by itself)
 FAST_MIN_MIN, FAST_MAX_MIN = 5, 60   # 시험 교대: one seat's blocks of this many minutes, A -> B -> C -> A ... (instead of ~8 h each)
 FAST_MAX_MS = 6 * HOUR          # ... for at most this long, then the seat's own plan again
+SWAP_MIN_MIN, SWAP_MAX_MIN = 5, 120   # RACER 전환 (agent test button): one RACER of an ENTRY runs for this many minutes, then V1's schedule again
 EXTRA_CTL = 11                 # controllers from this version on also list the profiles past Violet's 512 cut (tower, v0.7.2)
 SHOP_CTL = 10                  # controllers from this version on know `shopxfer` (메소 이전: the worker buys from the tower's FM shop)
 XFER_CTL = 5                   # controllers from this version on know the `dropxfer` action; they also report x / y, and a tower loots when told to
@@ -248,6 +249,9 @@ class Fleet:
         if not (isinstance(fs, dict) and isinstance(fs.get("seat"), str) and all(isinstance(fs.get(k), int) for k in ("ms", "t0", "until"))
                 and fs["ms"] > 0):
             f["fast"] = None
+        sw0 = f.get("swap")               # RACER 전환: seat key -> {"login", "t0", "until"} (owner's test command from the agent)
+        f["swap"] = {k: v for k, v in sw0.items() if isinstance(v, dict) and isinstance(v.get("login"), str)
+                     and all(isinstance(v.get(x), int) for x in ("t0", "until"))} if isinstance(sw0, dict) else {}
         f.setdefault("profiles", [])     # last list reported by Violet: {"id","name","running","proxyId"}
         f.setdefault("proxies", [])      # {"id","name","ip","port"}
         f.setdefault("issued", {})       # profile id -> {"t": ms}
@@ -384,7 +388,18 @@ class Fleet:
                 best, hit = entry, n
         return best
 
+    def _swap_cur(self, slot: dict, now: int):
+        """RACER 전환 (owner's test command from the agent): while it lasts, the chosen RACER's block covers the seat. The hub does not
+        choose anyone itself: no command = V1's schedule (or the own plan) exactly as before."""
+        sw = self.f.get("swap", {}).get(f"{slot['pc']}-{slot['n']}")
+        if not sw or not (sw["t0"] <= now < sw["until"]) or sw["login"] not in slot["members"]:
+            return None
+        return {"idx": slot["members"].index(sw["login"]), "start": sw["t0"], "end": sw["until"], "login": sw["login"]}
+
     def _plan_locate(self, slot: dict, now: int) -> dict:
+        sw = self._swap_cur(slot, now)
+        if sw:
+            return {"cur": sw, "next": None}
         entry = self._plan_entry(slot)
         cur = nxt = None
         for b in self.v1plan["blocks"] if entry else []:
@@ -417,6 +432,9 @@ class Fleet:
         """locate() for a slot, remembered until the current block ends (or the next one starts)."""
         if self._plan_on(now):
             return self._plan_locate(slot, now)
+        sw = self._swap_cur(slot, now)
+        if sw:
+            return {"cur": sw, "next": None}
         key = f"{slot['pc']}-{slot['n']}"
         fs = self.f.get("fast")
         sig = (slot["offset"], fs["t0"] if fs and fs.get("seat") == key else None)
@@ -544,6 +562,9 @@ class Fleet:
         """_turn_own, and when nobody of the seat may play: a NEW account of a waiting group (빈 시간 채우기, see _filler)."""
         if self._plan_on(now):
             return self._plan_turn(slot, now)
+        sw = self._swap_cur(slot, now)
+        if sw:
+            return sw["login"] if sw["login"] in self.f["roster"] else None
         cur = cur if cur is not None else self._locate(slot, now)["cur"]
         own = self._turn_own(slot, now, cur) if cur else None
         key = f"{slot['pc']}-{slot['n']}"
@@ -2298,6 +2319,45 @@ class Fleet:
         self._audit(f"시험 교대 켬: 세션 {seat}, {m}분씩 A → B → C" + (" (이 세션만 켜요)" if self.f["fast"]["only"] else ""))
         return {"ok": True, "fast": self._fast_view(seat, now)}
 
+    def swap_set(self, body: dict) -> dict:
+        """RACER 전환 (agent test button): {"seat": "1-1", "car": login, "minutes": 5..120} - that RACER of the ENTRY runs now (the
+        other one closes, the agent presses its Launch, with the usual spreading delays), then V1's schedule again by itself.
+        {"seat": "1-1", "off": true} ends it early. Only a RACER of that ENTRY can be chosen; the hub chooses nothing itself."""
+        now = self._now()
+        seat = str(body.get("seat") or "")
+        slot = self.f["slots"].get(seat)
+        if slot is None:
+            return {"error": "no such entry"}
+        self.f["swap"] = {k: v for k, v in self.f["swap"].items() if v["until"] > now}
+        if body.get("off"):
+            old = self.f["swap"].pop(seat, None)
+            self._loc.pop(seat, None)
+            self._save()
+            if old:
+                self._audit(f"RACER 전환 끝: ENTRY {seat}")
+            return {"ok": True}
+        car = str(body.get("car") or "")
+        if not car or car not in slot["members"]:
+            return {"error": "not a racer of this entry"}
+        m = self._whole(body.get("minutes"), SWAP_MIN_MIN, SWAP_MAX_MIN)
+        if m is None:
+            return {"error": "bad minutes"}
+        self.f["swap"][seat] = {"login": car, "t0": now, "until": now + m * 60_000}
+        self._loc.pop(seat, None)
+        self.f["issued"].pop("w:" + car, None)             # its Launch may be pressed at once (no retry wait from an older try)
+        self._save()
+        letter = "ABC"[slot["members"].index(car)]
+        self._audit(f"RACER 전환: ENTRY {seat} → {letter} ({m}분)")
+        return {"ok": True, "swap": self._swap_view(seat, now)}
+
+    def _swap_view(self, key: str, now: int):
+        sw = self.f.get("swap", {}).get(key)
+        if not sw or not (sw["t0"] <= now < sw["until"]):
+            return None
+        sl = self.f["slots"].get(key)
+        return {"login": sw["login"], "idx": sl["members"].index(sw["login"]) if sl and sw["login"] in sl["members"] else None,
+                "left": sw["until"] - now}
+
     def _fast_view(self, key: str, now: int):
         fs = self._fast(key, now)
         return {"min": fs["ms"] // 60_000, "left": fs["until"] - now, "only": bool(fs.get("only"))} if fs else None
@@ -3815,7 +3875,8 @@ class Fleet:
                                   "turn": slot["members"].index(turn) if turn and not filler else None,
                                   "fill": self._member(filler, now) if filler else None,
                                   "group": self._gname_by_id(slot.get("group")), "cur": loc["cur"], "next": loc["next"], "span": span,
-                                  "fast": self._fast_view(key, now)})
+                                  "fast": self._fast_view(key, now), "swap": self._swap_view(key, now),
+                                  "entry": self._plan_entry(slot) if self._plan_on(now) else None})
                 out["slots"] = slots
 
             if view in ("all", "manage"):
