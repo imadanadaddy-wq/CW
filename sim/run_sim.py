@@ -327,7 +327,7 @@ def run(args, rng, clock, v1: V1, tmp: str) -> int:
         for login, g in games.items():
             a = farm.s["accounts"].get(str(g.pid)) or {}
             vc = vcars.get(login) or {}
-            stage_v1 = stage_of(vc, now)
+            stage_v1 = stage_of(vc, now, allv.get("terms") or {})
             hub_label = states.get(a.get("state"), a.get("state"))
             lr = live.get(login) or {}
             snap["cars"][login] = {
@@ -400,20 +400,22 @@ def run(args, rng, clock, v1: V1, tmp: str) -> int:
     return 0
 
 
-def stage_of(c: dict, now: int):
-    """V1 schedule.js stageOf 그대로 (화면 · 스케줄이 쓰는 단계)."""
+def stage_of(c: dict, now: int, terms: dict):
+    """V1 schedule.js stageOf 그대로 (화면 · 스케줄이 쓰는 단계). 숫자는 V1이 주는 terms에서."""
+    first, wait_h, target = terms.get("first", 15), terms.get("wait_h", 72), terms.get("target", 22)
+    order, each = terms.get("order") or ["speed", "safety", "perf"], terms.get("missions_each", 2)
     if not c:
         return None
     if c.get("spare"):
         return "SPARE"
-    if (c.get("perf") or 0) < 15:
+    if (c.get("perf") or 0) < first:
         return "NEWBIE"
     import datetime
     ra = c.get("ready_at")
     ready = int(datetime.datetime.fromisoformat(ra.replace("Z", "+00:00")).timestamp() * 1000) if ra else now
-    if now - ready < 72 * H:
+    if now - ready < wait_h * H:
         return "READY"
-    if c.get("speed", 0) >= 20 and c.get("safety", 0) >= 20 and c.get("perf", 0) >= 20 and c.get("missions_done", 0) >= 6:
+    if all((c.get(k) or 0) >= target and (c.get(k + "_missions") or 0) >= each for k in order):
         return "FINAL DAY"
     return "CHALLENGE WEEK"
 

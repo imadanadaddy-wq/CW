@@ -164,9 +164,7 @@ class V1Sync:
                 self.fleet.set_v1plan(sched.get("blocks") or [], self.fleet._now())
             out = dict(out, plan=len(self.fleet.v1plan["blocks"]), skipped=len(want["skipped"]), skippedNames=", ".join(want["skipped"][:8]))
             self._note_free(data)
-            forced = self._apply_force(data)
-            if forced:
-                out["forced"] = forced
+            self._note_goals(data)
             self._etag = self._got_tag                # only now: a read that failed to apply is fetched in full again
             self.last, self.last_error, self.last_at = out, None, time.time()
             self._since = time.time()
@@ -193,6 +191,27 @@ class V1Sync:
                     pass
         with self.lock:
             self.fleet.v1free = free
+
+    def _note_goals(self, data: dict) -> None:
+        """V1 counts the stages (owner, 2026-12-09): each CAR comes with goal {"stage", "skill", "level", "missions"}. The hub keeps
+        it and makes its own record say the same (farm.follow_v1); 단계 바꾸기 on V1 changes V1's own numbers, so it arrives here too."""
+        goals = {}
+        for c in data.get("cars") or []:
+            g = c.get("goal") if isinstance(c, dict) else None
+            if isinstance(g, dict) and g.get("stage"):
+                goals[_s(c.get("name"), 120)] = {"stage": g.get("stage"), "skill": g.get("skill"), "level": g.get("level"), "missions": g.get("missions")}
+        with self.lock:
+            fleet = self.fleet
+            fleet.v1goals = goals
+            fleet.farm.errors_on_hold = fleet.farm.v1 = True
+            changed = False
+            for login, goal in goals.items():
+                pid = (fleet.f["roster"].get(login) or {}).get("profileId")
+                a = fleet.farm.s["accounts"].get(str(pid)) if pid is not None else None
+                if a is not None and fleet.farm.follow_v1(a, goal):
+                    changed = True
+            if changed:
+                fleet.farm._save_soon()
 
     def _apply_force(self, data: dict) -> int:
         """단계 바꾸기 (V1 PIT): V1 puts {"id", "to", "at"} on a CAR, the hub carries it out once with the old test actions. The hub

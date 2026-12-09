@@ -136,6 +136,8 @@ def _label(naming: dict, group: str, key):
 
 def level_to(naming: dict, row: dict) -> str:
     """Which CAR skill the level goes into on V1: READY's 21 run by run number (run3 = the first character), else default."""
+    if row.get("skill") in SKILLS:            # V1 mode: the 기량 V1 itself told the hub to level (fleet.v1goals), passed back as is
+        return row["skill"]
     lt = naming.get("levelTo") if isinstance(naming.get("levelTo"), dict) else {}
     key = "default"
     if row.get("state") == "ON" and row.get("run"):
@@ -191,6 +193,7 @@ def row_for(farm_state: dict, account_id, body: dict, login: str | None = None, 
             "run": run.get("n") if run else None,    # 21 run number (1 = slot 2, 2 = slot 3, 3 = the first character again)
             "runMain": bool(run.get("main")) if run else False,
             "runs": a.get("runs") or 0,              # runs finished in this cycle
+            "skill": a.get("skill") if a.get("goal") else None,   # V1 mode: V1's own 기량 name for the one being leveled
             "cls": (run.get("class") if run else None) or a.get("class"),   # job profile: hub only, sent as a trait
             "quests": sum(1 for v in quests.values() if v == 2),
             "meso": row["meso"] if row["meso"] is not None else _num(a.get("meso")),
@@ -318,6 +321,8 @@ class Mirror:
         if not out and not faults and reg is None:
             return True
         body = {"rows": out}
+        m = (self.naming or {}).get("missions")       # how many 임무 a 기량 has to clear: V1 counts the stages with it (ids stay here)
+        body["missions_each"] = len(mission_ids(m)) if isinstance(m, dict) else 0
         if reg is not None:
             body["register"] = reg
         if faults:

@@ -11,12 +11,16 @@ from v1sync import V1Sync
 
 def v1(cars=6, comps=2, entries=(("E1", "1", 1, 0), ("E2", "1", 2, 1)), check="승인"):
     return {"leagues": [{"name": "1", "no": 1, "tower": "T"}],
-            "cars": [{"name": f"car{i}@m.com", "secret": f"PW{i}"} for i in range(cars)],
+            "cars": [{"name": f"car{i}@m.com", "secret": f"PW{i}", "goal": dict(NEWBIE)} for i in range(cars)],
             "components": [{"name": f"10.0.0.{i}:80:u{i}:p{i}", "a": f"10.0.0.{i}", "b": "80", "c": f"u{i}", "d": f"p{i}"} for i in range(comps)],
             "entries": [{"name": n, "league": lg, "slot": s, "tower_check": check, "cars": [f"car{3 * k + j}@m.com" for j in range(3)],
                          "component": f"10.0.0.{k}:80:u{k}:p{k}"} for n, lg, s, k in entries]}
 
 H = 3600_000
+NEWBIE = {"stage": "NEWBIE", "skill": "perf", "level": 15, "missions": 0}
+READY = {"stage": "READY", "skill": "perf", "level": None, "missions": 0}
+WEEK = lambda skill, missions=0: {"stage": "CHALLENGE WEEK", "skill": skill, "level": 22, "missions": missions}
+FINAL = {"stage": "FINAL DAY", "skill": None, "level": None, "missions": 0}
 
 
 class T(unittest.TestCase):
@@ -237,23 +241,20 @@ class Sim(T):
         self.assertEqual(self.fl._v1_free("car0@m.com", self.now), self.now + H)
         self.assertEqual(self.fl._v1_free("car1@m.com", self.now), 0)
 
-    def test_force_runs_once(self):
+    def test_force_is_v1s_own_business(self):
+        """단계 바꾸기 changes V1's own numbers; the hub runs no action for it and only follows the stage V1 sends."""
         self.sync.run_once()
-        f = {"id": "x1", "to": "FINAL DAY", "at": self.iso(self.now)}
-        self.data["cars"][0]["force"] = f
+        self.data["cars"][0]["force"] = {"id": "x1", "to": "FINAL DAY", "at": self.iso(self.now)}
         self.fl.f["profiles"] = [{"id": 900, "name": "car0@m.com", "running": False, "proxyId": None}]
         self.fl._match()
         from farm import _new_account
         self.farm.s["accounts"]["900"] = _new_account("900", "car0@m.com")
         self.sync.run_once()
+        self.assertEqual(self.farm.s["accounts"]["900"]["state"], "NEW")
+        self.assertNotIn("car0@m.com", self.fl.f.get("v1force") or {})
+        self.data["cars"][0]["goal"] = dict(FINAL)
+        self.sync.run_once()
         self.assertEqual(self.farm.s["accounts"]["900"]["state"], "COMPLETE")
-        self.farm.s["accounts"]["900"]["state"] = "ON"
-        self.sync.run_once()                                              # the same id: not again
-        self.assertEqual(self.farm.s["accounts"]["900"]["state"], "ON")
-        self.data["cars"][0]["force"] = {"id": "x2", "to": "NEWBIE", "at": self.iso(self.now - 3600_000)}
-        self.sync.run_once()                                              # too old: not run
-        self.assertEqual(self.fl.f["v1force"]["car0@m.com"].get("err"), "old")
-        self.assertEqual(self.farm.s["accounts"]["900"]["state"], "ON")
 
     def test_racer_swap_from_agent(self):
         """Owner, 2026-12-09: the agent's RACER 전환 test button. The chosen RACER of the ENTRY runs (the one on its V1 turn closes),
@@ -468,6 +469,8 @@ class Relay(T):
         fl = self.fl
         a = self.acct("car1@m.com", 901, state="WAIT", charName="Abcd", needCreate=False, waitSince=self.now - 5 * H,
                       waitUntil=self.now + 60 * H, dayN=self.now // 86_400_000, dayMs=20 * H, dayDone=self.now // 86_400_000)
+        self.data["cars"][1]["goal"] = dict(READY)
+        self.sync.run_once()
         cmd = fl._decide("901", 1)
         self.assertEqual((cmd["action"], cmd["runUntil"]), ("rest", self.now + H))
 
@@ -500,6 +503,65 @@ class Relay(T):
         self.data["entries"][-1]["league"] = ""                          # in no LEAGUE (REPAIR): V1 does not want it run, nothing to say
         self.sync._etag = ""
         self.assertEqual(self.sync.run_once()["skipped"], 0)
+
+
+class Stage(Relay):
+    """형 (2026-12-09): V1 is the only place that counts stages. The hub has no 15 / 72 h / 22 of its own: it follows the stage, the 기량,
+    the target level and the 임무 V1 sends for each CAR, in the order V1 gives them (기량 2 -> 3 -> 1)."""
+
+    def goal(self, g, i=1):
+        self.data["cars"][i]["goal"] = dict(g)
+        self.sync.run_once()
+
+    def test_the_whole_way_follows_v1(self):
+        self.sync.run_once()
+        fl = self.fl
+        a = self.acct("car1@m.com", 901)
+        self.farm.update_settings({"runQuests": [1001, 1002]})
+        cmd = fl._decide("901", 1)
+        self.assertEqual((cmd["action"], cmd["target"], cmd["needCreate"], cmd["quests"]), ("level", 15, True, []))
+        self.farm.report({"account": "901", "event": "char_created", "charName": "Perf1"}, decide=lambda aid: {})
+        # level 30 reported: the hub ends nothing by itself
+        self.farm.report({"account": "901", "event": "heartbeat", "level": 30, "charName": "Perf1"}, decide=lambda aid: {})
+        self.assertEqual((a["state"], a["activity"]), ("NEW", "leveling"))
+        self.goal(READY)
+        cmd = fl._decide("901", 1)
+        self.assertEqual((a["state"], cmd["action"], cmd["charName"], cmd["runUntil"]), ("WAIT", "rest", "Perf1", self.now + H))
+        a["waitUntil"] = self.now - H                       # an old timer of the hub's own: nothing happens
+        fl._decide("901", 1)
+        self.assertEqual(a["state"], "WAIT")
+        self.goal(WEEK("speed", 2))                         # 기량 2: a new one, to 22, with the 임무
+        cmd = fl._decide("901", 1)
+        self.assertEqual((a["state"], cmd["action"], cmd["target"], cmd["needCreate"], cmd["quests"]), ("ON", "level", 22, True, [1001, 1002]))
+        self.farm.report({"account": "901", "event": "char_created", "charName": "Speed1"}, decide=lambda aid: {})
+        self.farm.report({"account": "901", "event": "heartbeat", "level": 22, "charName": "Speed1", "quests": {"1001": 2, "1002": 2}}, decide=lambda aid: {})
+        self.assertEqual((a["state"], a["charName"], a["skill"]), ("ON", "Speed1", "speed"))      # still V1's call
+        self.goal(WEEK("safety", 2))
+        cmd = fl._decide("901", 1)
+        self.assertEqual((cmd["needCreate"], cmd["charName"], a["skill"], a["quests"]), (True, None, "safety", {}))
+        self.farm.report({"account": "901", "event": "char_created", "charName": "Safe1"}, decide=lambda aid: {})
+        self.goal(WEEK("perf", 2))                          # 기량 1 again: the first one, no new 기량
+        cmd = fl._decide("901", 1)
+        self.assertEqual((cmd["needCreate"], cmd["charName"], cmd["target"]), (False, "Perf1", 22))
+        self.goal(FINAL)
+        self.assertEqual(fl._decide("901", 1)["action"], "idle")
+        self.assertEqual(a["state"], "COMPLETE")
+
+    def test_no_stage_from_v1_means_no_decision(self):
+        self.sync.run_once()
+        self.acct("car1@m.com", 901)
+        self.data["cars"][1].pop("goal")
+        self.sync.run_once()
+        self.assertEqual(self.fl._decide("901", 1), {"action": "idle", "reason": "no_v1"})
+
+    def test_v1_gets_its_own_skill_name_and_the_mission_count(self):
+        import mirror
+        self.sync.run_once()
+        a = self.acct("car1@m.com", 901)
+        self.goal(WEEK("safety"))
+        self.fl._decide("901", 1)
+        row = mirror.row_for(self.farm.s, "901", {"stage": "FIELD", "level": 3}, login="car1@m.com", pc=1)
+        self.assertEqual(mirror.level_to({"levelTo": {"default": "perf", "run2": "speed"}}, row), "safety")
 
 
 if __name__ == "__main__":

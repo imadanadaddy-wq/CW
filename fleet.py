@@ -302,6 +302,7 @@ class Fleet:
         self._loc = {}                   # slot key -> (computed at, valid until, locate() result)
         self.plan_mode = False           # V1_SYNC on (v1sync.py): whose turn it is comes from V1's schedule only, never from the own plan
         self.v1plan = None               # the last V1 schedule: {"at", "blocks", "entryCars"}
+        self.v1goals = {}                # CAR -> V1's goal {"stage", "skill", "level", "missions"} (v1sync): the hub counts no stage itself
         self.v1free = {}                 # V1 SIMULATION 꺼짐 신호 끄기: CAR -> until (ms), from v1sync
         if f["groupsUsed"] and not f["groupMode"]:      # state saved while "last group deleted" still meant "fill the seats from the queue"
             f["groupMode"] = True
@@ -3742,7 +3743,7 @@ class Fleet:
         a = farm.s["accounts"].get(aid)
         if not a:
             return {"action": "idle", "reason": "unknown_account"}
-        farm.errors_on_hold = plan
+        farm.errors_on_hold = farm.v1 = plan
         if plan and (a["state"] in ("ERROR", "BANNED") or not a["enabled"]):
             # V1 mode: an ERROR / switched-off mark of the hub's own never keeps a RACER waiting at character select (it said
             # "idle" for ever while V1 showed it on its turn). It carries on where it was: a run in progress, else NEWBIE.
@@ -3765,6 +3766,15 @@ class Fleet:
             if a["activity"] == "resting" and a["state"] == "WAIT" and a["charName"]:
                 return farm._rest_cmd(a)
             return {"action": "idle", "reason": "no_v1"}
+        if plan:
+            goal = self.v1goals.get(a["name"])
+            if not goal:                            # V1 said nothing about this CAR's stage: the hub does not guess one
+                key = (aid, "no_goal")
+                if self._now() - self._leave_logged.get(key, -10 ** 15) >= 10 * 60_000:
+                    self._leave_logged[key] = self._now()
+                    farm._log("warn", "V1이 이 CAR의 단계를 보내지 않아서 허브는 아무것도 정하지 않아요", aid)
+                return {"action": "idle", "reason": "no_v1"}
+            farm.follow_v1(a, goal)
         slot, idx, win = self._scheduled(a["name"])
         free = self._v1_free(a["name"], self._now()) if plan else 0
         if free and win is None:                    # V1 SIMULATION 꺼짐 신호 끄기: this CAR plays now whatever the schedule says
