@@ -330,12 +330,35 @@ class Sim(T):
         fl._boot = t[0]                                               # the hub just started: no spreading delay in V1 mode
         self.assertEqual(fl._launch_at("car1@m.com", self.slot_of("car1@m.com"), t[0] - 5), t[0] - 5)
         fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True, "profiles": []})
-        self.assertTrue(why().startswith("켜지는 중"))                 # handed out at once by V1's block
-        for _ in range(3):                                            # never started: pressed again every 2 min, not every 10
+        self.assertEqual(why(), "출발 넘김")                           # handed out at once by V1's block
+        fl.web_sync({"ask": True, "launchDone": [{"login": "car1@m.com", "ok": True}]})
+        self.assertEqual(why(), "켜지는 중 (1번 누름)")
+        for _ in range(2):                                            # never started: pressed again every 2 min, not every 10
             t[0] += F.LAUNCH_RETRY_MS
             fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True, "profiles": []})
-        self.assertIn("2분마다", why())
+            fl.web_sync({"ask": True, "launchDone": [{"login": "car1@m.com", "ok": True}]})
+        self.assertEqual(why(), "3번 눌렀는데 안 켜짐 · 2분마다 다시")
 
+    def test_agent_view_counts_only_real_presses(self):
+        """형 (2026-12-09): "9번 눌러도 안 켜졌다는데 누른 것 같지 않아". The hub counted its hand-outs as presses. Now the agent says
+        what really happened to each one, and the 현황 shows that instead."""
+        import fleet as F
+        self.sync.run_once()
+        fl, t = self.fl, [self.now]
+        fl._now = lambda: t[0]
+        why = lambda: next(s for s in fl.agent_view(t[0])["seats"] if s["entry"] == "E1")["why"]
+        fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True, "profiles": []})
+        fl.web_sync({"ask": True, "launchDone": [{"login": "car1@m.com", "ok": False, "why": "nocard"}]})
+        self.assertEqual(why(), "카드 못 찾음 'car1@m.com'")
+        for code, text in (("offline", "LEAGUE 컴퓨터 꺼짐"), ("dry", "에이전트 '스케줄대로 출발' 꺼짐")):
+            fl.web_sync({"ask": True, "launchDone": [{"login": "car1@m.com", "ok": False, "why": code}]})
+            self.assertEqual(why(), text)
+        self.assertEqual(int(fl.f["roster"]["car1@m.com"].get("webPress") or 0), 0)
+        t[0] += F.LAUNCH_RETRY_MS                                      # handed out again, the agent never answers (old agent)
+        fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True, "profiles": []})
+        t[0] += 31_000
+        fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True, "profiles": []})
+        self.assertEqual(why(), "넘겼는데 에이전트 답 없음")
 
 if __name__ == "__main__":
     unittest.main()

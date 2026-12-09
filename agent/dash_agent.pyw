@@ -97,6 +97,10 @@ def parse_line(line, stats):
     if "Launch 눌렀음" in line:
         stats["launches"] = stats.get("launches", 0) + 1
         return "acc"
+    if "Launch 못 누름" in line or "Launch 눌렀는데" in line:
+        return "bad"
+    if "[드라이런] Launch" in line:
+        return "warn"
     if "프록시 바꿈:" in line:
         stats["proxies"] = stats.get("proxies", 0) + 1
         return "acc"
