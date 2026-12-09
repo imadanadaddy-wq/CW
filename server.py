@@ -252,15 +252,10 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 for r in fleet.hold.it["last"].values():
                     if now_ms - (r.get("t") or 0) < 3 * 60_000:
                         games["towers" if r.get("role") == "tower" else "workers"] += 1
-        prov = None
-        if fleet is not None and fleet.plan_mode:
-            with farm._lock:
-                prov = fleet._v1_prov_status(now_ms)
         return {"now": time.time(), "games": games, "checklist": checklist(now_ms),
                 "feed": mirror.status() if mirror is not None else {"on": False},
                 "sync": v1sync.status() if v1sync is not None else {"on": False},
-                "market": {"items": len(market.s["items"]), "fetchedAt": market.s["fetchedAt"]} if market is not None else None,
-                "prov": prov}
+                "market": {"items": len(market.s["items"]), "fetchedAt": market.s["fetchedAt"]} if market is not None else None}
 
     class Handler(BaseHTTPRequestHandler):
         timeout = REQUEST_TIMEOUT_S
@@ -654,6 +649,10 @@ def main() -> None:
     if v1sync.on and not v1sync.dry and mirror.on:   # the agent's ban signals go to V1 as 고장 (never as ban); V1's answer (REPAIR) is read back at once
         fleet.on_ban = mirror.note_faults
         mirror.on_repair = v1sync.kick
+        def register_status():
+            with farm._lock:
+                return fleet.v1_register_status()
+        mirror.register_fn = register_status          # ENTRY 등록 progress back to V1 (which CARs have their profile)
     print(f"v1sync: on={v1sync.on}" + (" dry" if v1sync.dry else "") + (f" every={v1sync.every_s:g}s" if v1sync.on else ""), flush=True)
     server = ThreadingHTTPServer((host, port),
                                  make_handler(checker, allow_origin, token, page, setup_script, headers_store, farm,

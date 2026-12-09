@@ -2683,13 +2683,19 @@ class Fleet:
             if g["accounts"] != w["accounts"]:
                 g["accounts"] = list(w["accounts"])
                 changed.append(f"~{self._gname(g)}")
+            if bool(g.get("register")) != bool(w.get("register")):    # V1 PIT: ENTRY 등록 / 등록 멈춤
+                g["register"] = bool(w.get("register"))
+                if g["register"]:
+                    for login in g["accounts"]:
+                        self.f["roster"].get(login, {}).pop("provTry", None)     # pressed again: the failed ones are tried again
+                changed.append(("등록 " if g["register"] else "등록 멈춤 ") + self._gname(g))
             label = clean_proxy(w.get("proxy"))
             if g["proxy"] != label:
                 self._set_group_proxy(g, label)
                 changed.append(f"~{self._gname(g)}")
         gid = max([g["id"] for g in self.f["groups"]] + [0]) + 1
         for (bundle, n), w in sorted(wanted.items()):
-            g = {"id": gid, "bundle": bundle, "n": n, "accounts": list(w["accounts"]), "proxy": ""}
+            g = {"id": gid, "bundle": bundle, "n": n, "accounts": list(w["accounts"]), "proxy": "", "register": bool(w.get("register"))}
             self.f["groups"].append(g)
             self._set_group_proxy(g, clean_proxy(w.get("proxy")))
             changed.append(f"+{self._gname(g)}")
@@ -2721,15 +2727,8 @@ class Fleet:
 
     def prov_set(self, body: dict) -> dict:
         p = self.f["prov"]
-        if self.plan_mode and body.get("action") in ("stop", "start"):     # V1 mode: the hub page's button (owner, 2026-12-09)
-            p["v1On"] = body.get("action") == "start"
-            if p["v1On"]:
-                for ent in self.f["roster"].values():
-                    ent.pop("provTry", None)
-            self._audit("ENTRY 프로필 만들기 " + ("시작" if p["v1On"] else "멈춤"))
-            self._save()
-            self.touch()
-            return {"ok": True, "on": p["v1On"]}
+        if self.plan_mode:          # V1 mode: ENTRY 등록 / 등록 멈춤 is pressed in V1 (owner, 2026-12-09); the hub only carries it out
+            return {"error": "V1 모드: ENTRY 등록은 V1 PIT에서 눌러요"}
         if body.get("action") == "stop":
             p["on"], p["left"], p["armed"] = False, 0, False
             self._audit("프로필 생성 중지")
@@ -2862,18 +2861,17 @@ class Fleet:
                 and int(ent.get("provTry") or 0) < PROV_MAX_TRY and self.sec.account_credentials(login)]
 
     def _create_ops_v1(self, pc: int) -> list:
-        """V1 mode (owner, 2026-12-09): the profiles of the ENTRYs made in V1 are created on the owner's button. The tower of LEAGUE N (PC_ID = N) creates the
+        """V1 mode (owner, 2026-12-09): the profiles of the ENTRYs made in V1 are created when the owner presses 등록 in V1. The tower of LEAGUE N (PC_ID = N) creates the
         profiles of LEAGUE N's ENTRYs, slot by slot, A/B/C, with the ENTRY's COMPONENTS as proxy. The old HERV rule stays: at most
         PROV_PER_HOUR (25) creates in any hour over all towers together (Violet counts per Violet account), and 15..75 s between two.
-        Runs only after the owner pressed "프로필 만들기 시작" on the hub page (prov_set start -> p["v1On"]) and until "멈춤"; while on,
-        an ENTRY added in V1 later is served too."""
+        Only ENTRYs the owner set to 등록 in V1 (PIT, entry.register = true -> group "register") are served; 등록 멈춤 stops them."""
         p, now = self.f["prov"], self._now()
-        if self.f["halt"]["on"] or not p.get("v1On") or not self.sec or not self.sec.ready:
+        if self.f["halt"]["on"] or not self.sec or not self.sec.ready:
             return []
         p["times"] = [t for t in p["times"] if now - t < 3_600_000]
         if len(p["times"]) >= PROV_PER_HOUR or not self._prov_gap_ok(now):
             return []
-        for g in sorted((g for g in self.f["groups"] if g["bundle"] == pc), key=lambda g: g["n"]):
+        for g in sorted((g for g in self.f["groups"] if g["bundle"] == pc and g.get("register")), key=lambda g: g["n"]):
             for login in self._v1_todo(g):
                 rec = self.f["issued"].get("c:" + login)
                 if rec and now - rec["t"] < LAUNCH_RETRY_MS:
@@ -2892,31 +2890,35 @@ class Fleet:
                 return [op]
         return []
 
-    def _v1_prov_status(self, now: int) -> dict:
-        """V1-mode profile creation for the hub page: on/off, this hour's count, ENTRY CARs still without a profile per LEAGUE."""
+    def v1_register_status(self, now: int | None = None) -> dict:
+        """What V1 gets back about 등록 (mirror.py "register"): which ENTRY CARs already have their profile, this hour's count, and the
+        CARs that will not be done (5 failures / no password). Racing words only: no profile ids, names or proxies."""
+        now = self._now() if now is None else now
         p = self.f["prov"]
-        wait, gaveup, nopw = {}, 0, 0
+        done, wait, stuck = [], 0, []
         for g in self.f["groups"]:
             for login in g["accounts"]:
                 ent = self.f["roster"].get(login) or {}
                 if ent.get("profileId") is not None:
+                    done.append(login)
+                elif not g.get("register"):
                     continue
-                if not (self.sec and self.sec.account_credentials(login)):
-                    nopw += 1
-                elif int(ent.get("provTry") or 0) >= PROV_MAX_TRY:
-                    gaveup += 1
+                elif not (self.sec and self.sec.account_credentials(login)) or int(ent.get("provTry") or 0) >= PROV_MAX_TRY:
+                    stuck.append(login)
                 else:
-                    wait[str(g["bundle"])] = wait.get(str(g["bundle"]), 0) + 1
-        return {"on": bool(p.get("v1On")), "hour": len([t for t in p["times"] if now - t < 3_600_000]), "hourMax": PROV_PER_HOUR,
-                "left": sum(wait.values()), "byLeague": wait, "gaveUp": gaveup, "noPw": nopw, "halt": bool(self.f["halt"]["on"]),
-                "store": bool(self.sec and self.sec.ready), "err": p.get("err") or ""}
+                    wait += 1
+        return {"cars": sorted(done), "stuck": sorted(stuck), "left": wait, "hour": len([t for t in p["times"] if now - t < 3_600_000]),
+                "max": PROV_PER_HOUR}
 
     def _v1_prov_row(self, now: int) -> dict:
-        s = self._v1_prov_status(now)
-        if not s["left"] and not s["gaveUp"] and not s["noPw"]:
-            return {"k": "prov", "ok": True, "text": "ENTRY 프로필이 모두 만들어져 있어요"}
-        text = f"프로필 없는 ENTRY CAR {s['left'] + s['gaveUp'] + s['noPw']}개" + (" · 만드는 중" if s["on"] else " · 위 '프로필 만들기 시작'을 눌러 주세요")
-        return {"k": "prov", "ok": False, "text": text}
+        s = self.v1_register_status(now)
+        regs = [g for g in self.f["groups"] if g.get("register")]
+        if not s["left"] and not s["stuck"]:
+            return {"k": "prov", "ok": True if regs else None,
+                    "text": f"등록한 ENTRY {len(regs)}개 프로필 모두 있음" if regs else "등록한 ENTRY 없음 (V1 PIT의 ENTRY에서 '등록')"}
+        text = (f"ENTRY 등록 중: 프로필 남은 {s['left']}개 · 이번 1시간 {s['hour']}/{s['max']} · LEAGUE 번호와 같은 PC_ID 타워가 만들어요"
+                + (f" · 못 만드는 CAR {len(s['stuck'])}개 (5번 실패 또는 비밀번호 없음)" if s["stuck"] else ""))
+        return {"k": "prov", "ok": False if s["stuck"] else None, "text": text}
 
     def _proxy_payload(self, label: str) -> dict:
         host, _, port = label.rpartition(":")

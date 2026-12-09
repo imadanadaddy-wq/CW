@@ -220,6 +220,8 @@ class Mirror:
         self._faults: list = []                   # the agent's ban signals, sent with the next POST as 고장 ("faults"; V1 does 반려 / REPAIR)
         self.on_missions = None                   # naming.json "missions" changed: (ids) -> farm runQuests (server.py)
         self._missions: list | None = None
+        self.register_fn = None                   # () -> fleet.v1_register_status(): ENTRY 등록 progress, sent as "register" when it changes
+        self._reg_sent: tuple | None = None       # (signature, when sent)
         self.on_repair = None                     # called when V1 answers that it took ENTRYs out (v1sync reads the new schedule at once)
         self._lock = threading.Lock()
         self._wake = threading.Event()
@@ -304,9 +306,20 @@ class Mirror:
                 continue                     # nothing new in this game since the last send
             out.append(row)
             sigs[row["name"]] = sig
-        if not out and not faults:
+        reg, reg_sig = None, None
+        if self.register_fn is not None:
+            try:
+                reg = self.register_fn()
+                reg_sig = json.dumps({k: v for k, v in reg.items() if k != "hour"}, sort_keys=True) + str(reg.get("hour"))
+                if self._reg_sent and self._reg_sent[0] == reg_sig and now - self._reg_sent[1] < RESEND_S:
+                    reg = None
+            except Exception as error:      # noqa: BLE001
+                reg, self.last_error = None, "register: " + str(error)[:160]
+        if not out and not faults and reg is None:
             return True
         body = {"rows": out}
+        if reg is not None:
+            body["register"] = reg
         if faults:
             body["faults"] = [fault(self.naming, x) for x in faults]
         try:
@@ -314,6 +327,8 @@ class Mirror:
             if faults and isinstance(got, dict) and got.get("repairs") and self.on_repair is not None:
                 self.on_repair(got["repairs"])
             self.sent += len(out)
+            if reg is not None:
+                self._reg_sent = (reg_sig, now)
             for name, sig in sigs.items():
                 self._last_sent[name] = (sig, now)
             if len(self._last_sent) > MAX_PENDING:
