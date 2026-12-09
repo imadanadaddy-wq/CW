@@ -142,14 +142,16 @@ def run(args, rng, clock, v1: V1, tmp: str) -> int:
     states = naming.get("states") or {}
     if args.missions:
         naming.setdefault("missions", {})["ids"] = [x.strip() for x in args.missions.split(",")]
-    # ---- V1 준비: LEAGUE 1, ENTRY n개 (CAR 3대 + COMPONENTS 1개), SPARE CAR
+    # ---- V1 준비: LEAGUE 1, ENTRY n개 (CAR 3대 + SPARE CAR 1대 + COMPONENTS 1개)
     n_e = args.entries
     cars = [f"r{i + 1:02d}" for i in range(3 * n_e + args.spares)]
     v1.call("POST", "/api/leagues/upsert", {"rows": [{"no": 1, "brand": "SIM"}]})
     v1.call("POST", "/api/components/upsert", {"rows": [{"line": f"10.9.0.{k + 1}:80:u{k}:p{k}"} for k in range(n_e)]})
     v1.call("POST", "/api/cars/upsert", {"rows": [{"name": c, "secret": "pw", "preferred_start": rng.choice([0, 6, 8, 14, 16, 22]),
                                                    "spare": i >= 3 * n_e} for i, c in enumerate(cars)]})
+    spares = cars[3 * n_e:]                     # ENTRY마다 전용 SPARE CAR 1대 (형, 2026-12-09). 모자라면 그 ENTRY는 SPARE 없음
     v1.call("POST", "/api/entries/upsert", {"rows": [{"name": f"E{k + 1}", "league": "1", "cars": cars[3 * k:3 * k + 3],
+                                                      "spare": spares[k] if k < len(spares) else None,
                                                       "component": f"10.9.0.{k + 1}:80:u{k}:p{k}"} for k in range(n_e)]})
 
     # ---- 허브: 실제 FarmStore / Fleet / V1Sync / Mirror

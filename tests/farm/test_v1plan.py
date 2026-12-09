@@ -115,6 +115,35 @@ class T(unittest.TestCase):
         self.sync.run_once()
         self.assertEqual(fl._create_ops(1)[0]["login"], "car5@m.com")
 
+    def test_entry_own_spare_car(self):
+        """Owner, 2026-12-09: ENTRY = 3 CAR + its own SPARE CAR. The SPARE gets the ENTRY's COMPONENTS, its profile on 출전 등록
+        ("<league>-<slot>-S"), plays only in its ENTRY's seat by V1's S blocks, and takes no seat of its own."""
+        import fleet as F
+        self.data["entries"][1]["spare"] = "car6@m.com"
+        for e in self.data["entries"]:
+            e["register"] = True
+        self.sync.run_once()
+        fl, t = self.fl, [self.now]
+        fl._now = lambda: t[0]
+        g = next(g for g in fl.f["groups"] if g["n"] == 2)
+        self.assertEqual(g["spare"], "car6@m.com")
+        self.assertEqual(fl.f["roster"]["car6@m.com"]["proxy"], "10.0.0.1:80")
+        self.assertIsNone(self.slot_of("car6@m.com"))                   # no seat of its own
+        self.assertEqual(fl._plan_slot("car6@m.com", t[0]), fl.f["slots"]["1-2"])
+        made = {}
+        for _ in range(40):
+            t[0] += F.PROV_GAP_MAX_MS
+            for o in fl._create_ops(1):
+                made[o["login"]] = (o["name"], o["proxy"]["ip"])
+                fl.report({"pc": 1, "event": "op_result", "op": "create", "login": o["login"], "ok": True, "profileId": 80 + len(made)})
+        self.assertEqual(made["car6@m.com"], ("1-2-S", "10.0.0.1"))
+        self.assertIn("car6@m.com", fl.v1_register_status(t[0])["cars"])
+        # V1 takes the SPARE off the ENTRY: it loses the COMPONENTS
+        del self.data["entries"][1]["spare"]
+        self.sync.run_once()
+        self.assertIsNone(g.get("spare"))
+        self.assertEqual(fl.f["roster"]["car6@m.com"]["proxy"], "")
+
     def test_components_swap_is_fitted_for_entries_on_track(self):
         """V1 swaps an ENTRY's COMPONENTS: for an ENTRY set to 출전 the hub puts the new one on its existing profiles (one at a time,
         never on a running one), and tells V1 which CARs are still being fitted."""

@@ -12,9 +12,9 @@ GET {MIRROR_URL}/api/all, then
 
     CAR        (name A, secret B)          -> account   (login = A, password = B, into the encrypted store)
     COMPONENTS (A:B:C:D)                   -> proxy     (ip:port = A:B, login C / D, into the encrypted store)
-    ENTRY      (3 CAR + 1 COMPONENTS, in a LEAGUE with a number)
+    ENTRY      (3 CAR + 1 SPARE CAR + 1 COMPONENTS, in a LEAGUE with a number)
                                            -> group     (bundle = league number, session = the ENTRY's number in it,
-                                                         accounts = the 3 CAR, proxy = the COMPONENTS' A:B)
+                                                         accounts = the 3 CAR, spare = its SPARE CAR, proxy = the COMPONENTS' A:B)
 
 V1 is the source: an account, proxy or group that is not in V1 is taken out here. Ban marks, holds and Violet profile links stay
 with HERV DASH. The schedule comes from V1 too: /api/all carries V1's PART schedule ("schedule": {"blocks": [...]}) and whose turn it
@@ -75,7 +75,9 @@ def translate(data: dict) -> dict:
         if (bundle, n) in seen or len(members) != 3 or not all(m in known for m in members) or comp is None:
             continue
         seen.add((bundle, n))
+        spare = _s(e.get("spare"), 120)            # the ENTRY's own SPARE CAR (owner, 2026-12-09: ENTRY = 3 CAR + 1 SPARE CAR)
         groups.append({"bundle": bundle, "n": n, "accounts": members, "proxy": f"{_s(comp.get('a'))}:{_s(comp.get('b'))}", "entry": _s(e.get("name"), 120),
+                       "spare": spare if spare in known and spare not in members else None,
                        "register": e.get("register") is True})      # V1 PIT: ENTRY 등록 -> the tower creates its profiles (25 an hour)
     groups.sort(key=lambda g: (g["bundle"], g["n"]))
     return {"accounts": accounts, "proxies": proxies, "groups": groups}

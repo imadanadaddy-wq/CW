@@ -824,6 +824,13 @@ class Fleet:
     def _group_dead(self, g: dict) -> bool:
         return self._group_state(g) != "ok"
 
+    @staticmethod
+    def _gmembers(g: dict) -> list:
+        """The group's 3 CARs and, in V1 mode, its own SPARE CAR (owner, 2026-12-09: ENTRY = 4 CARs, the SPARE runs only on its ENTRY's
+        COMPONENTS). The SPARE gets the group's proxy and its profile like the 3, but it never takes a seat of its own: V1's schedule
+        says when it plays (blocks with letter S)."""
+        return list(g["accounts"]) + ([g["spare"]] if g.get("spare") and g["spare"] not in g["accounts"] else [])
+
     def _auto_refill(self) -> None:
         """autoRefill on: a group that lost something to a ban repairs itself from the spares. Banned / errored accounts leave the
         group (they stay registered, marked, unplaced), a banned or missing proxy is swapped for an unused one, empty places are
@@ -920,7 +927,7 @@ class Fleet:
         if changed:                      # remembered so a later ban on the old proxy still reaches this group (see _chain_groups)
             g["pxOld"] = ([h for h in g.get("pxOld") or [] if h.get("p") != g["proxy"]] + [{"p": g["proxy"], "t": self._now()}])[-PX_HIST:]
         g["proxy"] = label
-        for login in g["accounts"]:
+        for login in self._gmembers(g):
             ent = self.f["roster"].get(login)
             if ent is not None:
                 ent["proxy"] = label
@@ -930,7 +937,7 @@ class Fleet:
                     ent.pop("proxyFix", None)
 
     def _release(self, g: dict) -> None:
-        for login in g["accounts"]:
+        for login in self._gmembers(g):
             if login in self.f["roster"]:
                 self.f["roster"][login]["proxy"] = ""
         self.f["groups"].remove(g)
@@ -2759,7 +2766,7 @@ class Fleet:
         r1 = self.import_roster({"accounts": [{"id": a["id"]} for a in accounts], "mode": "replace"})
         r2 = self.set_proxy_pool({"proxies": [f"{p['ip']}:{p['port']}" for p in proxies], "mode": "replace"})
         roster, pool = self.f["roster"], set(self.f["proxyPool"])
-        wanted = {(g["bundle"], g["n"]): g for g in groups
+        wanted = {(g["bundle"], g["n"]): {**g, "spare": g.get("spare") if g.get("spare") in roster else None} for g in groups
                   if all(x in roster for x in g["accounts"]) and (not g.get("proxy") or clean_proxy(g["proxy"]) in pool)}
         changed = []
         for g in list(self.f["groups"]):
@@ -2771,10 +2778,19 @@ class Fleet:
             if g["accounts"] != w["accounts"]:
                 g["accounts"] = list(w["accounts"])
                 changed.append(f"~{self._gname(g)}")
+            if (g.get("spare") or None) != (w.get("spare") or None):     # the ENTRY's own SPARE CAR: gets the group's proxy (below)
+                old = g.get("spare")
+                g["spare"] = w.get("spare") or None
+                if old and old not in self._gmembers(g) and old in roster:
+                    roster[old].pop("proxyFix", None)
+                if g["spare"] and g["proxy"] and (ent := roster.get(g["spare"])) is not None and ent.get("proxy") != g["proxy"] \
+                        and (ent.get("profileId") is not None or ent.get("profName")):
+                    ent["proxyFix"] = g["proxy"]          # its profile still has another COMPONENTS: a tower changes it (_proxy_ops)
+                changed.append(f"~{self._gname(g)} S")
             if bool(g.get("register")) != bool(w.get("register")):    # V1 PIT: ENTRY 등록 / 등록 멈춤
                 g["register"] = bool(w.get("register"))
                 if g["register"]:
-                    for login in g["accounts"]:
+                    for login in self._gmembers(g):
                         self.f["roster"].get(login, {}).pop("provTry", None)     # pressed again: the failed ones are tried again
                 changed.append(("등록 " if g["register"] else "등록 멈춤 ") + self._gname(g))
             label = clean_proxy(w.get("proxy"))
@@ -2783,12 +2799,13 @@ class Fleet:
                 changed.append(f"~{self._gname(g)}")
         gid = max([g["id"] for g in self.f["groups"]] + [0]) + 1
         for (bundle, n), w in sorted(wanted.items()):
-            g = {"id": gid, "bundle": bundle, "n": n, "accounts": list(w["accounts"]), "proxy": "", "register": bool(w.get("register"))}
+            g = {"id": gid, "bundle": bundle, "n": n, "accounts": list(w["accounts"]), "spare": w.get("spare") or None, "proxy": "",
+                 "register": bool(w.get("register"))}
             self.f["groups"].append(g)
             self._set_group_proxy(g, clean_proxy(w.get("proxy")))
             changed.append(f"+{self._gname(g)}")
             gid += 1
-        member = {x: g["proxy"] for g in self.f["groups"] for x in g["accounts"]}
+        member = {x: g["proxy"] for g in self.f["groups"] for x in self._gmembers(g)}
         for login, ent in roster.items():             # an account's proxy is its group's; no group = none
             if ent.get("proxy", "") != member.get(login, ""):
                 ent["proxy"] = member.get(login, "")
@@ -2867,8 +2884,13 @@ class Fleet:
             return ent["provName"]
         used = {str(e[k]).lower() for l, e in self.f["roster"].items() if l != login for k in ("profName", "provName") if e.get(k)}
         used |= {str(p["name"]).lower() for p in self.f["profiles"]} | set(self.f.get("webNames") or [])
-        base, idx = self._gname(g), g["accounts"].index(login)
-        name = next((n for n in (f"{base}-{chr(65 + i)}" for i in [idx] + [j for j in range(26) if j != idx]) if n.lower() not in used), f"{base}-{login}"[:100])
+        base = self._gname(g)
+        if login in g["accounts"]:
+            idx = g["accounts"].index(login)
+            tries = [f"{base}-{chr(65 + i)}" for i in [idx] + [j for j in range(26) if j != idx]]
+        else:                                     # the ENTRY's SPARE CAR: "<bundle>-<n>-S" like V1's code 1-1-S
+            tries = [f"{base}-S"] + [f"{base}-S{i}" for i in range(2, 10)]
+        name = next((n for n in tries if n.lower() not in used), f"{base}-{login}"[:100])
         ent["provName"] = name
         return name
 
@@ -2944,7 +2966,7 @@ class Fleet:
         _group_state: V1 says which ENTRY exists (a 고장 ENTRY leaves through V1's REPAIR, and then it is gone from the sync)."""
         if self._group_state(g) != "ok":
             return []
-        return [login for login in g["accounts"] if (ent := self.f["roster"].get(login)) and ent.get("profileId") is None
+        return [login for login in self._gmembers(g) if (ent := self.f["roster"].get(login)) and ent.get("profileId") is None
                 and ent.get("match") != "ambiguous"
                 and int(ent.get("provTry") or 0) < PROV_MAX_TRY and self.sec.account_credentials(login)]
 
@@ -2985,7 +3007,7 @@ class Fleet:
         p = self.f["prov"]
         done, wait, stuck = [], 0, []
         for g in self.f["groups"]:
-            for login in g["accounts"]:
+            for login in self._gmembers(g):
                 ent = self.f["roster"].get(login) or {}
                 if ent.get("profileId") is not None:
                     done.append(login)
@@ -3045,7 +3067,7 @@ class Fleet:
         for g in self.f["groups"]:
             if not g.get("proxy") or self._px_blocked(g["proxy"]):
                 continue
-            for login in g["accounts"]:
+            for login in self._gmembers(g) if self.plan_mode else g["accounts"]:
                 ent = self.f["roster"].get(login)
                 prof = profs.get((ent or {}).get("profileId"))
                 if ent is not None and prof is not None and labels.get(prof.get("proxyId")) != g["proxy"]:
@@ -3073,7 +3095,7 @@ class Fleet:
         on = (p.get("armed") and p["pc"] == pc) or (pa.get("on") and pa.get("pc") == pc)
         regs = None
         if self.plan_mode:          # V1 mode: an ENTRY set to 출전 in V1 keeps its COMPONENTS on its profiles (V1 swapped it -> fitted here)
-            regs = {l for g in self.f["groups"] if g.get("register") and g["bundle"] == pc for l in g["accounts"]}
+            regs = {l for g in self.f["groups"] if g.get("register") and g["bundle"] == pc for l in self._gmembers(g)}
             on = bool(regs)
             if on and now - (p.get("v1marked") or 0) > 60_000:
                 p["v1marked"] = now
