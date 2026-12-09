@@ -666,6 +666,16 @@ class FarmStore:
             self._save_soon()
             return cmd
 
+    def _char_ok(self, a: dict, char) -> bool:
+        """Is a level (or 임무 state) the game reports about the character the hub plays for this account? The game tells the
+        character on screen. Names compare the way the game and the Lua do (case aside: a name with other capitals never matched
+        before, and V1 then never saw a level). V1 mode: only a named character of the 기량 V1 asked for counts; while that 기량
+        is not made yet, or the game is still on the previous 기량's character, the level is not this 기량's."""
+        mine, char = str(a.get("charName") or "").strip().lower(), str(char or "").strip().lower()
+        if getattr(self, "v1", False):
+            return bool(mine) and bool(char) and mine == char
+        return not mine or not char or mine == char
+
     def hello(self, body: dict, decide: Callable[[str], dict] | None = None) -> dict:
         with self._lock:
             for x in body.get("accounts") or []:
@@ -690,8 +700,11 @@ class FarmStore:
             self.s["currentId"] = aid
             a["lastSeen"] = self._now()
             a["stage"] = body.get("stage")
-            if isinstance(body.get("level"), (int, float)):
-                a["level"] = body["level"]
+            level, char = body.get("level"), body.get("charName")
+            # (the game says hello every minute with the level of the character on screen: right after V1 moved the CAR to its next
+            # 기량 that is still the previous 기량's character, and its level must not become the new 기량's level on V1)
+            if isinstance(level, (int, float)) and not isinstance(level, bool) and self._char_ok(a, char) and not (a["needCreate"] and not char):
+                a["level"] = level
             cmd = (decide or self._decide)(aid)
             self._save_soon()
             return {"cmd": cmd}
@@ -712,9 +725,7 @@ class FarmStore:
                 char = body.get("charName")
                 if char:
                     a.pop("zeroSince", None)           # a character is on the account after all (see char_missing count 0)
-                char_ok = not a["charName"] or not char or a["charName"] == char
-                if getattr(self, "v1", False) and not a["charName"]:
-                    char_ok = False                    # V1 mode: the 기량 V1 asked for is not made yet; a level of another 기량 is not its level
+                char_ok = self._char_ok(a, char)
                 if isinstance(level, (int, float)) and char_ok and not (a["needCreate"] and not char):
                     a["level"] = level
                 run = a.get("run")

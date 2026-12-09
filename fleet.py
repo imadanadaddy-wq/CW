@@ -372,11 +372,16 @@ class Fleet:
     # SPARE car) plays. The own 3-shift plan, daily caps and 빈 시간 채우기 are never used then, also not when V1 cannot be reached: the
     # last schedule V1 sent is followed (it ends with its day) and the owner is told (v1sync.py). The hub's own checks (ban marks, halt,
     # a broken / finished account, 수동 시험) are on hold in this mode: they do not stop or start a game.
-    def set_v1plan(self, blocks: list, now: int, v1_now=None) -> None:
+    def set_v1plan(self, blocks: list, now: int, v1_now=None, entries=None) -> None:
         """v1_now = the moment V1 made this schedule (its schedule["now"]). The schedule is V1's for the UTC day of that moment, not
         of the moment it arrived: one made at 23:59:59 that arrives after midnight is yesterday's, so it never makes every game
-        close for a second at midnight (all of yesterday's blocks are over); until V1's new day comes the hub decides nothing."""
+        close for a second at midnight (all of yesterday's blocks are over); until V1's new day comes the hub decides nothing.
+        entries = V1's ENTRYs {name: [its 3 CARs]}: which seat an ENTRY's blocks belong to. Known from the blocks alone only while
+        one of its 3 CARs runs that day; when all 3 are FINISH (or READY with no time) its SPARE CAR's blocks had no seat."""
         clean, entry_cars = [], {}
+        for name, cars in (entries or {}).items():
+            if isinstance(name, str) and isinstance(cars, (list, tuple, set)):
+                entry_cars.setdefault(name, set()).update(c for c in cars if isinstance(c, str) and c)
         for b in blocks if isinstance(blocks, list) else []:
             if not isinstance(b, dict) or not isinstance(b.get("car"), str) or not isinstance(b.get("entry"), str):
                 continue
@@ -1740,6 +1745,12 @@ class Fleet:
                 self._save()
                 return {"ok": True}
         done = self._web_px_done(body.get("pxDone"), now) + self._web_launch_done(body.get("launchDone"), now)
+        if body.get("ask") and ("launchDone" in body or "pxDone" in body):
+            # only the results of what it just did: the agent does not read this answer, so nothing is handed out here. Handed
+            # out, it was counted as given (and a forced press taken off its list) but never pressed: that RACER then waited 2 min.
+            if done:
+                self._save()
+            return {"ok": True, "launch": [], "proxy": []}
         if body.get("ask"):                                 # the agent's 5-second look: anything urgent?
             # forced presses first, then the schedule's own launches that are due now (not only with the next full read, which
             # can be a minute or more away); each is handed out once and not again within LAUNCH_RETRY_MS, as in the full report
@@ -3639,7 +3650,8 @@ class Fleet:
                         if e.get("profileId") is not None]
             current = body.get("current")
             farm_body = {"current": current, "accounts": accounts, "classes": body.get("classes"),
-                         "stage": body.get("stage"), "level": body.get("level"), "profiles": body.get("settingsProfiles")}
+                         "stage": body.get("stage"), "level": body.get("level"), "charName": body.get("charName"),
+                         "profiles": body.get("settingsProfiles")}
             if current is not None:
                 a = self.farm.s["accounts"].get(str(current))
                 if a is not None:

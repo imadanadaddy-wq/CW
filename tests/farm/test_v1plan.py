@@ -726,5 +726,74 @@ class Stage(Relay):
         self.assertEqual(mirror.level_to({"levelTo": {"default": "perf", "run2": "speed"}}, row), "safety")
 
 
+class Recheck(Stage):
+    """2026-12-10 재점검: what the review found."""
+
+    def test_hello_of_the_previous_skill_is_not_the_next_skills_level(self):
+        """The game says hello every minute with the level of the character on screen. Right after V1 moved the CAR from 기량 2
+        (22) to 기량 3, the game is still on 기량 2's character for a few seconds: its 22 went to V1 as 기량 3 = 22 (V1 only goes
+        up), and with no 임무 numbers 기량 3 counted as done at once."""
+        import mirror
+        self.sync.run_once()
+        fl = self.fl
+        a = self.acct("car1@m.com", 901, state="ON", charName="Speed1", needCreate=False, skill="speed", level=22,
+                      chars={"perf": {"name": "Perf1", "class": "전사"}, "speed": {"name": "Speed1", "class": "궁수"}})
+        self.goal(WEEK("speed"))
+        fl._decide("901", 1)
+        self.goal(WEEK("safety"))
+        fl.report({"pc": 1, "account": 901, "event": "heartbeat", "stage": "FIELD", "level": 22, "charName": "Speed1"})
+        self.assertEqual((a["skill"], a["charName"], a["level"]), ("safety", None, None))
+        fl.hello({"pc": 1, "current": 901, "stage": "FIELD", "level": 22, "charName": "Speed1"})
+        self.assertIsNone(a["level"])
+        row = mirror.row_for(self.farm.s, "901", {"current": 901, "stage": "FIELD", "level": 22}, login="car1@m.com", pc=1)
+        self.assertIsNone(row["level"])                                  # nothing goes to V1 for 기량 3 yet
+        # its own new character: its level counts, from a hello too
+        self.farm.report({"account": "901", "event": "char_created", "charName": "Safe1"}, decide=lambda aid: {})
+        fl.hello({"pc": 1, "current": 901, "stage": "FIELD", "level": 4, "charName": "Safe1"})
+        self.assertEqual(a["level"], 4)
+        # back on 기량 1 (a known character): the 기량 3 character's level does not count for it either
+        self.goal(WEEK("perf"))
+        fl._decide("901", 1)
+        fl.hello({"pc": 1, "current": 901, "stage": "FIELD", "level": 30, "charName": "Safe1"})
+        self.assertNotEqual(a["level"], 30)
+
+    def test_a_name_with_other_capitals_is_the_same_character(self):
+        """The Lua compares names without case; the hub compared them exactly, so a level of "speed1" for "Speed1" never counted."""
+        self.sync.run_once()
+        a = self.acct("car1@m.com", 901, state="ON", charName="Speed1", needCreate=False, skill="speed")
+        self.goal(WEEK("speed"))
+        self.fl._decide("901", 1)
+        self.fl.report({"pc": 1, "account": 901, "event": "heartbeat", "stage": "FIELD", "level": 9, "charName": "speed1"})
+        self.assertEqual(a["level"], 9)
+
+    def test_results_only_push_hands_out_nothing(self):
+        """The agent sends what it pressed ({"ask", "launchDone"}) and does not read the answer. Launches handed out in that answer
+        were counted as given but never pressed: the RACER waited LAUNCH_RETRY_MS (2 min). Now they come with the next look."""
+        import fleet as F
+        self.sync.run_once()
+        fl, t = self.fl, [self.now + 2 * F.SPREAD_MAX_MS]
+        fl._now = lambda: t[0]
+        fl._boot = 0
+        fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True, "profiles": []})
+        fl.f["issued"].clear()
+        out = fl.web_sync({"ask": True, "launchDone": [{"login": "car0@m.com", "ok": True}]})
+        self.assertEqual((out["launch"], out["proxy"]), ([], []))
+        self.assertTrue(fl.f["roster"]["car0@m.com"]["webRes"]["ok"])    # the result itself is taken
+        self.assertIn("car1@m.com", [x["login"] for x in fl.web_sync({"ask": True})["launch"]])
+
+    def test_spare_has_a_seat_when_its_entry_cars_have_no_block(self):
+        """All 3 CARs of an ENTRY FINISH (or READY with no time left): V1's blocks that day are its SPARE CAR's only. The hub found
+        the ENTRY's seat only through its 3 CARs' blocks, so the SPARE had none and was told to close. V1's ENTRY list says it."""
+        n = self.now
+        self.data["entries"][1]["spare"] = "car6@m.com"
+        self.data["schedule"] = {"blocks": [{"entry": "E2", "car": "car6@m.com", "letter": "S", "start": n - H, "end": n + H}]}
+        self.sync.run_once()
+        fl = self.fl
+        self.assertEqual(fl._plan_slot("car6@m.com", n), fl.f["slots"]["1-2"])
+        slot, idx, win = fl._scheduled("car6@m.com")
+        self.assertEqual((slot, win and win["login"]), (fl.f["slots"]["1-2"], "car6@m.com"))
+        self.acct("car6@m.com", 906)
+        self.assertEqual(fl._decide("906", 1)["action"], "level")
+
 if __name__ == "__main__":
     unittest.main()
