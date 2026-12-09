@@ -1,7 +1,7 @@
 import json
 import os, sys, unittest
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
-from mirror import Mirror, components_from, rename, row_for, where_of
+from mirror import Mirror, rename, row_for, where_of
 
 NAMING = {"roles": {"worker": "RACER", "tower": "TOWER"}, "states": {"ON": "CHALLENGE WEEK", "NEW": "NEWBIE"},
           "activity": {"leveling": "러닝"}, "stages": {"FIELD": "트랙"},
@@ -53,13 +53,14 @@ class T(unittest.TestCase):
     def test_points_and_pass(self):
         from mirror import points
         nm = dict(NAMING, points={"mesoPerPoint": 1000, "itemWeight": 0.5}, **{"pass": ["hp", "inv", "nope"]})
-        self.assertEqual(points(nm, 12_500, 4_000), {"points": 14, "points_meso": 12, "points_items": 2})
+        self.assertEqual(points(nm, 12_500, 4_000), {"points": 14})                 # one number: the meso / item split stays in the hub
         self.assertEqual(points(NAMING, 25_000, None)["points"], 2)          # no "points" section: 10,000 meso = 1
         st = {"accounts": {"7": {"name": "acc7", "level": 18, "state": "NEW"}}}
         r = row_for(st, 7, {"meso": 5000, "hp": 77, "inv": [1, 2], "who": "x"}, "login7", 1)
         r["itemsMeso"] = 3000
         out = rename(nm, r)
-        self.assertEqual((out["points"], out["points_meso"], out["points_items"]), (6, 5, 1))
+        self.assertEqual(out["points"], 6)
+        self.assertFalse([k for k in out if "meso" in k or "item" in k])
         self.assertNotIn("meso", out)
         self.assertEqual(out["x"], {"hp": 77})                              # lists are never passed, unknown keys skipped
         self.assertIsNone(rename(NAMING, r)["x"])
@@ -84,31 +85,43 @@ class T(unittest.TestCase):
         self.assertEqual([x["level"] for x in sent[0][1]["rows"]], [19])
         off = Mirror(None, None); off.note(r); self.assertTrue(off.flush())
 
-    def test_components(self):
-        class Sec:
-            ready = True
-            def proxy_credentials(self, label): return {"1.2.3.4:80": {"user": "u", "pw": "p"}}.get(label)
+    def test_where_and_no_proxy_list_to_v1(self):
         class F: pass
-        f = F(); f.sec = Sec()
+        f = F()
         f.f = {"proxyPool": ["1.2.3.4:80", "9.9.9.9:1"], "roster": {"x": {"proxy": "1.2.3.4:80"}},
                "groups": [{"bundle": 3, "n": 1, "accounts": ["x", "y", "z"], "proxy": "1.2.3.4:80"}]}
-        self.assertEqual(components_from(f), [{"a": "1.2.3.4", "b": "80", "c": "u", "d": "p"}])
-        self.assertEqual(where_of(f, "x"), {"proxy": "1.2.3.4:80", "group": "3-1", "groupAccounts": ["x", "y", "z"]})
+        self.assertEqual(where_of(f, "x"), {"proxy": "1.2.3.4:80", "group": "3-1"})
+        self.assertFalse(hasattr(Mirror, "note_components"))      # V1 makes COMPONENTS: the hub's list is never pushed there
+
+    def test_v1_words_only(self):
+        """What leaves for V1 carries V1's names only: no map, channel, meso split, job, proxy / group / quest / pc key; no tower row."""
+        st = {"accounts": {"7": {"name": "acc7", "level": 18, "state": "ON", "activity": "leveling", "class": "전사",
+              "run": {"n": 2, "main": False, "class": "궁수"}, "quests": {"1": 2, "2": 2}, "meso": 5}}}
+        r = row_for(st, 7, {"stage": "FIELD", "mapName": "숲", "map": 100, "ch": 7, "meso": 25000}, "login7", 2)
+        r.update({"proxy": "1.2.3.4:80", "group": "2-1", "itemsMeso": 10000})
+        naming = dict(NAMING, traits={"궁수": "순항파"})
+        x = rename(naming, r)
+        self.assertEqual(set(x), {"name", "t", "level", "level_to", "trait", "state", "state_label", "activity", "activity_label", "stage",
+                                  "stage_label", "run", "run_main", "runs", "missions", "league_no", "points", "component", "entry", "x"})
+        self.assertEqual((x["missions"], x["league_no"], x["entry"], x["component"], x["points"], x["activity"], x["trait"]),
+                         (2, 2, "2-1", "1.2.3.4:80", 3, "running", "순항파"))
+        text = json.dumps(x, ensure_ascii=False)
+        for word in ("숲", "궁수", "전사", "meso", "quest", "proxy", "worker", "leveling"):
+            self.assertNotIn(word, text)
         sent = []
-        m = Mirror("http://h1", "", 999, post=lambda u, b: sent.append(b), get=get)
-        m.note_components(components_from(f)); m.flush()
-        m.note_components(components_from(f)); m.flush()          # unchanged: not sent again
-        self.assertEqual(len(sent), 1); self.assertIn("components", sent[0])
+        m = Mirror("http://h1", "", 999, post=lambda u, b: sent.append(b), get=lambda url: naming)
+        m.note(row_for(st, None, {"role": "tower", "level": 50, "ch": 1}, None, 1)); m.note(r); m.flush()
+        self.assertEqual([y["name"] for y in sent[0]["rows"]], ["login7"])
 
     def test_rename_with_naming(self):
         st = {"accounts": {"7": {"name": "acc7", "level": 18, "state": "ON", "activity": "leveling",
               "run": {"n": 2, "main": False}, "quests": {}}}}
         r = row_for(st, 7, {"stage": "FIELD", "mapName": "숲"}, "login7", 2)
-        r.update({"proxy": "1.2.3.4:80", "group": "3-1", "groupAccounts": ["a", "b", "c"]})
+        r.update({"proxy": "1.2.3.4:80", "group": "3-1"})
         x = rename(NAMING, r)
-        self.assertEqual((x["role_label"], x["state_label"], x["activity_label"], x["stage_label"], x["level_to"]),
-                         ("RACER", "CHALLENGE WEEK", "러닝", "트랙", "safety"))
-        self.assertEqual((x["map_name"], x["group_cars"], x["run_main"]), ("숲", ["a", "b", "c"], False))
+        self.assertEqual((x["state_label"], x["activity_label"], x["stage_label"], x["level_to"]),
+                         ("CHALLENGE WEEK", "러닝", "트랙", "safety"))
+        self.assertEqual((x["entry"], x["component"], x["run_main"]), ("3-1", "1.2.3.4:80", False))
         self.assertEqual(rename(NAMING, dict(r, runMain=True))["level_to"], "perf")
         self.assertEqual(rename(NAMING, dict(r, state="NEW"))["level_to"], "perf")
         self.assertEqual(rename(NAMING, dict(r, state="ERROR"))["state_label"], "ERROR")     # not in the table: kept
@@ -159,7 +172,7 @@ class T(unittest.TestCase):
         self.assertFalse(m.flush()); self.assertEqual(sent, [])
         table[0] = NAMING
         self.assertTrue(m.flush())
-        self.assertEqual(sent[0][1]["rows"][0]["role_label"], "RACER")
+        self.assertEqual(sent[0][1]["rows"][0]["name"], "x")
         table[0] = None                       # H1 down later: the last table is kept
         m._naming_at = 0
         m.note({"name": "y", "role": "worker"}); self.assertTrue(m.flush())

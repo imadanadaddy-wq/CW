@@ -153,7 +153,7 @@ POST /api/proxy-check     {"targets": ["1.2.3.4", "host:port:user:pass"]}
 - 시간표는 서버가 계산하고 재시작해도 같다. 자리가 빈 세션은 대기열의 계정으로 채우고, BANNED 계정은 자리에서 빠진다.
 - 실행은 Firefox 에이전트가 웹의 Launch를 눌러서 한다(위 "웹 LAUNCH"). 자기 차례가 끝난 클라이언트는 다음 클라이언트를 기다리지 않고 블록 끝 + 자리별 지연 뒤에 스스로 종료한다. (옛 방식 `LAUNCH_VIA_WEB = False`: PC마다 하나만 손으로 켜면 그 클라이언트가 `core.game_profiles.launch`로 나머지를 띄우고, PC의 마지막 클라이언트는 남는다 — 이 SDK 호출이 실제로 게임을 띄우지 못해 꺼 둔 상태.)
 - 계정 생애주기: NEW면 자기 시간에 캐릭터를 만들고 목표 레벨(15)까지 올린 뒤 WAIT(72시간). WAIT 계정은 그 캐릭터로 하루 2~3시간만 러닝한다. 72시간 뒤 ON(READY): 15렙 본캐는 더 건드리지 않고, 서버가 직업을 한 번 골라(런 동안 고정) 새 캐릭터로 21까지 올린 뒤 `다음 런`을 누를 때까지 멈춘다(창고 입금·캐릭터 삭제는 자동화하지 않음). 러닝 중이던 클라이언트가 보고 없이 꺼져도, 그 러닝의 끝 시각이 지나면 72시간 타이머가 정상적으로 ON으로 넘긴다.
-- 테스트: `python tests/farm/test_chain.py`(밴 연쇄·격리·주의·삭제 대기·웹훅·하루 시간·옛 상태 파일), `python tests/farm/test_fleet.py`, `python -m unittest tests.farm.test_review`(옛 프로필 연결, 부하 분산, 교대·72시간 WAIT·시간 점프·재시작, 자동 보충, 프로필 이름), `python tests/farm/test_http_fleet.py`, `python tests/farm/run_fleet_lua.py` (lupa 필요), `python tests/farm/e2e_dash.py` (playwright + chromium, 화면 전체 흐름과 비밀번호가 `/api/fleet/secrets` 밖으로 나가거나 상태 응답으로 돌아오지 않는지 확인), `python tests/farm/run_create_lua.py` (lupa + cryptography, 프로필 생성 op).
+- 테스트: `python tests/farm/test_chain.py`(밴 연쇄·격리·주의·삭제 대기·웹훅·하루 시간·옛 상태 파일), `python tests/farm/test_fleet.py`, `python -m unittest tests.farm.test_review`(옛 프로필 연결, 부하 분산, 교대·72시간 WAIT·시간 점프·재시작, 자동 보충, 프로필 이름), `python tests/farm/test_http_fleet.py`, `python tests/farm/run_fleet_lua.py` (lupa 필요) (playwright + chromium, 화면 전체 흐름과 비밀번호가 `/api/fleet/secrets` 밖으로 나가거나 상태 응답으로 돌아오지 않는지 확인), `python tests/farm/run_create_lua.py` (lupa + cryptography, 프로필 생성 op).
 
 ### 숨김 잠금 (로고 클릭)
 
@@ -198,7 +198,7 @@ MESO › 이전의 `집결` 칸에 채널(기본 38)과 **맵 ID(숫자)**를 �
 - Violet 자신의 자동 판매 이동(`core.is_auto_selling()`)이 캐릭터를 잡고 있는 동안에는 집결 이동을 요청하지 않고 기다려요. **스크립트로 자동 판매를 시작시키는 함수는 문서에 없어서**, "집결 전에 상점에서 판매"는 만들지 않았어요(설정 프로필의 자동 판매를 켜 두면 Violet이 알아서 해요).
 - 저장: 집결 on/off · 채널 · 맵 · 메모는 상태 파일에 저장돼 재시작 뒤에도 유지돼요. 게임별 위치 · 진행 상태는 메모리에만 있고 다음 신호(약 5초) 때 다시 채워져요. 전체 정지 · 자동 보충과 마찬가지로 `배치 내보내기`와 `되돌리기`에는 들어가지 않아요(그 둘은 계정 · 프록시 · 그룹 배치만 다뤄요).
 - API: `POST /api/fleet/gather` `{action: "start", channel, map, label}` / `{action: "start", follow: true}` / `{action: "release"}`, 상태는 `GET /api/fleet/state?v=main`의 `gather`.
-- 테스트: `python tests/farm/test_gather.py`(명령 우선순위 · 도착 집계 · 해제 · 정지/종료 우선 · 재시작 유지), `python tests/farm/run_gather_lua.py`(실제 컨트롤러 + 가짜 Violet: 채널 변경 뒤 이동, 거절 재시도, no_route, 회피 중 대기, 타워 무시), `python tests/farm/e2e_dash.py`(집결 칸).
+- 테스트: `python tests/farm/test_gather.py`(명령 우선순위 · 도착 집계 · 해제 · 정지/종료 우선 · 재시작 유지), `python tests/farm/run_gather_lua.py`(실제 컨트롤러 + 가짜 Violet: 채널 변경 뒤 이동, 거절 재시도, no_route, 회피 중 대기, 타워 무시).
 - **실제 게임에서는 아직 돌려 보지 않았어요.** 확인되지 않은 것: 채널 · 맵 정원(한 맵에 몇 명까지 들어가는지), 그 채널이 실제로 있는지, Classic에서 Auto Farm/레벨링이 켜진 채로 `core.rusher.rush`가 어떻게 움직이는지(다른 자동 이동이 끼어들면 `rush_replaced` 등으로 실패 보고), 이동 중 Violet 자동 기능이 멈추는지, 집결을 푼 뒤 사냥터로 돌아가는 것은 Violet 설정(레벨별 이동 등)에 달려 있다는 점, 전투 중인지 미리 아는 SDK 함수가 없어 `change_channel`의 거절 반환값에만 의존한다는 점. 처음에는 게임 1~2개로 먼저 시험해 보세요.
 
 ### 수동 시험 (종료 보류)
@@ -267,7 +267,7 @@ MESO › 보유: 워커 · 타워 스크립트(v0.5.1 이상, CTL 7+)가 메소�
 
 허브는 게임 ↔ V1 사이의 중계만 해요. 게임 이름 → V1 이름 표와 점수 기준은 허브의 `naming.json`에 있고, 계정 · 그룹 · 스케줄은 V1에서 정해요.
 
-- 첫 화면(`hub.html`)은 상태만 보여줘요: V1로 보내기, V1에서 받기, 시세, 보고 중인 게임 수. 옛 대시보드는 아래 `옛 대시보드` 링크(`/api/app/full`)에 잠시 남아 있어요.
+- 첫 화면(`hub.html`)은 상태만 보여줘요: V1로 보내기, V1에서 받기, 시세, 보고 중인 게임 수. 옛 대시보드는 지웠어요.
 - 점수: 게임이 보고한 메소 + 주문서 등 보유 아이템(시세로 매긴 메소 값)을 허브 `naming.json`의 `points` 기준(`mesoPerPoint` 메소 = 1점, `itemWeight`)으로 점수로 바꿔서 보내요. 메소 숫자 자체는 보내지 않아요.
 - 그대로 넘기기: 허브 `naming.json`의 `pass`에 칸 이름을 넣으면, 루아가 이미 보내는 그 칸을 허브 수정 없이 V1의 `x`로 넘겨요.
 
