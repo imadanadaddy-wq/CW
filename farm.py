@@ -222,6 +222,17 @@ class FarmStore:
     def _log(self, level: str, msg: str, account_id: str | None = None) -> None:
         acct = self.s["accounts"].get(account_id) if account_id else None
         self.s["events"].append({"t": self._now(), "level": level, "msg": msg, "account": acct["name"] if acct else None})
+        if level in ("warn", "error") and getattr(self, "echo", False):
+            # also in the server log (server.py sets echo): the event list lives only in the hub's state, and a day that went
+            # wrong is read afterwards from the log. The same line of the same CAR at most once per 10 minutes (a worker repeats
+            # its error every 15 s).
+            seen = self.__dict__.setdefault("_echoed", {})
+            key, now = (acct["name"] if acct else "-", "".join("#" if ch.isdigit() else ch for ch in msg[:80])), self._now()
+            if now - seen.get(key, -10 ** 15) >= 10 * 60_000:
+                if len(seen) > 5000:
+                    seen.clear()
+                seen[key] = now
+                print(f"farm {level}: {key[0]} {msg}"[:400], flush=True)
         if len(self.s["events"]) > MAX_EVENTS:
             del self.s["events"][: len(self.s["events"]) - MAX_EVENTS]
 
@@ -269,8 +280,13 @@ class FarmStore:
         skill = goal.get("skill") if goal.get("skill") in self.V1_RUN_NO else None
         chars = a.setdefault("chars", {})
         cur = self._v1_skill_now(a)
-        if a.get("charName") and not a.get("needCreate"):
-            chars[cur] = {"name": a["charName"], "class": (a.get("run") or {}).get("class") or a.get("class")}
+        if a.get("charName"):
+            # A made 기량 is remembered whatever needCreate says: the old hub's WAIT (_finish_leveling) kept the name of the first
+            # 기량 with needCreate on, and that 기량 was then forgotten at CHALLENGE WEEK and made again from level 1 for 퍼포먼스.
+            # In V1 mode a known name is always played, never made again (needCreate goes with "no name" only).
+            chars[cur] = {"name": a["charName"],
+                          "class": (a.get("run") or {}).get("class") or a.get("class") or (chars.get(cur) or {}).get("class")}
+            a["needCreate"] = False
         if a.get("mainChar") and "perf" not in chars:
             chars["perf"] = {"name": a["mainChar"], "class": a.get("mainClass") or a.get("class")}
         level = goal.get("level") if isinstance(goal.get("level"), (int, float)) else None
@@ -297,9 +313,27 @@ class FarmStore:
                         self._name_release(a)
         if state == "ON" and skill:
             run = a.get("run") or {"n": self.V1_RUN_NO[skill], "class": a.get("class"), "main": skill == "perf", "startedAt": self._now()}
+            known = (chars.get(skill) or {}).get("class")
+            if not run.get("class") and known and a.get("charName"):
+                run["class"] = known                   # the job of the 기량 it plays (its leveling profile), when only the record had it
+                a["class"] = a.get("class") or known
             run.update(target=level, quests=quests)
             a["run"] = run
         return True
+
+    def new_slot(self, a: dict) -> None:
+        """V1 SIMULATION "NEWBIE" (새 슬롯): V1 set this CAR back to the start (every 기량 1, no 성격). The 기량 the hub knew are
+        forgotten so the first one is made new; the old ones would bring their levels back to V1 and undo it. The characters
+        themselves stay in the game (the owner deletes them there when he wants the room)."""
+        if a.get("statKind"):
+            self._stat_end(a, a["statKind"], {})
+        if a.get("nameRes"):
+            self._name_release(a)
+        a.update(chars={}, charName=None, needCreate=True, level=None, quests={}, skill=None, goal=None, v1sig=None, run=None, runs=0,
+                 runDone=False, lastRun=None, mainChar=None, mainClass=None, mainDone=False, activity="idle", fails=0, note="",
+                 waitSince=None, waitUntil=None, restDone=False, restUntil=None, zeroSince=None)
+        a["class"] = None
+        self._log("info", "V1 SIMULATION: 새 슬롯 (기량을 처음부터 새로 만들어요)", a["id"])
 
     def _sweep_timers(self) -> bool:
         if getattr(self, "v1", False):
@@ -507,7 +541,9 @@ class FarmStore:
                 run = a.get("run")
                 if not run:
                     return None
-                if not run.get("class"):
+                if not run.get("class") and a.get("charName") and not a.get("needCreate"):
+                    pass       # a made 기량 whose job the hub never learned: played as it is (a new job here would make a new one)
+                elif not run.get("class"):
                     cls = self._choose_class()
                     if not cls:
                         self._set_error(a, "no class available (check the excluded list / class report)", True)
@@ -538,8 +574,8 @@ class FarmStore:
                         a.update({"class": cls, "charName": None, "needCreate": True, "level": None, "quests": {}})
                         self._stat_begin(a, "r21")
                         self._log("info", f"21 run #{n}: new character, job {cls} (fixed until the run ends)", a["id"])
-            elif a["needCreate"] or not a["class"]:
-                cls = self._choose_class()
+            elif a["needCreate"] or (not a["class"] and not (getattr(self, "v1", False) and a.get("charName"))):
+                cls = self._choose_class()      # (V1 mode: a made 기량 with no known job is played as it is, never made again)
                 if not cls:
                     self._set_error(a, "no class available (check the excluded list / class report)", True)
                     return None
@@ -674,6 +710,8 @@ class FarmStore:
             level = body.get("level")
             if event == "heartbeat":
                 char = body.get("charName")
+                if char:
+                    a.pop("zeroSince", None)           # a character is on the account after all (see char_missing count 0)
                 char_ok = not a["charName"] or not char or a["charName"] == char
                 if getattr(self, "v1", False) and not a["charName"]:
                     char_ok = False                    # V1 mode: the 기량 V1 asked for is not made yet; a level of another 기량 is not its level
@@ -705,7 +743,20 @@ class FarmStore:
                 self._log("info", f"이름 {name} 은(는) 쓸 수 없어요 (게임 답 {str(body.get('code') or '?')[:8]}) · 남은 이름 {len(self.s['names']['pool'])}개", aid)
             elif event == "char_missing":              # the character the server knows is not on the account (deleted by hand)
                 name = str(body.get("charName") or "")[:64]
-                if name and (a.get("charName") or "").lower() == name.lower():
+                if not name and body.get("count") == 0 and getattr(self, "v1", False):
+                    # The worker sat at character select with no command and saw an empty account (worker 0.11.13+). Said only
+                    # once the list stayed empty for 20 s (a list that is still loading reads 0 too): then every 기량 the hub
+                    # remembers is gone (deleted by hand), and the next one is made new instead of waiting for a name that is not there.
+                    now = self._now()
+                    if not a.get("zeroSince") or now - a["zeroSince"] > 120_000:
+                        a["zeroSince"] = now           # (the worker says it every 30 s while it stays so)
+                    elif now - a["zeroSince"] >= 20_000 and (a.get("chars") or a.get("charName") or a.get("mainChar")):
+                        gone = ", ".join(sorted({(v or {}).get("name") or "?" for v in (a.get("chars") or {}).values()} | ({a["charName"]} if a.get("charName") else set())))
+                        a.update(chars={}, charName=None, needCreate=True, level=None, mainChar=None, quests={}, zeroSince=None)
+                        if a.get("run"):
+                            a["run"]["main"] = False
+                        self._log("warn", f"이 CAR에 기량이 하나도 없어요 (삭제됨: {gone}) -> 지금 기량을 새로 만들어요", aid)
+                elif name and (a.get("charName") or "").lower() == name.lower():
                     if (a.get("mainChar") or "").lower() == name.lower():
                         a["mainChar"] = None
                     if a.get("run") and a["run"].get("main"):

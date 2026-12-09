@@ -161,7 +161,7 @@ class V1Sync:
             if sched is None:
                 raise ValueError("V1 sent no schedule: the last one is kept")
             with self.lock:                           # V1's PART schedule decides whose turn it is (fleet.set_v1plan)
-                self.fleet.set_v1plan(sched.get("blocks") or [], self.fleet._now())
+                self.fleet.set_v1plan(sched.get("blocks") or [], self.fleet._now(), sched.get("now"))
             out = dict(out, plan=len(self.fleet.v1plan["blocks"]), skipped=len(want["skipped"]), skippedNames=", ".join(want["skipped"][:8]))
             self._note_free(data)
             self._note_goals(data)
@@ -195,16 +195,19 @@ class V1Sync:
     def _note_goals(self, data: dict) -> None:
         """V1 counts the stages (owner, 2026-12-09): each CAR comes with goal {"stage", "skill", "level", "missions"}. The hub keeps
         it and makes its own record say the same (farm.follow_v1); 단계 바꾸기 on V1 changes V1's own numbers, so it arrives here too."""
-        goals = {}
+        goals, fresh = {}, {}
         for c in data.get("cars") or []:
             g = c.get("goal") if isinstance(c, dict) else None
             if isinstance(g, dict) and g.get("stage"):
                 goals[_s(c.get("name"), 120)] = {"stage": g.get("stage"), "skill": g.get("skill"), "level": g.get("level"), "missions": g.get("missions")}
+            f = c.get("force") if isinstance(c, dict) else None
+            if isinstance(f, dict) and f.get("to") == "NEWBIE" and f.get("id"):
+                fresh[_s(c.get("name"), 120)] = f
         with self.lock:
             fleet = self.fleet
             fleet.v1goals = goals
             fleet.farm.errors_on_hold = fleet.farm.v1 = True
-            changed = False
+            changed = self._new_slots(fresh)            # before follow_v1: the new slot then gets V1's NEWBIE goal at once
             for login, goal in goals.items():
                 pid = (fleet.f["roster"].get(login) or {}).get("profileId")
                 a = fleet.farm.s["accounts"].get(str(pid)) if pid is not None else None
@@ -212,6 +215,36 @@ class V1Sync:
                     changed = True
             if changed:
                 fleet.farm._save_soon()
+
+    def _new_slots(self, forces: dict) -> bool:
+        """V1 SIMULATION "NEWBIE" (새 슬롯): V1 already set its numbers back to the start; the hub forgets the 기량 it knew so the
+        first one is made new (the old ones would bring their levels back and undo it). The other 단계 바꾸기 need nothing here: they
+        come as V1's new goal. Run once per command id, and only while it is fresh (a hub that starts later must not replay old ones)."""
+        done = self.fleet.f.setdefault("v1force", {})
+        now, changed = self.fleet._now(), False
+        for login, f in forces.items():
+            if (done.get(login) or {}).get("id") == f["id"]:
+                continue
+            rec = {"id": f["id"], "to": "NEWBIE", "t": now}
+            try:
+                at = int(datetime.fromisoformat(str(f.get("at")).replace("Z", "+00:00")).timestamp() * 1000)
+            except (TypeError, ValueError):
+                at = 0
+            pid = (self.fleet.f["roster"].get(login) or {}).get("profileId")
+            # its record by profile, and any other record of the same CAR (a profile that was not matched a moment ago, an older one)
+            mine = [a for k, a in self.fleet.farm.s["accounts"].items() if k == str(pid) or a.get("name") == login]
+            if abs(now - at) > FORCE_MAX_AGE_MS:
+                rec["err"] = "old"
+            elif not mine:
+                rec["err"] = "no record"               # nothing made for it here: it starts from the start anyway
+            else:
+                for a in mine:
+                    self.fleet.farm.new_slot(a)
+                rec["ok"] = True
+                changed = True
+            done[login] = rec
+            print("v1sync force: " + json.dumps({"car": login, **rec}, ensure_ascii=False), flush=True)
+        return changed
 
     def _apply_force(self, data: dict) -> int:
         """단계 바꾸기 (V1 PIT): V1 puts {"id", "to", "at"} on a CAR, the hub carries it out once with the old test actions. The hub

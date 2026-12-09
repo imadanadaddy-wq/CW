@@ -667,6 +667,23 @@ def main() -> None:
             time.sleep(600)
     threading.Thread(target=market_loop, daemon=True).start()
     fleet.market = market                      # 보유 현황 joins its items with these prices
+    farm.echo = True                           # warnings of the hub's event list go to this log as well (farm._log)
+
+    def status_loop():
+        # One line a minute: V1's schedule here or not, and what every game was told last and why (fleet.status_line). Read in
+        # the Railway log when a RACER did not run: the reason is there, not only in the agent window at that moment.
+        last = None
+        while True:
+            time.sleep(60)
+            try:
+                with farm._lock:
+                    line = fleet.status_line(farm._now())
+                if line != last or int(time.time()) % 600 < 60:    # unchanged: once per 10 minutes
+                    print(line[:3000], flush=True)
+                    last = line
+            except Exception as exc:           # never let the status line take the thread down
+                print(f"status: {type(exc).__name__}: {str(exc)[:120]}", flush=True)
+    threading.Thread(target=status_loop, daemon=True).start()
     mirror = Mirror.from_env()                 # MIRROR_URL: hello / report go to the second dashboard (H1) as well
     mirror.on_missions = lambda ids: farm.update_settings({"runQuests": ids})   # naming.json 임무 칸 -> 21 run 퀘스트 번호
     print(f"mirror: on={mirror.on}" + (f" every={mirror.every_s:g}s" if mirror.on else ""), flush=True)

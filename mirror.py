@@ -38,12 +38,14 @@ import os
 import re
 import threading
 import time
+import urllib.error
 import urllib.request
 
 RESEND_S = 30          # an unchanged row is still sent this often (V1 sees the game alive)
 MAX_PENDING = 2000      # rows kept while the other side is down (one per game, so this is plenty)
 TIMEOUT_S = 8
 NAMING_TTL_S = 10       # read naming.json again after this long (a small local file)
+ROWS_HOLD_S = 30        # V1 refused the rows (HTTP 400): they wait this long before the next try
 NAMING_FILE = os.environ.get("NAMING_FILE", "").strip() or os.path.join(os.path.dirname(os.path.abspath(__file__)), "naming.json")
 SKILLS = ("perf", "speed", "safety")
 MESO_PER_POINT = 10_000  # default rate when naming.json has no "points" section
@@ -221,6 +223,7 @@ class Mirror:
         self._pending: dict[str, dict] = {}
         self._last_sent: dict[str, tuple] = {}    # name -> (row without its time, when sent): unchanged rows wait up to RESEND_S
         self._faults: list = []                   # the agent's ban signals, sent with the next POST as 고장 ("faults"; V1 does 반려 / REPAIR)
+        self._rows_hold = 0.0                     # V1 refused the rows (400): rows wait until then, 고장 signals do not
         self.on_missions = None                   # naming.json "missions" changed: (ids) -> farm runQuests (server.py)
         self._missions: list | None = None
         self.register_fn = None                   # () -> fleet.v1_register_status(): ENTRY 등록 progress, sent as "register" when it changes
@@ -297,7 +300,10 @@ class Mirror:
         if not self.refresh_naming():         # no table yet: rows wait (they could not be renamed)
             return False
         with self._lock:
-            rows, self._pending = list(self._pending.values()), {}
+            if time.time() < self._rows_hold:          # V1 refused the rows a moment ago: they wait (고장 signals still go at once)
+                rows = []
+            else:
+                rows, self._pending = list(self._pending.values()), {}
             faults, self._faults = self._faults, []
         now = time.time()
         out, sigs = [], {}
@@ -343,11 +349,34 @@ class Mirror:
             return True
         except Exception as error:          # noqa: BLE001 - the other side being down must never reach the game side
             self.last_error = str(error)[:200]
+            got = self._refusal(error)
+            if faults and got is not None:
+                # V1 answered and refused the rows only: it takes the 고장 signals first, on their own (H1 /api/feed), so they are
+                # done (its answer says which ENTRYs went to REPAIR). Sent again they would put a CAR 형 has fixed back in REPAIR.
+                if got.get("repairs") and self.on_repair is not None:
+                    self.on_repair(got["repairs"])
+                faults = []
+            if got is not None:
+                self.last_error = "V1 refused the rows: " + str(got.get("error") or error)[:160]
+                self._rows_hold = time.time() + ROWS_HOLD_S     # the same rows again every second would only be refused again
+                print("mirror: " + self.last_error, flush=True)
             with self._lock:
                 for r in rows:               # keep them for the next try, unless a newer row came meanwhile
                     self._pending.setdefault(r["name"], r)
                 self._faults = (faults + self._faults)[-500:]   # a 고장 is never dropped: sent again with the next try
             return False
+
+    @staticmethod
+    def _refusal(error) -> dict | None:
+        """V1's own answer when it refused the rows of a feed (HTTP 400 with {"ok": false, "error", "repairs"?}), else None (V1 not
+        reached, or an answer that is not that one: then nothing of the POST counts as done)."""
+        if not isinstance(error, urllib.error.HTTPError) or error.code != 400:
+            return None
+        try:
+            got = json.loads(error.read().decode("utf-8") or "null")
+        except Exception:                   # noqa: BLE001
+            return None
+        return got if isinstance(got, dict) and got.get("ok") is False else None
 
     def status(self) -> dict:
         with self._lock:

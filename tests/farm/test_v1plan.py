@@ -460,8 +460,31 @@ class Relay(T):
         # the day of the last schedule is over and V1 cannot be read: unknown again (not "nobody's turn")
         fl.v1plan["day"] -= 1
         self.assertEqual(fl._decide("902", 1)["reason"], "no_v1")
-        fl.v1_seen(self.now)                                             # V1 answers "nothing changed": known again
+        fl.v1_seen(self.now)                                             # a "nothing changed" never makes yesterday's blocks today's
+        self.assertEqual(fl._decide("902", 1)["reason"], "no_v1")
+        self.sync._etag = ""
+        self.sync.run_once()                                             # V1's schedule of today: known again
         self.assertEqual(fl._decide("900", 1)["action"], "finish")
+
+    def test_midnight_closes_nothing(self):
+        """A schedule V1 made a moment before midnight (UTC) that arrives after it is yesterday's: every block in it is over, and
+        taken as today's it told every game to close for a second. Until V1's new day comes the hub decides nothing."""
+        fl = self.fl
+        day = 86_400_000
+        t = [(self.now // day + 1) * day + 300]                          # 0.3 s after midnight
+        fl._now = self.farm._now = lambda: t[0]
+        made = t[0] - 600                                                # V1 made it at 23:59:59.7
+        self.data["schedule"] = {"now": made, "day": "yesterday", "blocks": [
+            {"entry": "E1", "car": "car1@m.com", "letter": "B", "start": made - H, "end": t[0] - 300}]}
+        self.sync.run_once()
+        a = self.acct("car1@m.com", 901, activity="leveling", charName="Abcd", needCreate=False)
+        self.assertEqual(fl._decide("901", 1)["action"], "level")       # not closed: V1's new day is on its way
+        self.assertEqual(fl._last_cmd["901"]["action"], "level")
+        self.assertFalse([e for e in self.farm.s["events"] if "V1 스케줄을 못 받아서" in e["msg"]])   # and nothing alarming said
+        self.data["schedule"] = {"now": t[0] + 500, "day": "today", "blocks": [
+            {"entry": "E1", "car": "car1@m.com", "letter": "B", "start": t[0] - 300, "end": t[0] + H}]}
+        self.sync.run_once()
+        self.assertEqual(fl._decide("901", 1)["action"], "level")       # its block of the new day: it goes on
 
     def test_ready_runs_as_long_as_v1_says(self):
         """No daily hours of the hub's own: a READY (WAIT here) RACER rests-runs to the end of V1's block."""
@@ -546,6 +569,109 @@ class Stage(Relay):
         self.goal(FINAL)
         self.assertEqual(fl._decide("901", 1)["action"], "idle")
         self.assertEqual(a["state"], "COMPLETE")
+
+    def test_first_skill_of_an_old_wait_is_kept(self):
+        """An account the old hub put into WAIT kept the first 기량's name with needCreate on. It must still be 기량 1 at the end
+        of CHALLENGE WEEK (2 -> 3 -> 1), not a new one from level 1."""
+        self.sync.run_once()
+        fl = self.fl
+        a = self.acct("car1@m.com", 901, state="WAIT", charName="Perf0", needCreate=True, **{"class": "궁수"})
+        self.goal(READY)
+        cmd = fl._decide("901", 1)
+        self.assertEqual((cmd["action"], cmd["charName"]), ("rest", "Perf0"))
+        self.goal(WEEK("speed"))
+        cmd = fl._decide("901", 1)
+        self.assertEqual((cmd["needCreate"], cmd["charName"]), (True, None))
+        self.farm.report({"account": "901", "event": "char_created", "charName": "Speed1"}, decide=lambda aid: {})
+        self.goal(WEEK("safety"))
+        fl._decide("901", 1)
+        self.farm.report({"account": "901", "event": "char_created", "charName": "Safe1"}, decide=lambda aid: {})
+        self.goal(WEEK("perf"))
+        cmd = fl._decide("901", 1)
+        self.assertEqual((cmd["needCreate"], cmd["charName"], cmd["class"]), (False, "Perf0", "궁수"))
+
+    def test_made_skill_with_no_known_job_is_played_not_made_again(self):
+        self.sync.run_once()
+        fl = self.fl
+        a = self.acct("car1@m.com", 901, charName="Perf9", needCreate=False, chars={"speed": {"name": "Speed1", "class": None}})
+        cmd = fl._decide("901", 1)                                       # NEWBIE with a made 기량 and no job known
+        self.assertEqual((cmd["action"], cmd["needCreate"], cmd["charName"]), ("level", False, "Perf9"))
+        self.goal(WEEK("speed"))
+        cmd = fl._decide("901", 1)
+        self.assertEqual((cmd["action"], cmd["needCreate"], cmd["charName"]), ("level", False, "Speed1"))
+        a["chars"]["safety"] = {"name": "Safe1", "class": "궁수"}
+        self.goal(WEEK("safety"))
+        cmd = fl._decide("901", 1)                                       # a job only the record had: its leveling profile is used
+        self.assertEqual((cmd["needCreate"], cmd["charName"], cmd["class"]), (False, "Safe1", "궁수"))
+
+    def test_newbie_from_simulation_is_a_new_slot(self):
+        """V1 SIMULATION NEWBIE (새 슬롯): V1 sets its numbers back; the hub forgets the 기량 it knew (once per command)."""
+        from datetime import datetime, timezone
+        self.sync.run_once()
+        fl = self.fl
+        a = self.acct("car1@m.com", 901, state="ON", charName="Speed1", needCreate=False, skill="speed",
+                      chars={"perf": {"name": "Perf1", "class": "전사"}, "speed": {"name": "Speed1", "class": "궁수"}})
+        self.goal(WEEK("speed"))
+        iso = lambda ms: datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat().replace("+00:00", "Z")
+        self.data["cars"][1]["force"] = {"id": "f1", "to": "NEWBIE", "at": iso(self.now)}
+        self.goal(NEWBIE)
+        self.assertEqual((a["chars"], a["charName"]), ({}, None))
+        cmd = fl._decide("901", 1)
+        self.assertEqual((cmd["action"], cmd["needCreate"], cmd["target"]), ("level", True, 15))
+        self.assertEqual((a["state"], a["skill"]), ("NEW", "perf"))
+        self.farm.report({"account": "901", "event": "char_created", "charName": "Perf2"}, decide=lambda aid: {})
+        self.data["cars"][1]["perf"] = 2
+        self.sync.run_once()                                             # the same command again: done once only
+        self.assertEqual((a["charName"], a["chars"]["perf"]["name"]), ("Perf2", "Perf2"))
+        self.farm.report({"account": "901", "event": "heartbeat", "level": 22, "charName": "Speed1"}, decide=lambda aid: {})
+        self.assertNotEqual(a["level"], 22)                              # the old 기량 still on the field brings no level back
+        b = self.acct("car0@m.com", 900, charName="Old", needCreate=False, chars={"perf": {"name": "Old", "class": None}})
+        self.data["cars"][0]["force"] = {"id": "f0", "to": "NEWBIE", "at": iso(self.now - 11 * 60_000)}
+        self.sync.run_once()                                             # an old command (a hub that starts later): not run
+        self.assertEqual(b["charName"], "Old")
+        self.assertEqual(fl.f["v1force"]["car0@m.com"]["err"], "old")
+
+    def test_an_empty_account_makes_its_skill_new(self):
+        """At character select with no command, the worker says the account has no character at all (count 0). Once it stayed so
+        for 20 s, the 기량 the hub remembers are gone (deleted by hand) and the current one is made new."""
+        self.sync.run_once()
+        fl, t = self.fl, [self.now]
+        self.farm._now = lambda: t[0]
+        a = self.acct("car1@m.com", 901, state="ON", charName="Speed1", needCreate=False, skill="speed",
+                      chars={"speed": {"name": "Speed1", "class": "궁수"}}, **{"class": "궁수"})
+        self.goal(WEEK("speed"))
+        zero = {"account": "901", "event": "char_missing", "charName": None, "count": 0}
+        self.farm.report(dict(zero), decide=lambda aid: {})
+        self.assertEqual(a["charName"], "Speed1")                        # once is not enough (a list still loading reads 0)
+        t[0] += 30_000
+        self.farm.report(dict(zero), decide=lambda aid: {})
+        self.assertEqual((a["charName"], a["chars"], a["needCreate"]), (None, {}, True))
+        cmd = fl._decide("901", 1)
+        self.assertEqual((cmd["needCreate"], cmd["class"]), (True, "궁수"))
+        b = self.acct("car0@m.com", 900, state="ON", charName="Speed0", needCreate=False, chars={"speed": {"name": "Speed0", "class": None}})
+        self.farm.report({"account": "900", "event": "char_missing", "charName": None, "count": 0}, decide=lambda aid: {})
+        self.farm.report({"account": "900", "event": "heartbeat", "level": 5, "charName": "Speed0"}, decide=lambda aid: {})
+        t[0] += 30_000
+        self.farm.report({"account": "900", "event": "char_missing", "charName": None, "count": 0}, decide=lambda aid: {})
+        self.assertEqual(b["charName"], "Speed0")                        # a character was seen in between: kept
+
+    def test_a_racer_that_cannot_start_waits_and_says_why(self):
+        """V1 mode: when the hub cannot start the 기량 (no job to make one with), the game is not closed (the agent would start it
+        again at once, open / close for ever): it waits at character select, and the reason is in 현황 and the log line."""
+        self.sync.run_once()
+        fl = self.fl
+        a = self.acct("car1@m.com", 901, stage="LOGIN")
+        self.farm.s["classes"] = []
+        self.farm.s["settings"]["excluded"] = []
+        cmd = fl._decide("901", 1)
+        self.assertEqual((cmd["action"], cmd["reason"]), ("idle", "no_task"))
+        self.assertNotIn("_why", cmd)
+        self.assertEqual(a["state"], "NEW")
+        self.assertIn("기량 시작 못 함", fl._last_cmd["901"]["why"])
+        self.assertIn("허브: 기량 시작 못 함", fl._entry_step(a, self.now))
+        line = fl.status_line(self.now)
+        self.assertIn('"idle:no_task": 1', line)
+        self.assertIn("1-1-B 기량 시작 못 함", line)
 
     def test_no_stage_from_v1_means_no_decision(self):
         self.sync.run_once()

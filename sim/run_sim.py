@@ -227,6 +227,7 @@ def run(args, rng, clock, v1: V1, tmp: str) -> int:
     fault_at = clock() + int(args.fault_day * DAY) if args.fault_day else None
     last_sync = -1
     manual: dict = {}
+    newslot: dict = {}                                # NEWBIE (새 슬롯)을 받은 CAR -> 그때까지 있던 기량 이름들 (다시 키우면 안 됨)
     prev_state, prev_stage, prev_trait = {}, {}, {}
     step = args.step * MIN
     while clock() < end:
@@ -240,8 +241,13 @@ def run(args, rng, clock, v1: V1, tmp: str) -> int:
                 event(car, f"SIMULATION: 단계를 {val}(으)로", "sim")
                 if val in HUB_OF:
                     expect[car] = (HUB_OF[val], now + 3 * step)
+                if val == "NEWBIE" and games.get(car):
+                    newslot[car] = set(games[car].chars)
             else:
-                v1.call("POST", "/api/cars/free", {"names": [car], "minutes": val})
+                got = v1.call("POST", "/api/cars/free", {"names": [car], "minutes": val}) or {}
+                if car in (got.get("refused") or []):         # REPAIR 중인 CAR: V1이 거절 (고장은 손으로도 안 켬)
+                    event(car, f"SIMULATION: 꺼짐 신호 끄기 거절 ({got.get('why')})", "sim")
+                    continue
                 event(car, f"SIMULATION: 꺼짐 신호 끄기 {val}분, 손으로 켬", "sim")
                 manual[car] = now + val * MIN
         for k in [k for k in streak if k not in hit_now]:
@@ -282,6 +288,11 @@ def run(args, rng, clock, v1: V1, tmp: str) -> int:
             act = cmd.get("action")
             body = {"pc": 1, "account": g.pid, "event": "heartbeat", "stage": "FIELD", "meso": g.meso}
             if act == "level":
+                if g.login in newslot:
+                    if cmd.get("needCreate"):
+                        del newslot[g.login]                  # 새 슬롯: 새 기량을 만들어요 (맞음)
+                    elif cmd.get("charName") in newslot[g.login]:
+                        check("newslot", g.login, f"NEWBIE 새 슬롯인데 옛 기량 {cmd.get('charName')}을(를) 다시 키워요")
                 if cmd.get("needCreate"):
                     name = cmd.get("newName") or f"{g.login}c{len(g.chars) + 1}"
                     g.chars[name], g.char = 1.0, name
@@ -339,6 +350,9 @@ def run(args, rng, clock, v1: V1, tmp: str) -> int:
                 "run": (a.get("run") or {}).get("n"), "runs": a.get("runs"),
             }
             s = snap["cars"][login]
+            if login in manual and not vc.get("free_until"):   # V1이 꺼짐 신호 끄기를 풀었어요 (고장): 손으로 켠 것도 끝
+                del manual[login]
+                event(login, "꺼짐 신호 끄기 풀림 (V1)", "sim")
             if a.get("state") and a.get("state") != prev_state.get(login):
                 event(login, f"허브 단계 {states.get(prev_state.get(login), prev_state.get(login) or '-')} → {hub_label}", "stage")
                 prev_state[login] = a.get("state")
