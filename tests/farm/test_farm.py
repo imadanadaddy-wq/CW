@@ -311,5 +311,14 @@ class TwentyOneRunTest(unittest.TestCase):
         st = b.s["settings"]
         self.assertEqual((b.s["accounts"]["1"]["state"], st["runTarget"], st["runsPerAccount"], st["waitDayMinMinutes"]), ("COMPLETE", 20, 3, 60))
 
+    def test_terms_of_1209_move_the_level_to_20_also_for_a_run_under_way(self):
+        import json, tempfile, os
+        self.store.s["settings"].update(runTarget=22, termsV=1)
+        self.store.s["accounts"]["1"].update(state="ON", run={"n": 1, "target": 22, "quests": [], "class": "전사"})
+        path = os.path.join(tempfile.mkdtemp(), "s.json")
+        open(path, "w").write(json.dumps(self.store.s))
+        b = FarmStore(path, clock=lambda: self.t)
+        self.assertEqual((b.s["settings"]["runTarget"], b.s["settings"]["termsV"], b.s["accounts"]["1"]["run"]["target"]), (20, 2, 20))
+
 if __name__ == "__main__":
     unittest.main()

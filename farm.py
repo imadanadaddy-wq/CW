@@ -150,6 +150,9 @@ class FarmStore:
             old.update(termsV=2)
             if old.get("runTarget") == 22:
                 old["runTarget"] = 20
+                for a in (data.get("accounts") or {}).values():        # runs already under way follow the new level too
+                    if isinstance(a, dict) and isinstance(a.get("run"), dict) and a["run"].get("target") == 22:
+                        a["run"]["target"] = 20
         data["settings"] = {**DEFAULT_SETTINGS, "termsV": 2, **old}
         data["classes"] = list(CLASSES)
         data.pop("classesInit", None)
