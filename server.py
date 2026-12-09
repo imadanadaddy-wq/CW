@@ -649,6 +649,10 @@ def main() -> None:
     if v1sync.on and not v1sync.dry and mirror.on:   # the agent's ban signals go to V1 as 고장 (never as ban); V1's answer (REPAIR) is read back at once
         fleet.on_ban = mirror.note_faults
         mirror.on_repair = v1sync.kick
+        def register_status():
+            with farm._lock:
+                return fleet.v1_register_status()
+        mirror.register_fn = register_status          # ENTRY 등록 progress back to V1 (which CARs have their profile)
     print(f"v1sync: on={v1sync.on}" + (" dry" if v1sync.dry else "") + (f" every={v1sync.every_s:g}s" if v1sync.on else ""), flush=True)
     server = ThreadingHTTPServer((host, port),
                                  make_handler(checker, allow_origin, token, page, setup_script, headers_store, farm,

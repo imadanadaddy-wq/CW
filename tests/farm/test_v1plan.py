@@ -71,6 +71,50 @@ class T(unittest.TestCase):
         self.sync.run_once()
         self.assertFalse(on_turn())
 
+    def test_entry_profiles_created_by_themselves(self):
+        """Owner, 2026-12-09: an ENTRY set to 등록 in V1 gets its profiles (the hub only carries it out), at most 25 creates an hour (old HERV rule),
+        from the tower of its own LEAGUE only, with the ENTRY's COMPONENTS as proxy."""
+        import fleet as F
+        self.sync.run_once()
+        fl, t = self.fl, [self.now]
+        fl._now = lambda: t[0]
+        self.assertEqual(fl._create_ops(1), [])                       # nothing before 등록 in V1
+        self.assertIn("error", fl.prov_set({"action": "start", "pc": 1, "count": 1, "type": "socks5"}))   # no hub-side button in V1 mode
+        for e in self.data["entries"]:
+            e["register"] = True
+        self.sync.run_once()
+        self.assertEqual(fl._create_ops(2), [])                       # LEAGUE 2's tower: none of its ENTRYs
+        op = fl._create_ops(1)[0]
+        self.assertEqual((op["op"], op["login"], op["name"]), ("create", "car0@m.com", "1-1-A"))
+        self.assertEqual((op["proxy"]["ip"], op["password"]), ("10.0.0.0", "PW0"))
+        self.assertEqual(fl._create_ops(1), [])                       # never two at once (15..75 s apart)
+        fl.report({"pc": 1, "event": "op_result", "op": "create", "login": "car0@m.com", "ok": True, "profileId": 70})
+        made = {"car0@m.com"}
+        for _ in range(40):
+            t[0] += F.PROV_GAP_MAX_MS
+            for o in fl._create_ops(1):
+                made.add(o["login"])
+                fl.report({"pc": 1, "event": "op_result", "op": "create", "login": o["login"], "ok": True, "profileId": 71 + len(made)})
+        self.assertEqual(made, {f"car{i}@m.com" for i in range(6)})   # SPARE car6 is in no ENTRY: no profile
+        fl.f["prov"]["times"] = [t[0]] * F.PROV_PER_HOUR             # this hour is full
+        fl.f["roster"]["car5@m.com"]["profileId"] = None
+        fl.f["profiles"] = [{"id": e["profileId"], "name": e["provName"], "running": False}      # what the tower's list shows
+                            for e in fl.f["roster"].values() if e.get("profileId") is not None]
+        t[0] += F.PROV_GAP_MAX_MS
+        self.assertEqual(fl._create_ops(1), [])
+        st = fl.v1_register_status(t[0])
+        self.assertEqual((st["hour"], st["max"], st["left"]), (25, 25, 1))
+        self.assertNotIn("car5@m.com", st["cars"])
+        self.assertIn("car0@m.com", st["cars"])
+        t[0] += H
+        for e in self.data["entries"]:
+            e["register"] = False                                     # 등록 멈춤 in V1
+        self.sync.run_once()
+        self.assertEqual(fl._create_ops(1), [])
+        self.data["entries"][1]["register"] = True
+        self.sync.run_once()
+        self.assertEqual(fl._create_ops(1)[0]["login"], "car5@m.com")
+
     def test_turn_follows_v1(self):
         out = self.sync.run_once()
         self.assertEqual(out.get("plan"), 7, out)

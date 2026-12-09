@@ -75,7 +75,8 @@ def translate(data: dict) -> dict:
         if (bundle, n) in seen or len(members) != 3 or not all(m in known for m in members) or comp is None:
             continue
         seen.add((bundle, n))
-        groups.append({"bundle": bundle, "n": n, "accounts": members, "proxy": f"{_s(comp.get('a'))}:{_s(comp.get('b'))}", "entry": _s(e.get("name"), 120)})
+        groups.append({"bundle": bundle, "n": n, "accounts": members, "proxy": f"{_s(comp.get('a'))}:{_s(comp.get('b'))}", "entry": _s(e.get("name"), 120),
+                       "register": e.get("register") is True})      # V1 PIT: ENTRY 등록 -> the tower creates its profiles (25 an hour)
     groups.sort(key=lambda g: (g["bundle"], g["n"]))
     return {"accounts": accounts, "proxies": proxies, "groups": groups}
 

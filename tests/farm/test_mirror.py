@@ -36,6 +36,16 @@ class T(unittest.TestCase):
         self.assertEqual((out["state"], out["state_label"], out["x"]), ("BROKEN", "고장", None))
         self.assertNotRegex(json.dumps(out, ensure_ascii=False), "(?i)ban|밴")
 
+    def test_register_progress_goes_to_v1_when_it_changes(self):
+        sent, st = [], {"cars": ["a"], "stuck": [], "left": 2, "hour": 1, "max": 25}
+        m = Mirror("http://h1", "", 999, post=lambda url, body: sent.append(body) or {"ok": True}, get=get)
+        m.register_fn = lambda: dict(st)
+        m.flush(); m.flush()                                         # sent once, then only when it changes
+        st["cars"] = ["a", "b"]
+        m.flush()
+        self.assertEqual([b["register"]["cars"] for b in sent], [["a"], ["a", "b"]])
+        self.assertEqual(sent[0]["rows"], [])
+
     def test_unchanged_rows_wait(self):
         import mirror as M
         sent = []
