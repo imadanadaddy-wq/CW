@@ -112,7 +112,7 @@ class App:
         root.geometry("920x860")
         root.minsize(820, 780)
         try:
-            root.iconbitmap(os.path.join(HERE, "violet.ico"))
+            root.iconbitmap(default=os.path.join(HERE, "herv.ico"))
         except Exception:
             pass
         cfg = {"server": SERVER, "token": TOKEN, "launch": True, "proxy": True, "hide": False, "loop": 20, "minutes": 30}
@@ -521,6 +521,12 @@ class App:
 
 
 if __name__ == "__main__":
+    if os.name == "nt":
+        try:    # own taskbar button with the HERV DASH icon (not Python's)
+            import ctypes
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("HERV.DASH.Agent")
+        except Exception:
+            pass
     r = tk.Tk()
     App(r)
     r.mainloop()

@@ -25,7 +25,7 @@ python agent/test_parse.py   # 실제 화면의 문구를 본뜬 모형 페이�
 ```
 
 ## 2단계 (대시보드 연동: 읽기 + Launch)
-가장 쉬운 방법은 `dash_agent.pyw`를 더블클릭하는 것(서버·토큰 입력 → 시작). 명령줄로는:
+가장 쉬운 방법은 `HERV DASH.exe`(로고 아이콘)를 더블클릭하는 것 → 시작. exe는 같은 폴더의 `dash_agent.pyw`를 설치된 Python으로 켜 주는 실행기예요(콘솔 창 없음). 저장소에는 exe를 넣지 않고 `agent/launcher/build.sh`로 만듭니다. `dash_agent.pyw`를 직접 더블클릭해도 됩니다. 명령줄로는:
 ```
 set DASH_TOKEN=<PROXYCHECK_TOKEN 값>
 python violet_read.py --server https://hcw.up.railway.app --all --launch --loop 20
