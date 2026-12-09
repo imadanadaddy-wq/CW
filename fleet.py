@@ -1911,14 +1911,41 @@ class Fleet:
         ends = [e for _, _, e in self._seat_windows(slot, before - DAY, before + 1) if e <= before]
         return max(ends) if ends else None
 
-    def _launch_ready(self, login: str, slot: dict, start: int, now: int) -> bool:
+    def _launch_at(self, login: str, slot: dict, start: int) -> int:
         """Load spreading: a seat is not started in the very moment its block opens (or the server came back, or a halt was lifted),
         but a fixed per-account, per-day delay later, and never before the seat's previous client had its time to close."""
         base = max(start, self._boot, self.f.get("resumedAt") or 0)
         prev = self._prev_end(slot, start)
         if prev is not None:
             base = max(base, prev + SPREAD_MAX_MS)
-        return now >= base + spread_ms(self.f["seed"], login, base // DAY)
+        return base + spread_ms(self.f["seed"], login, base // DAY)
+
+    def _launch_ready(self, login: str, slot: dict, start: int, now: int) -> bool:
+        return now >= self._launch_at(login, slot, start)
+
+    def _launch_why(self, slot: dict, login: str, now: int) -> str:
+        """Why the RACER whose turn it is does not run yet (agent 현황), checked in the order web_launch checks. Shows only."""
+        key = str(slot["pc"])
+        info = self.f["pcs"].get(key) or {}
+        if self.f["halt"]["on"] and not self.plan_mode:
+            return "전체 멈춤 중"
+        if not (info.get("web") and now - info["web"] < WEB_ALIVE_MS):
+            return "에이전트가 이 LEAGUE를 못 읽는 중"
+        run = self._web_run(now)
+        if self._web_hold(slot, login, run) or self._ctl_hold(slot, login, now):
+            return "앞 RACER 들어오는 중"
+        cur = self._locate(slot, now)["cur"]
+        at = self._launch_at(login, slot, cur["start"]) if cur else now
+        if now < at:
+            return f"출발 시간차 {max(1, (at - now) // 1000)}초"
+        ent = self.f["roster"].get(login) or {}
+        rec = self.f["issued"].get("w:" + login)
+        tries = int(ent.get("webTry") or 0)
+        if rec and tries >= WEB_TRY_ALERT:
+            return f"출발 {tries}번 눌렀는데 안 켜짐"
+        if rec:
+            return f"출발 누름 · 켜지는 중 ({tries}번째)"
+        return "곧 출발"
 
     def _web_hold(self, slot: dict, login: str, run: dict) -> bool:
         """Another account of this seat is still shown active on the site: a session runs one client at a time."""
@@ -2398,7 +2425,12 @@ class Fleet:
             else:
                 entry = None
                 plan = [{"idx": i, "spare": False, "start": st, "end": en} for i, st, en in self._seat_windows(slot, lo, hi)]
-            seats.append({"key": key, "pc": slot["pc"], "n": slot["n"], "entry": entry, "members": members,
+            why = None
+            if turn and turn in slot["members"]:
+                tm = members[slot["members"].index(turn)]
+                if tm and not tm.get("online"):
+                    why = self._launch_why(slot, turn, now)
+            seats.append({"key": key, "pc": slot["pc"], "n": slot["n"], "entry": entry, "members": members, "why": why,
                           "turn": slot["members"].index(turn) if turn in slot["members"] else None, "spare": bool(turn and turn not in slot["members"]),
                           "next": loc.get("next"), "swap": self._swap_view(key, now), "plan": plan[:40]})
         return {"now": now, "v1": self._plan_on(now), "hasPlan": bool(self.v1plan and self.v1plan.get("blocks")), "seats": seats}

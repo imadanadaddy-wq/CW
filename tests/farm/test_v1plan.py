@@ -315,6 +315,21 @@ class Sim(T):
         self.assertIn("car1@m.com", [x["login"] for x in got])
         self.assertEqual([x for x in fl.web_sync({"ask": True})["launch"] if x["login"] == "car1@m.com"], [])
 
+    def test_agent_view_says_why_not_running(self):
+        """형 (2026-12-09): "why is it 출발 대기?" The 현황 shows the reason, in the order the launch is checked."""
+        import fleet as F
+        self.sync.run_once()
+        fl, t = self.fl, [self.now]
+        fl._now = lambda: t[0]
+        why = lambda: next(s for s in fl.agent_view(t[0])["seats"] if s["entry"] == "E1")["why"]
+        self.assertEqual(why(), "에이전트가 이 LEAGUE를 못 읽는 중")
+        fl._boot = t[0]                                               # the hub just started: spreading delay
+        fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True, "profiles": []})
+        self.assertTrue(why().startswith("출발 시간차"))
+        t[0] += 2 * F.SPREAD_MAX_MS
+        fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True, "profiles": []})
+        self.assertTrue(why().startswith("출발 누름"))
+
 
 if __name__ == "__main__":
     unittest.main()

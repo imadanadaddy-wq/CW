@@ -459,7 +459,7 @@ class App:
                 m = s["members"][turn] if isinstance(turn, int) and turn < len(s["members"]) else None
                 on = bool(m and m.get("online"))
                 lv = f" · {skill_text(m)}" if m and m.get("level") is not None else ""
-                sub, scol = f"{letter(turn)} {'달리는 중' if on else '출발 대기'}{lv}", col if on else WARN
+                sub, scol = (f"{letter(turn)} 달리는 중{lv}", col) if on else (f"{letter(turn)} {s.get('why') or '출발 대기'}", WARN)
             if s.get("swap"):
                 sub += "  ⇄"
             c.create_text(22, y + 37, text=sub, anchor="w", fill=scol, font=(F, 9))
@@ -579,7 +579,7 @@ class App:
             if m.get("online"):
                 r["st"].configure(text="● 달리는 중", fg=GOOD)
             elif turn:
-                r["st"].configure(text="● 출발 대기", fg=WARN)
+                r["st"].configure(text="● " + (s.get("why") or "출발 대기"), fg=WARN)
             else:
                 r["st"].configure(text="쉬는 중", fg=MUTE)
             r["btn"].set(text="지금 차례" if turn else "전환", enabled=not turn)
