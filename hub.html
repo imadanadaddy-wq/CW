@@ -89,7 +89,7 @@
     <ul id="ready-list"></ul>
   </section>
 
-  <footer><span>계정 · 그룹 · 스케줄은 V1에서, 이름 표와 점수 기준은 허브 naming.json에서 바꿔요. 이 화면은 보기만 해요.</span><a id="full">옛 대시보드</a></footer>
+  <footer><span>계정 · 그룹 · 스케줄은 V1에서, 이름 표와 점수 기준은 허브 naming.json에서 바꿔요. 이 화면은 보기만 해요.</span></footer>
 </main>
 <script>
 (() => {
@@ -132,12 +132,6 @@
       $("alert").textContent = errs.join(" / ");
     } catch (e) { $("at").textContent = "연결 안 됨"; }
   }
-  $("full").addEventListener("click", async () => {
-    const r = await fetch("/api/app/full", { headers: H, cache: "no-store" });
-    if (!r.ok) return;
-    const html = await r.text();
-    document.open(); document.write(html); document.close();
-  });
   tick(); setInterval(tick, 5000);
 })();
 </script>

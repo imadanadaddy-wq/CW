@@ -487,7 +487,7 @@ class DailyHours(unittest.TestCase):
         clock.t = (clock.t // DAY + 1) * DAY + 60_000
         self._open_block(fl, clock, slot, login, left=HOUR)
         cmd = fl.report({"pc": 1, "event": "heartbeat", "account": pid, "stage": "LOGIN"})["cmd"]
-        self.assertEqual((cmd["action"], cmd["needCreate"], cmd["target"]), ("level", True, 22))
+        self.assertEqual((cmd["action"], cmd["needCreate"], cmd["target"]), ("level", True, 20))
         cls = cmd["class"]
         fl.report({"pc": 1, "event": "char_created", "account": pid, "charName": "Run1", "class": "Bishop"})
         a["dayMs"] = 8 * HOUR - 10 * 60_000                                         # (has played 7 h 50 min today)
@@ -547,7 +547,7 @@ class Migration(unittest.TestCase):
             self.assertIn(key, a)
         self.assertEqual(a["activity"], "idle")                                     # old cycle "ON = level to 15 again" is not continued
         cmd = farm.decide("7")
-        self.assertEqual((cmd["action"], cmd["target"], cmd["needCreate"]), ("level", 22, True))
+        self.assertEqual((cmd["action"], cmd["target"], cmd["needCreate"]), ("level", 20, True))
         self.assertEqual(a["mainChar"], "Old")
         farm.report({"account": "7", "event": "error", "code": "x", "msg": "boom"})  # used to raise KeyError('fails') on such a record
         self.assertEqual(a["fails"], 1)
@@ -584,7 +584,7 @@ class Migration(unittest.TestCase):
         a = farm.s["accounts"]["1"]
         a["charName"] = "Main"
         farm.account_action({"id": 1, "action": "mark_on"})
-        self.assertEqual(farm.decide("1")["target"], 22)
+        self.assertEqual(farm.decide("1")["target"], 20)
         self.assertIn("error", farm.account_action({"id": 1, "action": "next_run"}))   # a run in progress keeps its class
         farm.account_action({"id": 1, "action": "reset"})
         self.assertEqual((a["state"], a["run"], a["runDone"], a["mainChar"]), ("NEW", None, False, None))

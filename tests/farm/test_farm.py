@@ -235,12 +235,12 @@ class TwentyOneRunTest(unittest.TestCase):
     def test_three_runs_slot2_slot3_then_the_first_character_then_complete(self):
         a, cmd = self.to_ready()
         self.assertEqual((a["state"], a["mainChar"], a["mainClass"]), ("ON", "MAIN", "전사"))
-        self.assertEqual((cmd["action"], cmd["target"], cmd["needCreate"], cmd["quests"]), ("level", 22, True, []))
+        self.assertEqual((cmd["action"], cmd["target"], cmd["needCreate"], cmd["quests"]), ("level", 20, True, []))
         self.assertIn(cmd["class"], CLASSES)
         pinned = cmd["class"]
         self.rep("char_created", charName="ALT1", **{"class": "궁수" if pinned != "궁수" else "전사"})
         self.assertEqual(a["class"], pinned)                                       # a different class report cannot move the run
-        self.assertEqual(self.rep("heartbeat", level=21, charName="ALT1", stage="FIELD")["target"], 22)
+        self.assertEqual(self.rep("heartbeat", level=19, charName="ALT1", stage="FIELD")["target"], 20)
         self.rep("heartbeat", level=300, charName="MAIN", stage="FIELD")           # another character's level never ends the run
         self.assertEqual(a["run"]["n"], 1)
         cmd = self.rep("heartbeat", level=22, charName="ALT1", stage="FIELD")      # run 1 (slot 2) done -> run 2 starts by itself
@@ -248,7 +248,7 @@ class TwentyOneRunTest(unittest.TestCase):
         self.rep("char_created", charName="ALT2")
         cmd = self.rep("heartbeat", level=22, charName="ALT2", stage="FIELD")      # run 2 (slot 3) done -> run 3: the first character
         self.assertEqual((a["run"]["n"], a["run"].get("main"), cmd["needCreate"], cmd["charName"], cmd["class"]), (3, True, False, "MAIN", "전사"))
-        self.assertEqual(self.rep("heartbeat", level=21, charName="MAIN", stage="FIELD")["action"], "level")
+        self.assertEqual(self.rep("heartbeat", level=19, charName="MAIN", stage="FIELD")["action"], "level")
         cmd = self.rep("heartbeat", level=22, charName="MAIN", stage="FIELD")
         self.assertEqual((a["state"], a["runs"], a["mainDone"], a["run"]), ("COMPLETE", 3, True, None))
         self.assertNotEqual(cmd["action"], "level")                                # COMPLETE is not played
@@ -309,7 +309,7 @@ class TwentyOneRunTest(unittest.TestCase):
         open(path, "w").write(json.dumps(data))
         b = FarmStore(path, clock=lambda: self.t)
         st = b.s["settings"]
-        self.assertEqual((b.s["accounts"]["1"]["state"], st["runTarget"], st["runsPerAccount"], st["waitDayMinMinutes"]), ("COMPLETE", 22, 3, 60))
+        self.assertEqual((b.s["accounts"]["1"]["state"], st["runTarget"], st["runsPerAccount"], st["waitDayMinMinutes"]), ("COMPLETE", 20, 3, 60))
 
 if __name__ == "__main__":
     unittest.main()

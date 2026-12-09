@@ -29,7 +29,7 @@ DEFAULT_SETTINGS = {
     # Ready waiting (WAIT: 1-4 h a day on the first character until READY), 21 run (READY: slot 2, slot 3, then the first character
     # again, each to runTarget AND the runQuests completed), COMPLETE (not played; the owner moves the goods and deletes characters by
     # hand, then sets the account READY again by hand - a new cycle of three runs on new characters).
-    "runTarget": 22,              # 21 run: this level ...
+    "runTarget": 20,              # 21 run: this level (V1 FINAL DAY = every 기량 20; owner 2026-12-09) ...
     "runQuests": [],              # ... and these quest ids completed (core.quester.get_quest_state == 2); empty = the level alone
     "runsPerAccount": 3,          # 21 runs per cycle: slot 2, slot 3, then the first character (slot 1). After the last: COMPLETE
     "waitHours": 72,
@@ -146,7 +146,11 @@ class FarmStore:
                 old["runsPerAccount"] = 3
             if old.get("waitDayMinMinutes") == 120:
                 old["waitDayMinMinutes"] = 60
-        data["settings"] = {**DEFAULT_SETTINGS, "termsV": 1, **old}
+        if old and old.get("termsV") == 1:               # the owner's terms of 2026-12-09: the same level as V1's FINAL DAY (20)
+            old.update(termsV=2)
+            if old.get("runTarget") == 22:
+                old["runTarget"] = 20
+        data["settings"] = {**DEFAULT_SETTINGS, "termsV": 2, **old}
         data["classes"] = list(CLASSES)
         data.pop("classesInit", None)
         st = data["settings"]                     # (a state saved while the list still came from Violet's panel holds GMS labels)

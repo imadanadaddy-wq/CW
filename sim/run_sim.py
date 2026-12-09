@@ -215,7 +215,7 @@ def run(args, rng, clock, v1: V1, tmp: str) -> int:
     plan = [] if args.no_sim_tab else [
         (2.3, "force", cars[4], "READY"),            # 아직 NEWBIE일 수 있는 RACER를 READY로
         (6.2, "free", cars[-1], 180),                # SPARE를 꺼짐 신호 없이 3시간 손으로 켜기
-        (7.0, "force", cars[5], "CHALLENGE WEEK"),
+        (2.6, "force", cars[5], "CHALLENGE WEEK"),     # 72시간을 기다리는 RACER를 바로 CHALLENGE WEEK로
         (10.6, "force", cars[3], "NEWBIE"),          # FINAL DAY까지 간 RACER에게 새 슬롯
         (11.2, "force", cars[1], "FINAL DAY"),
     ]
@@ -411,7 +411,7 @@ def stage_of(c: dict, now: int):
     ready = int(datetime.datetime.fromisoformat(ra.replace("Z", "+00:00")).timestamp() * 1000) if ra else now
     if now - ready < 72 * H:
         return "READY"
-    if c.get("speed", 0) >= 20 and c.get("safety", 0) >= 20 and c.get("perf", 0) >= 20 and c.get("missions_done", 0) >= 2:
+    if c.get("speed", 0) >= 20 and c.get("safety", 0) >= 20 and c.get("perf", 0) >= 20 and c.get("missions_done", 0) >= 6:
         return "FINAL DAY"
     return "CHALLENGE WEEK"
 

@@ -11,7 +11,6 @@ GET  /api/proxy-check?ip=1.2.3.4     both
 POST /api/proxy-check                {"targets": ["1.2.3.4", "host:port:user:pass", ...]}
 GET  /                               with FARM_UNLOCK_PATTERN set: only the logo shell; the dashboard is served by /api/app
 GET  /api/app                        the hub page itself (token)
-GET  /api/app/full                   the old full dashboard (index.html, token), until its pages are gone
 GET  /api/hub/status                 the hub page's numbers: feed to V1, sync from V1, games reporting (token)
 POST /api/unlock                     {"pattern": "30112"} -> {"token": ...}; 5 wrong tries lock it for 15 minutes
 GET  /api/farm/state                 farm dashboard state (token)
@@ -188,8 +187,7 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                  setup_script: bytes | None, headers_store: HeaderStore, farm: FarmStore | None = None,
                  unlock: Unlocker | None = None, shell: bytes | None = None, logo: bytes | None = None,
                  fleet: Fleet | None = None, agent_token: str | None = None, market: Market | None = None,
-                 typists: Typists | None = None, mirror: Mirror | None = None, v1sync: V1Sync | None = None,
-                 full_page: bytes | None = None):
+                 typists: Typists | None = None, mirror: Mirror | None = None, v1sync: V1Sync | None = None):
     def mirror_note(body: dict, fleet_side: bool, hello: bool = False) -> None:
         """The same hello / report goes to the second dashboard as well (mirror.py, off without MIRROR_URL)."""
         if mirror is None or not mirror.on or farm is None:
@@ -346,11 +344,10 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 data = _asset(name)
                 if data:
                     return self._send_bytes(200, kind, data, {"Cache-Control": "public, max-age=3600"})
-            if parsed.path in ("/api/app", "/api/app/full"):
+            if parsed.path == "/api/app":
                 if not self._authorized():
                     return self._send(401, {"error": "unauthorized"})
-                body = full_page if parsed.path == "/api/app/full" and full_page is not None else page
-                return self._send_bytes(200, "text/html; charset=utf-8", body, PAGE_HEADERS)
+                return self._send_bytes(200, "text/html; charset=utf-8", page, PAGE_HEADERS)
             if parsed.path == "/api/hub/status":
                 if not self._authorized():
                     return self._send(401, {"error": "unauthorized"})
@@ -590,12 +587,10 @@ def main() -> None:
     data_dir = os.environ.get("PROXYCHECK_DATA_DIR", "").strip() or PROJECT_DIR
     os.makedirs(data_dir, exist_ok=True)
     headers_store = HeaderStore(os.path.join(data_dir, "headers.json"))
-    # The hub page (hub.html) is the page now: the line to V1 and the games reporting, nothing to set here. The old full dashboard
-    # (index.html) stays at /api/app/full until its pages are gone.
+    # The hub page (hub.html) is the page now: the line to V1 and the games reporting, nothing to set here (the old full dashboard is gone:
+    # owner, 2026-12-09).
     with open(os.path.join(PROJECT_DIR, "hub.html"), "rb") as handle:
         page = handle.read()
-    with open(os.path.join(PROJECT_DIR, "index.html"), "rb") as handle:
-        full_page = handle.read()
     setup_path = os.path.join(PROJECT_DIR, "setup.cmd")
     setup_script = None
     if os.path.isfile(setup_path):
@@ -657,7 +652,7 @@ def main() -> None:
     print(f"v1sync: on={v1sync.on}" + (" dry" if v1sync.dry else "") + (f" every={v1sync.every_s:g}s" if v1sync.on else ""), flush=True)
     server = ThreadingHTTPServer((host, port),
                                  make_handler(checker, allow_origin, token, page, setup_script, headers_store, farm,
-                                              unlock, shell, logo, fleet, agent_token, market, Typists(), mirror, v1sync, full_page))
+                                              unlock, shell, logo, fleet, agent_token, market, Typists(), mirror, v1sync))
     print(f"proxycheck listening on http://{host}:{port}", flush=True)
 
     def stop(signum, frame):       # a redeploy sends SIGTERM: leave the loop so the last changes are written

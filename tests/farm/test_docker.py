@@ -26,7 +26,7 @@ class Image(unittest.TestCase):
             copied = set(re.search(r"^COPY (.+) \./$", handle.read(), re.M).group(1).split())
         need = {m + ".py" for m in local_imports("server", set())}
         self.assertEqual(need - copied, set(), "modules the server imports but the Dockerfile does not copy")
-        self.assertTrue({"index.html", "server.py"} <= copied)
+        self.assertTrue({"hub.html", "server.py"} <= copied)
         import sys
         sys.path.insert(0, ROOT)
         from server import STATIC_IMAGES
