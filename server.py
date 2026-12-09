@@ -392,7 +392,7 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 if not self._authorized():
                     return self._send(401, {"error": "unauthorized"})
                 with farm._lock:
-                    out = fleet.agent_view(fleet._now())
+                    out = fleet.agent_view(fleet._now(), mirror.naming if mirror is not None else None)
                 out["sync"] = v1sync.status() if v1sync is not None else {"on": False}
                 out["sync"].pop("preview", None)
                 return self._send(200, out)

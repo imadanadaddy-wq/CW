@@ -290,6 +290,16 @@ class Sim(T):
         e2 = next(s for s in v["seats"] if s["entry"] == "E2")
         self.assertTrue(e2["spare"]); self.assertIsNone(e2["turn"])
         self.assertTrue(any(b["spare"] for b in e2["plan"]))
+        # 기량 name and 성격 from naming.json (the job name never shows)
+        import json
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "naming.json"), encoding="utf-8") as fh:
+            naming = json.load(fh)
+        a = self.farm.s["accounts"].setdefault("900", {"id": "900", "name": "car1@m.com"})
+        self.fl.f["roster"]["car1@m.com"]["profileId"] = 900
+        a.update(level=12, state="ON", run={"n": 1, "main": False, "class": "전사"})
+        m = next(s for s in self.fl.agent_view(self.now, naming)["seats"] if s["entry"] == "E1")["members"][1]
+        self.assertEqual((m["level"], m["skill"], m["trait"]), (12, "speed", "승부사"))
+        self.assertNotIn("전사", json.dumps(m, ensure_ascii=False))
 
 
 if __name__ == "__main__":

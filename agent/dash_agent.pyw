@@ -13,11 +13,13 @@ SETTINGS = os.path.join(HERE, "agent_settings.json")
 TOKEN = ""                    # hub token (PROXYCHECK_TOKEN). Empty in the repository: the copy handed to the owner has it filled in.
 SERVER = "https://hcw.up.railway.app"
 
-BG, SURF, CARD, LINE = "#0a0713", "#110b20", "#191030", "#2a1f48"
-TEXT, SUB, MUTE = "#f4f0ff", "#a99ccf", "#6b5f8f"
-VIOLET, MAGENTA, GOOD, WARN, BAD, CYAN = "#8b5cf6", "#d946ef", "#34d399", "#fbbf24", "#fb7185", "#22d3ee"
-LETTER = {0: "#a78bfa", 1: "#f472b6", 2: "#22d3ee", "S": "#94a3b8"}
-GRAD = ("#3b0d8c", "#7c3aed", "#c026d3")
+BG, SURF, CARD, LINE = "#0d0b14", "#14111d", "#1b1727", "#2a2538"
+TEXT, SUB, MUTE = "#e9e5f2", "#a49db8", "#6d6682"
+VIOLET, MAGENTA, GOOD, WARN, BAD, CYAN = "#5b4a99", "#b48ac9", "#7cc8a4", "#dcc27e", "#d98c98", "#86bfca"
+LETTER = {0: "#9b8fd0", 1: "#cf9bb8", 2: "#86bfca", "S": "#8d92a5"}
+GRAD = ("#241a3d", "#3f2f6b", "#5c3a72")
+ALPHA = 0.94                  # window transparency (1 = solid)
+SKILL = {"perf": "퍼포먼스", "speed": "스피드", "safety": "안전"}      # V1's names of the three 기량
 
 F, FS, D = "Malgun Gothic", "Malgun Gothic", "Segoe UI"     # replaced by the bundled fonts when they load (load_fonts)
 
@@ -126,6 +128,14 @@ def hm(ms):
     return time.strftime("%H:%M", time.localtime(ms / 1000))
 
 
+def skill_text(m):
+    """'스피드 12 · 승부사': the 기량 the level counts for (hub's naming.json), its level, the RACER 성격."""
+    if not m or m.get("level") is None:
+        return "기량 -"
+    out = f"{SKILL.get(m.get('skill'), '기량')} {m['level']}"
+    return out + (f" · {m['trait']}" if m.get("trait") else "")
+
+
 def letter(i):
     return "S" if i == "S" or i is None else "ABC"[i]
 
@@ -203,7 +213,7 @@ class Chips(tk.Frame):
 
     def mark(self, key):
         for k, lb in self.lbl.items():
-            lb.configure(bg=self.active if k == key else CARD, fg="white" if k == key else SUB)
+            lb.configure(bg=self.active if k == key else CARD, fg=TEXT if k == key else SUB)
 
 
 class App:
@@ -217,6 +227,10 @@ class App:
         root.configure(bg=BG)
         root.geometry("640x640")
         root.minsize(600, 560)
+        try:
+            root.attributes("-alpha", ALPHA)
+        except Exception:
+            pass
         try:
             root.iconbitmap(default=os.path.join(HERE, "herv.ico"))
         except Exception:
@@ -259,21 +273,21 @@ class App:
         for x in range(0, w, step):
             c.create_rectangle(x, 0, x + step, h, fill=grad3(x / w), outline="")
         for x in range(-h, w, 18):                                   # racing stripes
-            c.create_line(x, h, x + h, 0, fill=mix(grad3(max(0, min(1, (x + h / 2) / w))), "#ffffff", 0.07), width=6)
-        c.create_rectangle(0, h - 2, w, h, fill=mix(GRAD[2], "#ffffff", 0.2), outline="")
+            c.create_line(x, h, x + h, 0, fill=mix(grad3(max(0, min(1, (x + h / 2) / w))), "#ffffff", 0.035), width=6)
+        c.create_rectangle(0, h - 1, w, h, fill=LINE, outline="")
         x = 16
         if self.logo:
             c.create_image(x, h / 2, image=self.logo, anchor="w", tags="logo")
             x += self.logo.width() + 10
-        c.create_text(x, h / 2 - 7, text="HERV DASH", anchor="w", fill="white", font=(D, 20, "bold"))
-        c.create_text(x + 1, h / 2 + 14, text="A G E N T", anchor="w", fill="#ead9ff", font=(D, 9, "bold"))
+        c.create_text(x, h / 2 - 7, text="HERV DASH", anchor="w", fill=TEXT, font=(D, 20, "bold"))
+        c.create_text(x + 1, h / 2 + 14, text="A G E N T", anchor="w", fill=SUB, font=(D, 9, "bold"))
         text, color = self.status
         tw = tkfont.Font(family=FS, size=9).measure(text)
         x2 = w - 46
-        rrect(c, x2 - tw - 40, h / 2 - 13, x2, h / 2 + 13, 13, fill="#1b0b3a", outline="")
+        rrect(c, x2 - tw - 40, h / 2 - 13, x2, h / 2 + 13, 13, fill=BG, outline="")
         c.create_oval(x2 - tw - 28, h / 2 - 4, x2 - tw - 20, h / 2 + 4, fill=color, outline="")
-        c.create_text(x2 - 12, h / 2, text=text, anchor="e", fill="white", font=(FS, 9))
-        c.create_text(w - 22, h / 2, text="⚙", fill="white", font=(F, 15), tags="gear")
+        c.create_text(x2 - 12, h / 2, text=text, anchor="e", fill=TEXT, font=(FS, 9))
+        c.create_text(w - 22, h / 2, text="⚙", fill=SUB, font=(F, 15), tags="gear")
         c.tag_bind("gear", "<Enter>", lambda e: c.configure(cursor="hand2"))
         c.tag_bind("gear", "<Leave>", lambda e: c.configure(cursor=""))
 
@@ -284,11 +298,11 @@ class App:
     # ---------- start button + stats
     def build_controls(self):
         bar = tk.Frame(self.root, bg=BG); bar.pack(fill="x", padx=16, pady=(14, 6))
-        self.btn = Btn(bar, "▶  시작", self.toggle, w=112, h=40, grad=True, fg="white", size=11)
+        self.btn = Btn(bar, "▶  시작", self.toggle, w=112, h=40, grad=True, fg=TEXT, size=11)
         self.btn.pack(side="left")
         stats = tk.Frame(bar, bg=BG); stats.pack(side="left", fill="x", expand=True, padx=(14, 0))
         self.tile = {}
-        for i, (key, label, color) in enumerate((("last", "읽기", SUB), ("pcs", "LEAGUE", TEXT), ("profiles", "RACER", "#c4b5fd"),
+        for i, (key, label, color) in enumerate((("last", "읽기", SUB), ("pcs", "LEAGUE", TEXT), ("profiles", "RACER", LETTER[0]),
                                                   ("bans", "고장", TEXT), ("launches", "출발", GOOD), ("proxies", "교체", CYAN))):
             f = tk.Frame(stats, bg=BG); f.grid(row=0, column=i, sticky="w"); stats.columnconfigure(i, weight=1)
             self.tile[key] = tk.Label(f, text="-", bg=BG, fg=color, font=(D, 17, "bold")); self.tile[key].pack(anchor="w")
@@ -388,7 +402,7 @@ class App:
             self.chip(self.summary, "V1 연결 꺼짐", WARN)
         seats = v.get("seats") or []
         running = sum(1 for s in seats for m in s["members"] if m and m.get("online"))
-        self.chip(self.summary, f"ENTRY {len(seats)}", "#c4b5fd", dot=False)
+        self.chip(self.summary, f"ENTRY {len(seats)}", LETTER[0], dot=False)
         self.chip(self.summary, f"달리는 RACER {running}", GOOD, dot=False)
         swaps = sum(1 for s in seats if s.get("swap"))
         if swaps:
@@ -444,7 +458,7 @@ class App:
             else:
                 m = s["members"][turn] if isinstance(turn, int) and turn < len(s["members"]) else None
                 on = bool(m and m.get("online"))
-                lv = f" · 기량 {m['level']}" if m and m.get("level") is not None else ""
+                lv = f" · {skill_text(m)}" if m and m.get("level") is not None else ""
                 sub, scol = f"{letter(turn)} {'달리는 중' if on else '출발 대기'}{lv}", col if on else WARN
             if s.get("swap"):
                 sub += "  ⇄"
@@ -464,7 +478,7 @@ class App:
             if sw:                                                   # RACER 전환 test: drawn over V1's blocks
                 xe = tl(now + sw["left"])
                 rrect(c, xn, y + 20, max(xe, xn + 6), y + 34, 6, fill=LETTER.get(sw.get("idx"), MAGENTA), outline=MAGENTA, width=2)
-            c.create_line(xn, y + 17, xn, y + 37, fill="white", width=2)
+            c.create_line(xn, y + 17, xn, y + 37, fill=TEXT, width=2)
             nx = s.get("next")
             if sw:
                 c.create_text(w - 14, y + 19, text="⇄", anchor="e", fill=MAGENTA, font=(F, 12))
@@ -507,7 +521,7 @@ class App:
             st = tk.Label(hd, text="", bg=CARD, fg=MUTE, font=(F, 9)); st.pack(side="right", anchor="n", pady=(6, 0))
             car = tk.Label(c, text="-", bg=CARD, fg=TEXT, font=(FS, 10), anchor="w"); car.pack(fill="x", padx=12)
             lvl = tk.Label(c, text="", bg=CARD, fg=SUB, font=(F, 9), anchor="w"); lvl.pack(fill="x", padx=12, pady=(1, 10))
-            b = Btn(c, "전환", lambda i=i: self.swap(i), w=96, h=30, grad=True, fg="white", size=9, base=CARD)
+            b = Btn(c, "전환", lambda i=i: self.swap(i), w=96, h=30, grad=True, fg=TEXT, size=9, base=CARD)
             b.pack(anchor="w", padx=12, pady=(0, 12)); b.set(enabled=False)
             self.racer.append({"frame": c, "st": st, "car": car, "lvl": lvl, "btn": b})
 
@@ -561,7 +575,7 @@ class App:
                 continue
             login = m["login"]
             r["car"].configure(text=login if len(login) <= 18 else login[:17] + "…")
-            r["lvl"].configure(text=f"기량 {m['level']}" if m.get("level") is not None else "기량 -")
+            r["lvl"].configure(text=skill_text(m))
             if m.get("online"):
                 r["st"].configure(text="● 달리는 중", fg=GOOD)
             elif turn:
@@ -603,7 +617,7 @@ class App:
                            highlightthickness=0, spacing1=3)
         sb = tk.Scrollbar(page, command=self.log.yview, width=8, bd=0, bg=SURF, troughcolor=SURF); self.log.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y"); self.log.pack(fill="both", expand=True)
-        for tag, color in (("good", GOOD), ("acc", "#c4b5fd"), ("warn", WARN), ("bad", BAD), ("txt", TEXT), ("time", MUTE)):
+        for tag, color in (("good", GOOD), ("acc", LETTER[0]), ("warn", WARN), ("bad", BAD), ("txt", TEXT), ("time", MUTE)):
             self.log.tag_configure(tag, foreground=color)
         return page
 
