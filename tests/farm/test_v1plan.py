@@ -289,6 +289,10 @@ class Sim(T):
         self.assertEqual(sorted(b["idx"] for b in e1["plan"]), [0, 1])        # car2's block ended 4 h ago: not shown
         e2 = next(s for s in v["seats"] if s["entry"] == "E2")
         self.assertTrue(e2["spare"]); self.assertIsNone(e2["turn"])
+        self.assertIsNone(e2["spareCar"])                               # car6 runs E2's S block but is not E2's own SPARE CAR
+        self.data["entries"][1]["spare"] = "car6@m.com"; self.sync.run_once()
+        e2 = next(s for s in self.fl.agent_view(self.now)["seats"] if s["entry"] == "E2")
+        self.assertEqual(e2["spareCar"]["login"], "car6@m.com")
         self.assertTrue(any(b["spare"] for b in e2["plan"]))
         # 기량 name and 성격 from naming.json (the job name never shows)
         import json
@@ -322,13 +326,15 @@ class Sim(T):
         fl, t = self.fl, [self.now]
         fl._now = lambda: t[0]
         why = lambda: next(s for s in fl.agent_view(t[0])["seats"] if s["entry"] == "E1")["why"]
-        self.assertEqual(why(), "에이전트가 이 LEAGUE를 못 읽는 중")
-        fl._boot = t[0]                                               # the hub just started: spreading delay
+        self.assertEqual(why(), "에이전트 못 읽음")
+        fl._boot = t[0]                                               # the hub just started: no spreading delay in V1 mode
+        self.assertEqual(fl._launch_at("car1@m.com", self.slot_of("car1@m.com"), t[0] - 5), t[0] - 5)
         fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True, "profiles": []})
-        self.assertTrue(why().startswith("출발 시간차"))
-        t[0] += 2 * F.SPREAD_MAX_MS
-        fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True, "profiles": []})
-        self.assertTrue(why().startswith("출발 누름"))
+        self.assertTrue(why().startswith("켜지는 중"))                 # handed out at once by V1's block
+        for _ in range(3):                                            # never started: pressed again every 2 min, not every 10
+            t[0] += F.LAUNCH_RETRY_MS
+            fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True, "profiles": []})
+        self.assertIn("2분마다", why())
 
 
 if __name__ == "__main__":
