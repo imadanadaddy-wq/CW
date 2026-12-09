@@ -1677,7 +1677,9 @@ class Fleet:
         self.f["webSeen"] = now
         done = self._web_px_done(body.get("pxDone"), now)
         if body.get("ask"):                                 # the agent's 5-second look: anything urgent?
-            launch = self._take_forced()
+            # forced presses first, then the schedule's own launches that are due now (not only with the next full read, which
+            # can be a minute or more away); each is handed out once and not again within LAUNCH_RETRY_MS, as in the full report
+            launch = (self._take_forced() + self.web_launch())[:WEB_LAUNCH_MAX + 10]
             res = {"ok": True, "readNow": bool(self.f["readNow"]), "launch": launch, "proxy": [] if launch else self._web_px_tasks(now)}
             if res["launch"] or res["proxy"] or done:
                 self._save()

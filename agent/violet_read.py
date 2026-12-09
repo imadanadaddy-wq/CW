@@ -225,6 +225,7 @@ def build_payload(dump, complete=True):
             "profiles": profiles, "complete": bool(complete and profiles)}
 
 
+LAUNCH_GAP_S = 1.5   # between two Launch presses on one computer page
 JS_CLICK_LAUNCH = """([labels, name]) => {
   const sel = 'button, a, [role=button]';
   const isBtn = (x) => labels.includes((x.innerText || '').trim()) && ![...x.querySelectorAll(sel)].some((y) => labels.includes((y.innerText || '').trim()));
@@ -417,25 +418,37 @@ def do_proxies(page, base, items, real):
 
 
 def do_launches(page, base, items, real):
-    """items: [{"pc": 1, "profile": "name"}] from the dashboard. Dry run (real=False) only says what would be pressed. Returns how many were pressed."""
-    pressed = 0
+    """items: [{"pc": 1, "profile": "name"}] from the dashboard. Dry run (real=False) only says what would be pressed. Returns how many were pressed.
+    Each computer's page is opened once and all of its profiles are pressed there, LAUNCH_GAP_S apart (Violet's launcher takes about
+    one start a second), instead of going back to the computer list before every single press."""
+    pressed, by_pc = 0, {}
     for it in items:
-        label = f"컴퓨터 {it['pc']} · 프로필 '{it['profile']}'"
+        by_pc.setdefault(str(it["pc"]), []).append(it)
+    comps = None
+    for pc, its in by_pc.items():
         if not real:
-            print("  [드라이런] Launch 누를 예정:", label); continue
+            for it in its:
+                print("  [드라이런] Launch 누를 예정:", f"컴퓨터 {pc} · 프로필 '{it['profile']}'")
+            continue
         try:
-            goto(page, base); settle(page); time.sleep(1)
-            comps = read_computers(page)
-            idx = next((i for i, c in enumerate(comps) if c["name"] == str(it["pc"]) and c["online"]), None)
+            if comps is None:
+                goto(page, base); settle(page)
+                comps = read_computers(page)
+            idx = next((i for i, c in enumerate(comps) if c["name"] == pc and c["online"]), None)
             if idx is None:
-                print("  Launch 건너뜀 (컴퓨터가 온라인이 아님):", label); continue
-            open_computer(page, base, comps[idx], idx); settle(page)
-            ok = page.evaluate(JS_CLICK_LAUNCH, [LAUNCH, it["profile"]])
-            print("  Launch 눌렀음:" if ok else "  Launch 버튼 없음 (카드를 못 찾았거나 이미 실행 중):", label)
-            pressed += bool(ok)
-            time.sleep(3)
+                print("  Launch 건너뜀 (컴퓨터가 온라인이 아님):", f"컴퓨터 {pc}", len(its), "개"); continue
+            open_computer(page, base, comps[idx], idx)
+            if not comps[idx].get("href"):
+                comps = None                          # opened by clicking on the list page: read the list again for the next computer
+            for it in its:
+                label = f"컴퓨터 {pc} · 프로필 '{it['profile']}'"
+                ok = page.evaluate(JS_CLICK_LAUNCH, [LAUNCH, it["profile"]])
+                print("  Launch 눌렀음:" if ok else "  Launch 버튼 없음 (카드를 못 찾았거나 이미 실행 중):", label)
+                pressed += bool(ok)
+                time.sleep(LAUNCH_GAP_S)
         except Exception as exc:
-            print("  Launch 실패:", label, str(exc).splitlines()[0][:150])
+            print("  Launch 실패:", f"컴퓨터 {pc}", str(exc).splitlines()[0][:150])
+            comps = None
     return pressed
 
 
@@ -506,7 +519,7 @@ def nap(a, token, page):
         if res.get("launch"):                         # sessions first, always
             print(time.strftime("%H:%M:%S"), "대시보드에서 바로 켜기 요청")
             if do_launches(page, a.url, res["launch"], a.launch) > 0:
-                time.sleep(8)
+                time.sleep(3)
                 return True
         elif res.get("proxy"):
             print(time.strftime("%H:%M:%S"), f"대시보드에서 프록시 적용 {len(res['proxy'])}개 (타워가 못 하는 것)")
