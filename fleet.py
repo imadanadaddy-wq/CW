@@ -2365,7 +2365,7 @@ class Fleet:
         return {"login": sw["login"], "idx": sl["members"].index(sw["login"]) if sl and sw["login"] in sl["members"] else None,
                 "left": sw["until"] - now}
 
-    def agent_view(self, now: int) -> dict:
+    def agent_view(self, now: int, naming: dict | None = None) -> dict:
         """The agent window's 현황 / RACER 전환 tabs: every ENTRY seat with its RACERs, who runs now, and V1's blocks of that ENTRY from
         1 h ago to 24 h ahead (own plan when V1 is off). Shows the state only."""
         seats = []
@@ -2378,7 +2378,15 @@ class Fleet:
             members = []
             for m in slot["members"]:
                 x = self._member(m, now)
-                members.append({k: x.get(k) for k in ("login", "level", "online", "state")} if x else None)
+                if x:
+                    a = self._acct(m) or {}
+                    run = a.get("run") or {}
+                    x = {k: x.get(k) for k in ("login", "level", "online", "state")}
+                    if x.get("level") is not None:       # which 기량 the level counts for (naming.json levelTo) and the RACER 성격, never the job
+                        from mirror import level_to, trait
+                        row = {"state": a.get("state"), "run": run.get("n"), "runMain": bool(run.get("main"))}
+                        x["skill"], x["trait"] = level_to(naming or {}, row), trait(naming or {}, run.get("class") or a.get("class"))
+                members.append(x)
             lo, hi = now - HOUR, now + DAY
             if self._plan_on(now):
                 entry = self._plan_entry(slot)
