@@ -2467,6 +2467,8 @@ class Fleet:
                     a = self._acct(m) or {}
                     run = a.get("run") or {}
                     x = {k: x.get(k) for k in ("login", "level", "online", "state")}
+                    if x.get("online"):
+                        x["where"] = self._entry_step(a, now)     # still getting in: which step (None once on the field)
                     if x.get("level") is not None:       # which 기량 the level counts for (naming.json levelTo) and the RACER 성격, never the job
                         from mirror import level_to, trait
                         row = {"state": a.get("state"), "run": run.get("n"), "runMain": bool(run.get("main"))}
@@ -2490,6 +2492,23 @@ class Fleet:
                           "turn": slot["members"].index(turn) if turn in slot["members"] else None, "spare": bool(turn and turn not in slot["members"]),
                           "next": loc.get("next"), "swap": self._swap_view(key, now), "plan": plan[:40]})
         return {"now": now, "v1": self._plan_on(now), "hasPlan": bool(self.v1plan and self.v1plan.get("blocks")), "seats": seats}
+
+    STEPS = (("CREATE", "기량 만드는 중"), ("CHAR", "기량 고르는 중"), ("CHANNEL", "채널 고르는 중"), ("WORLD", "WINDIA 고르는 중"),
+             ("SERVER", "WINDIA 고르는 중"), ("LOGIN", "LOGIN 화면"), ("LOAD", "켜지는 중"), ("INTRO", "켜지는 중"))
+
+    def _entry_step(self, a: dict, now: int):
+        """Where a running RACER is on its way in (Launch -> game -> LOGIN -> WINDIA -> 기량), from the stage its worker reports,
+        plus the worker's last line about it in the last 3 minutes. None once it is on the field. Shows only."""
+        stage = str(a.get("stage") or "")
+        if not stage or stage.upper() == "FIELD":
+            return None
+        up = stage.upper()
+        text = next((t for k, t in self.STEPS if k in up), stage[:20])
+        name = a.get("name")
+        last = next((e for e in reversed(self.farm.s.get("events") or []) if e.get("account") == name and name), None)
+        if last and now - int(last.get("t") or 0) < 3 * 60_000:
+            text += " · " + str(last.get("msg") or "")[:40]
+        return text
 
     def _fast_view(self, key: str, now: int):
         fs = self._fast(key, now)

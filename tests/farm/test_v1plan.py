@@ -375,5 +375,21 @@ class Sim(T):
         self.assertEqual([x["profile"] for x in got], ["1-1-B"])
 
 
+    def test_agent_view_shows_the_step_in(self):
+        """형 (2026-12-09): getting in through the worker (LOGIN -> WINDIA -> 기량) is not smooth. 현황 shows where a running RACER is."""
+        self.sync.run_once()
+        fl = self.fl
+        a = self.farm.s["accounts"].setdefault("900", {"id": "900", "name": "1-1-B"})
+        fl.f["roster"]["car1@m.com"]["profileId"] = 900
+        a.update(lastSeen=self.now, stage="LOGIN")
+        self.farm.s["events"].append({"t": self.now, "level": "info", "msg": "login button clicked", "account": "1-1-B"})
+        where = lambda: next(m for s in fl.agent_view(self.now)["seats"] if s["entry"] == "E1" for m in s["members"] if m and m["login"] == "car1@m.com").get("where")
+        self.assertEqual(where(), "LOGIN 화면 · login button clicked")
+        a["stage"] = "CHARACTER_SELECT"
+        self.assertTrue(where().startswith("기량 고르는 중"))
+        a["stage"] = "FIELD"
+        self.assertIsNone(where())
+
+
 if __name__ == "__main__":
     unittest.main()

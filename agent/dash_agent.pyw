@@ -466,7 +466,8 @@ class App:
                 m = s.get("spareCar") if turn == "S" else s["members"][turn] if isinstance(turn, int) and turn < len(s["members"]) else None
                 on = bool(m and m.get("online"))
                 lv = f" · {skill_text(m)}" if m and m.get("level") is not None else ""
-                sub, scol = (f"{letter(turn)} 달리는 중{lv}", col) if on else (f"{letter(turn)} {s.get('why') or '출발 대기'}", WARN)
+                sub, scol = ((f"{letter(turn)} {m['where']}", WARN) if on and m.get("where") else (f"{letter(turn)} 달리는 중{lv}", col) if on
+                             else (f"{letter(turn)} {s.get('why') or '출발 대기'}", WARN))
             if s.get("swap"):
                 sub += "  ⇄"
             c.create_text(22, y + 37, text=sub, anchor="w", fill=scol, font=(F, 9))
@@ -593,7 +594,7 @@ class App:
             r["car"].configure(text=login if len(login) <= 18 else login[:17] + "…")
             r["lvl"].configure(text=skill_text(m))
             if m.get("online"):
-                r["st"].configure(text="● 달리는 중", fg=GOOD)
+                r["st"].configure(text="● " + (m.get("where") or "달리는 중"), fg=WARN if m.get("where") else GOOD)
             elif turn:
                 r["st"].configure(text="● " + (s.get("why") or "출발 대기"), fg=WARN)
             else:
@@ -610,7 +611,7 @@ class App:
             on_turn = bool(s.get("spare"))
             self.sp_frame.configure(highlightbackground=LETTER["S"] if on_turn else LINE)
             if spc.get("online"):
-                self.sp_st.configure(text="● 달리는 중", fg=GOOD)
+                self.sp_st.configure(text="● " + (spc.get("where") or "달리는 중"), fg=WARN if spc.get("where") else GOOD)
             elif on_turn:
                 self.sp_st.configure(text="● " + (s.get("why") or "출발 대기"), fg=WARN)
             else:
