@@ -53,3 +53,9 @@ python violet_read.py --server https://hcw.up.railway.app --all --launch --loop 
 - 허브는 아무도 고르지 않습니다. 명령이 없으면 V1 스케줄 그대로이고, 그 ENTRY의 RACER만 고를 수 있습니다.
 - 화면 글자는 V1 용어(LEAGUE, ENTRY, RACER, COMPONENTS, 고장, 출발)로 보입니다.
 - 저장소의 `dash_agent.pyw`는 `TOKEN = ""`입니다. 형에게 주는 파일에만 토큰이 들어 있습니다(공개 저장소에 커밋 금지).
+
+## 새 창 (2026-12-09)
+작은 창(640×640), 어두운 제목 표시줄, HERV 그라데이션. 폰트는 `fonts/`의 Pretendard·Rajdhani(OFL, 이 프로그램 안에서만 씀).
+- 현황 탭: V1 연결 상태, ENTRY별 지금 달리는 RACER와 기량, 앞으로 24시간의 V1 스케줄 막대(A 보라·B 분홍·C 청록·SPARE 회색), 다음 교대 시각. 20초마다 허브 `GET /api/fleet/agentview`. 줄을 누르면 그 ENTRY의 RACER 전환으로 가요.
+- 기록 탭: 출발·COMPONENTS 교체·실패·로그인 알림만 남겨요(반복되는 읽기 줄은 숫자로만).
+- ⚙: 허브 주소·토큰·옵션 (토큰이 있으면 접혀 있음).

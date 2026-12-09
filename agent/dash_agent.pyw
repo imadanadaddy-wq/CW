@@ -1,9 +1,11 @@
-# HERV DASH agent launcher: double-click this file (Python 3 on Windows). No console window.
+# HERV DASH agent window: double-click "HERV DASH.exe" (or this file) on Windows. No console window.
 # It starts violet_read.py for you: Firefox opens once for the login, then the agent continues without a window.
-# The "RACER 전환" tab is a test button: it asks the hub (POST /api/fleet/swap) to run one RACER of an ENTRY for some minutes.
-# The hub only carries the command out; after those minutes V1's schedule runs that ENTRY again by itself.
-import json, os, queue, re, subprocess, sys, threading, time, urllib.error, urllib.request
+# 현황 tab: the hub's view of every ENTRY (who runs now, V1's blocks of the next 24 h), GET /api/fleet/agentview.
+# RACER 전환 tab: a test button, POST /api/fleet/swap: one RACER of an ENTRY runs for some minutes, then V1's schedule again.
+# The agent talks to the hub only; the hub carries commands out and decides nothing itself.
+import json, math, os, queue, re, subprocess, sys, threading, time, urllib.error, urllib.request
 import tkinter as tk
+import tkinter.font as tkfont
 from tkinter import messagebox
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -11,11 +13,62 @@ SETTINGS = os.path.join(HERE, "agent_settings.json")
 TOKEN = ""                    # hub token (PROXYCHECK_TOKEN). Empty in the repository: the copy handed to the owner has it filled in.
 SERVER = "https://hcw.up.railway.app"
 
-BG, PANEL, CARD, EDGE = "#0b0814", "#130e22", "#1a1430", "#2c2349"
-TEXT, DIM, FAINT = "#f1ecff", "#9a8fbd", "#5f5680"
-ACC, ACC_HI, ACC_SOFT = "#7c3aed", "#8b5cf6", "#c4b5fd"
-GOOD, WARN, BAD = "#34d399", "#fbbf24", "#f87171"
-FONT, MONO = "Malgun Gothic", "Consolas"
+BG, SURF, CARD, LINE = "#0a0713", "#110b20", "#191030", "#2a1f48"
+TEXT, SUB, MUTE = "#f4f0ff", "#a99ccf", "#6b5f8f"
+VIOLET, MAGENTA, GOOD, WARN, BAD, CYAN = "#8b5cf6", "#d946ef", "#34d399", "#fbbf24", "#fb7185", "#22d3ee"
+LETTER = {0: "#a78bfa", 1: "#f472b6", 2: "#22d3ee", "S": "#94a3b8"}
+GRAD = ("#3b0d8c", "#7c3aed", "#c026d3")
+
+F, FS, D = "Malgun Gothic", "Malgun Gothic", "Segoe UI"     # replaced by the bundled fonts when they load (load_fonts)
+
+
+def load_fonts(root):
+    """Pretendard (Korean text) and Rajdhani (numbers, title) from fonts/, private to this process (Windows)."""
+    global F, FS, D
+    folder = os.path.join(HERE, "fonts")
+    if os.name == "nt" and os.path.isdir(folder):
+        try:
+            import ctypes
+            for name in os.listdir(folder):
+                if name.lower().endswith((".otf", ".ttf")):
+                    ctypes.windll.gdi32.AddFontResourceExW(os.path.join(folder, name), 0x10, 0)    # FR_PRIVATE
+        except Exception:
+            pass
+    have = set(tkfont.families(root))
+    if "Pretendard" in have:
+        F = "Pretendard"
+        FS = "Pretendard SemiBold" if "Pretendard SemiBold" in have else "Pretendard"
+    if "Rajdhani" in have:
+        D = "Rajdhani"
+
+
+def dark_titlebar(root):
+    """Windows 10/11: dark title bar in the window's own colours instead of the white one."""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        root.update_idletasks()
+        hwnd = ctypes.windll.user32.GetParent(root.winfo_id())
+        dwm = ctypes.windll.dwmapi
+        for attr in (20, 19):                                   # DWMWA_USE_IMMERSIVE_DARK_MODE (new id, old id)
+            dwm.DwmSetWindowAttribute(hwnd, attr, ctypes.byref(ctypes.c_int(1)), 4)
+        bgr = lambda h: int(h[5:7] + h[3:5] + h[1:3], 16)
+        dwm.DwmSetWindowAttribute(hwnd, 35, ctypes.byref(ctypes.c_int(bgr(BG))), 4)      # caption colour (Windows 11)
+        dwm.DwmSetWindowAttribute(hwnd, 34, ctypes.byref(ctypes.c_int(bgr("#4c1d95"))), 4)   # border colour (Windows 11)
+        dwm.DwmSetWindowAttribute(hwnd, 36, ctypes.byref(ctypes.c_int(bgr(TEXT))), 4)    # caption text colour
+    except Exception:
+        pass
+
+
+def mix(a, b, t):
+    a, b = [int(a[i:i + 2], 16) for i in (1, 3, 5)], [int(b[i:i + 2], 16) for i in (1, 3, 5)]
+    return "#%02x%02x%02x" % tuple(round(x + (y - x) * t) for x, y in zip(a, b))
+
+
+def grad3(t):
+    return mix(GRAD[0], GRAD[1], t * 2) if t < 0.5 else mix(GRAD[1], GRAD[2], t * 2 - 1)
+
 
 # the agent's own output speaks of the site's words: shown here in V1 words
 WORDS = (("컴퓨터", "LEAGUE"), ("프로필", "RACER"), ("밴 안내", "고장 안내"), ("밴", "고장"), ("프록시", "COMPONENTS"),
@@ -29,27 +82,27 @@ def v1_words(line):
 
 
 def parse_line(line, stats):
-    """Pick the numbers for the tiles out of the agent's own output. Returns a colour tag for the log line."""
+    """Pick the numbers for the stats out of the agent's own output. Returns a tag; "skip" = not worth a log line."""
     m = re.match(r"컴퓨터 (\S+): 온라인\s+프로필 (\d+)개(?:/(\d+))?\s+밴 (\d+)개", line)
     if m:
         if not m.group(3) or m.group(2) == m.group(3) or int(m.group(2)) > stats.get("profiles", 0):
             stats["profiles"], stats["of"], stats["bans"] = int(m.group(2)), m.group(3) or m.group(2), int(m.group(4))
         stats["pcs"] = stats.get("pcs", set()) | {m.group(1)}
-        return "dim"
+        return "skip"
     if "읽기 완료" in line:
         stats["last"] = time.strftime("%H:%M:%S")
-        return "good"
+        return "skip"
     if "Launch 눌렀음" in line:
         stats["launches"] = stats.get("launches", 0) + 1
         return "acc"
     if "프록시 바꿈:" in line:
         stats["proxies"] = stats.get("proxies", 0) + 1
         return "acc"
-    if any(w in line for w in ("실패", "없음", "오류", "Traceback", "Error", "건너뜀")):
+    if any(w in line for w in ("실패", "오류", "Traceback", "Error")):
         return "bad"
     if "로그인" in line:
         return "warn"
-    return "dim"
+    return "skip"
 
 
 def hub_call(server, token, path, body=None, timeout=15):
@@ -61,56 +114,109 @@ def hub_call(server, token, path, body=None, timeout=15):
         with urllib.request.urlopen(req, timeout=timeout) as r:
             return json.loads(r.read().decode("utf-8"))
     except urllib.error.HTTPError as e:
-        raise RuntimeError("토큰이 맞지 않아요" if e.code == 401 else f"허브 응답 {e.code}")
-    except urllib.error.URLError as e:
-        raise RuntimeError(f"허브에 닿지 않아요 ({e.reason})")
+        raise RuntimeError("토큰이 맞지 않아요" if e.code == 401 else "허브를 업데이트해야 해요" if e.code == 404 else f"허브 응답 {e.code}")
+    except urllib.error.URLError:
+        raise RuntimeError("허브에 닿지 않아요")
 
 
-SWAP_ERR = {"no such entry": "그 ENTRY가 허브에 없어요", "not a racer of this entry": "그 ENTRY의 RACER가 아니에요",
-            "bad minutes": "시간은 5~120분이에요"}
+SWAP_ERR = {"no such entry": "그 ENTRY가 허브에 없어요", "not a racer of this entry": "그 ENTRY의 RACER가 아니에요", "bad minutes": "5~120분만 돼요"}
 
 
-def rounded(canvas, x1, y1, x2, y2, r, **kw):
+def hm(ms):
+    return time.strftime("%H:%M", time.localtime(ms / 1000))
+
+
+def letter(i):
+    return "S" if i == "S" or i is None else "ABC"[i]
+
+
+def rrect(c, x1, y1, x2, y2, r, **kw):
+    r = max(1, min(r, (x2 - x1) / 2, (y2 - y1) / 2))
     pts = [x1 + r, y1, x2 - r, y1, x2, y1, x2, y1 + r, x2, y2 - r, x2, y2, x2 - r, y2, x1 + r, y2, x1, y2, x1, y2 - r, x1, y1 + r, x1, y1]
-    return canvas.create_polygon(pts, smooth=True, **kw)
+    return c.create_polygon(pts, smooth=True, **kw)
 
 
-class Pill(tk.Canvas):
-    """A rounded button drawn on a canvas (plain tk buttons cannot be rounded or flat-coloured on Windows)."""
+class Btn(tk.Canvas):
+    """Rounded button. grad=True: the HERV gradient; otherwise a flat colour."""
 
-    def __init__(self, parent, text, command, bg=ACC, fg="white", hover=ACC_HI, w=None, h=36, font=(FONT, 10, "bold"), base=BG):
-        tw = tk.Label(parent, text=text, font=font).winfo_reqwidth()
-        self.w = w or tw + 34
+    def __init__(self, parent, text, command, w=None, h=34, grad=False, color=CARD, fg=TEXT, size=10, base=BG):
+        self.font = (FS, size)
+        self.w = w or tkfont.Font(family=FS, size=size).measure(text) + 30
         super().__init__(parent, width=self.w, height=h, bg=base, highlightthickness=0, bd=0, cursor="hand2")
-        self.h, self.fg, self.font, self.command = h, fg, font, command
-        self.colors = [bg, hover]
-        self.enabled = True
-        self.shape = rounded(self, 1, 1, self.w - 1, h - 1, h // 2 - 1, fill=bg, outline="")
-        self.label = self.create_text(self.w // 2, h // 2, text=text, fill=fg, font=font)
-        self.bind("<Enter>", lambda e: self.enabled and self.itemconfigure(self.shape, fill=self.colors[1]))
-        self.bind("<Leave>", lambda e: self.itemconfigure(self.shape, fill=self.colors[0] if self.enabled else EDGE))
+        self.h, self.text, self.command, self.grad, self.color, self.fg = h, text, command, grad, color, fg
+        self.enabled, self.hover = True, False
+        self.bind("<Enter>", lambda e: self._hov(True))
+        self.bind("<Leave>", lambda e: self._hov(False))
         self.bind("<Button-1>", lambda e: self.enabled and self.command())
+        self.draw()
 
-    def set(self, text=None, bg=None, hover=None, enabled=None):
+    def _hov(self, on):
+        self.hover = on
+        self.draw()
+
+    def set(self, text=None, grad=None, color=None, enabled=None):
         if text is not None:
-            self.itemconfigure(self.label, text=text)
-        if bg is not None:
-            self.colors = [bg, hover or bg]
+            self.text = text
+        if grad is not None:
+            self.grad = grad
+        if color is not None:
+            self.color = color
         if enabled is not None:
             self.enabled = enabled
             self.configure(cursor="hand2" if enabled else "arrow")
-        self.itemconfigure(self.shape, fill=self.colors[0] if self.enabled else EDGE)
-        self.itemconfigure(self.label, fill=self.fg if self.enabled else FAINT)
+        self.draw()
+
+    def draw(self):
+        self.delete("all")
+        w, h, r = self.w, self.h, self.h / 2
+        lift = 0.18 if self.hover and self.enabled else 0
+        if self.enabled and self.grad:
+            for x in range(w):                                  # vertical lines inside the rounded shape
+                dx = r - x if x < r else x - (w - r) if x > w - r else 0
+                dy = math.sqrt(max(0.0, r * r - dx * dx)) if dx > 0 else r
+                self.create_line(x, r - dy + 1, x, r + dy, fill=mix(grad3(x / w), "#ffffff", lift))
+        else:
+            rrect(self, 1, 1, w - 1, h - 1, r, fill=mix(self.color, "#ffffff", lift * 0.5) if self.enabled else SURF, outline=LINE if not self.enabled else "")
+        self.create_text(w / 2, h / 2, text=self.text, fill=self.fg if self.enabled else MUTE, font=self.font)
+
+
+class Chips(tk.Frame):
+    """A row of small toggle chips (LEAGUE / minutes / tabs)."""
+
+    def __init__(self, parent, items, on_pick, base=BG, size=9, pad=(10, 4), active=VIOLET):
+        super().__init__(parent, bg=base)
+        self.on_pick, self.lbl, self.base, self.active = on_pick, {}, base, active
+        self.size, self.pad = size, pad
+        self.set_items(items)
+
+    def set_items(self, items, sel=None):
+        for w in self.winfo_children():
+            w.destroy()
+        self.lbl = {}
+        for key, text in items:
+            lb = tk.Label(self, text=text, bg=CARD, fg=SUB, font=(FS, self.size), padx=self.pad[0], pady=self.pad[1], cursor="hand2")
+            lb.pack(side="left", padx=(0, 4))
+            lb.bind("<Button-1>", lambda e, k=key: self.on_pick(k))
+            self.lbl[key] = lb
+        if sel is not None:
+            self.mark(sel)
+
+    def mark(self, key):
+        for k, lb in self.lbl.items():
+            lb.configure(bg=self.active if k == key else CARD, fg="white" if k == key else SUB)
 
 
 class App:
     def __init__(self, root):
         self.root, self.proc, self.q, self.stats = root, None, queue.Queue(), {}
-        self.slots, self.sel_league, self.sel_seat = [], None, None
-        root.title("HERV DASH 에이전트")
+        self.view, self.league, self.sel_seat, self.page, self.updated = None, "all", None, "now", None
+        self.row_keys, self.log_lines = [], 0
+        load_fonts(root)
+        root.withdraw()
+        root.title("HERV DASH")
         root.configure(bg=BG)
-        root.geometry("920x860")
-        root.minsize(820, 780)
+        root.geometry("640x640")
+        root.minsize(600, 560)
         try:
             root.iconbitmap(default=os.path.join(HERE, "herv.ico"))
         except Exception:
@@ -123,173 +229,438 @@ class App:
             pass
         self.cfg = cfg
 
-        # header
-        head = tk.Frame(root, bg=BG); head.pack(fill="x", padx=24, pady=(18, 10))
+        self.build_header()
+        self.build_controls()
+        self.build_settings()
+        self.build_tabs()
+        root.protocol("WM_DELETE_WINDOW", self.close)
+        dark_titlebar(root)
+        root.deiconify()
+        root.after(150, self.pump)
+        root.after(400, self.refresh)
+
+    # ---------- header: gradient band, logo, title, status
+    def build_header(self):
+        self.head = tk.Canvas(self.root, height=64, bg=BG, highlightthickness=0, bd=0)
+        self.head.pack(fill="x")
         try:
             self.logo = tk.PhotoImage(file=os.path.join(HERE, "logo.png"))
-            lg = tk.Label(head, image=self.logo, bg=BG, cursor="hand2"); lg.pack(side="left", padx=(0, 12))
-            lg.bind("<Button-1>", lambda e: self.copy_token())
         except Exception:
-            pass
-        titles = tk.Frame(head, bg=BG); titles.pack(side="left")
-        row = tk.Frame(titles, bg=BG); row.pack(anchor="w")
-        tk.Label(row, text="HERV DASH", bg=BG, fg=TEXT, font=("Segoe UI", 18, "bold")).pack(side="left")
-        tk.Label(row, text="  에이전트", bg=BG, fg=ACC_SOFT, font=(FONT, 14)).pack(side="left", pady=(4, 0))
-        tk.Label(titles, text="RACER 출발 · COMPONENTS 교체 · 고장 알림을 허브와 주고받아요", bg=BG, fg=DIM, font=(FONT, 9)).pack(anchor="w")
-        self.badge = tk.Canvas(head, width=130, height=30, bg=BG, highlightthickness=0); self.badge.pack(side="right")
-        self.badge_bg = rounded(self.badge, 1, 1, 129, 29, 14, fill=CARD, outline=EDGE)
-        self.badge_dot = self.badge.create_oval(14, 11, 22, 19, fill=FAINT, outline="")
-        self.badge_txt = self.badge.create_text(74, 15, text="멈춤", fill=DIM, font=(FONT, 10, "bold"))
+            self.logo = None
+        self.status = ("멈춤", MUTE)
+        self.head.bind("<Configure>", lambda e: self.draw_header())
+        self.head.tag_bind("gear", "<Button-1>", lambda e: self.toggle_settings())
+        self.head.tag_bind("logo", "<Button-1>", lambda e: self.copy_token())
 
-        # connection card
-        form = tk.Frame(root, bg=PANEL, highlightbackground=EDGE, highlightthickness=1); form.pack(fill="x", padx=24, pady=(0, 10))
-        self.server = self.field(form, "허브", cfg["server"], 0)
-        self.token = self.field(form, "토큰", cfg["token"], 1, show="•")
-        eye = tk.Label(form, text="보기", bg=PANEL, fg=DIM, font=(FONT, 9), cursor="hand2"); eye.grid(row=1, column=2, padx=(0, 14))
-        eye.bind("<Button-1>", lambda e: (self.token.configure(show="" if self.token.cget("show") else "•"),
-                                          eye.configure(text="숨기기" if not self.token.cget("show") else "보기")))
-        opts = tk.Frame(form, bg=PANEL); opts.grid(row=2, column=0, columnspan=3, sticky="w", padx=14, pady=(4, 12))
-        self.v_launch, self.v_hide = tk.BooleanVar(value=cfg["launch"]), tk.BooleanVar(value=cfg["hide"])
-        self.v_proxy = tk.BooleanVar(value=cfg.get("proxy", True))
-        for var, text in ((self.v_launch, "스케줄대로 RACER 출발"), (self.v_proxy, "COMPONENTS 교체도 맡기"), (self.v_hide, "로그인 뒤 창 숨기기")):
-            tk.Checkbutton(opts, text=text, variable=var, bg=PANEL, fg=TEXT, selectcolor=BG, activebackground=PANEL, activeforeground=TEXT,
-                           font=(FONT, 10), bd=0, highlightthickness=0, cursor="hand2").pack(side="left", padx=(0, 20))
-        form.columnconfigure(1, weight=1)
+    def draw_header(self):
+        c, w, h = self.head, max(self.head.winfo_width(), 300), 64
+        c.delete("all")
+        step = 3
+        for x in range(0, w, step):
+            c.create_rectangle(x, 0, x + step, h, fill=grad3(x / w), outline="")
+        for x in range(-h, w, 18):                                   # racing stripes
+            c.create_line(x, h, x + h, 0, fill=mix(grad3(max(0, min(1, (x + h / 2) / w))), "#ffffff", 0.07), width=6)
+        c.create_rectangle(0, h - 2, w, h, fill=mix(GRAD[2], "#ffffff", 0.2), outline="")
+        x = 16
+        if self.logo:
+            c.create_image(x, h / 2, image=self.logo, anchor="w", tags="logo")
+            x += self.logo.width() + 10
+        c.create_text(x, h / 2 - 7, text="HERV DASH", anchor="w", fill="white", font=(D, 20, "bold"))
+        c.create_text(x + 1, h / 2 + 14, text="A G E N T", anchor="w", fill="#ead9ff", font=(D, 9, "bold"))
+        text, color = self.status
+        tw = tkfont.Font(family=FS, size=9).measure(text)
+        x2 = w - 46
+        rrect(c, x2 - tw - 40, h / 2 - 13, x2, h / 2 + 13, 13, fill="#1b0b3a", outline="")
+        c.create_oval(x2 - tw - 28, h / 2 - 4, x2 - tw - 20, h / 2 + 4, fill=color, outline="")
+        c.create_text(x2 - 12, h / 2, text=text, anchor="e", fill="white", font=(FS, 9))
+        c.create_text(w - 22, h / 2, text="⚙", fill="white", font=(F, 15), tags="gear")
+        c.tag_bind("gear", "<Enter>", lambda e: c.configure(cursor="hand2"))
+        c.tag_bind("gear", "<Leave>", lambda e: c.configure(cursor=""))
 
-        # tiles
-        tiles = tk.Frame(root, bg=BG); tiles.pack(fill="x", padx=24, pady=(0, 10))
+    def set_status(self, text, color):
+        self.status = (text, color)
+        self.draw_header()
+
+    # ---------- start button + stats
+    def build_controls(self):
+        bar = tk.Frame(self.root, bg=BG); bar.pack(fill="x", padx=16, pady=(14, 6))
+        self.btn = Btn(bar, "▶  시작", self.toggle, w=112, h=40, grad=True, fg="white", size=11)
+        self.btn.pack(side="left")
+        stats = tk.Frame(bar, bg=BG); stats.pack(side="left", fill="x", expand=True, padx=(14, 0))
         self.tile = {}
-        for i, (key, label) in enumerate((("last", "마지막 읽기"), ("pcs", "켜진 LEAGUE"), ("profiles", "RACER"), ("bans", "고장"),
-                                          ("launches", "출발"), ("proxies", "COMPONENTS 교체"))):
-            f = tk.Frame(tiles, bg=CARD, highlightbackground=EDGE, highlightthickness=1)
-            f.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 8, 0)); tiles.columnconfigure(i, weight=1, uniform="t")
-            tk.Label(f, text=label, bg=CARD, fg=DIM, font=(FONT, 8 if len(label) > 8 else 9)).pack(anchor="w", padx=12, pady=(9, 0))
-            self.tile[key] = tk.Label(f, text="-", bg=CARD, fg=TEXT, font=("Segoe UI", 16, "bold")); self.tile[key].pack(anchor="w", padx=12, pady=(0, 9))
+        for i, (key, label, color) in enumerate((("last", "읽기", SUB), ("pcs", "LEAGUE", TEXT), ("profiles", "RACER", "#c4b5fd"),
+                                                  ("bans", "고장", TEXT), ("launches", "출발", GOOD), ("proxies", "교체", CYAN))):
+            f = tk.Frame(stats, bg=BG); f.grid(row=0, column=i, sticky="w"); stats.columnconfigure(i, weight=1)
+            self.tile[key] = tk.Label(f, text="-", bg=BG, fg=color, font=(D, 17, "bold")); self.tile[key].pack(anchor="w")
+            tk.Label(f, text=label, bg=BG, fg=MUTE, font=(F, 8)).pack(anchor="w")
 
-        # start bar
-        bar = tk.Frame(root, bg=BG); bar.pack(fill="x", padx=24, pady=(0, 10))
-        self.btn = Pill(bar, "시작", self.toggle, w=120, h=38, font=(FONT, 11, "bold")); self.btn.pack(side="left")
-        self.hint = tk.Label(bar, text="처음 한 번은 Firefox 창이 떠요. 로그인하면 알아서 이어가요.", bg=BG, fg=DIM, font=(FONT, 9))
-        self.hint.pack(side="left", padx=14)
+    # ---------- settings (hidden once a token is there)
+    def build_settings(self):
+        self.sets = tk.Frame(self.root, bg=SURF, highlightbackground=LINE, highlightthickness=1)
+        g = tk.Frame(self.sets, bg=SURF); g.pack(fill="x", padx=14, pady=(10, 4))
+        self.server = self.field(g, "허브", self.cfg["server"], 0)
+        self.token = self.field(g, "토큰", self.cfg["token"], 1, show="•")
+        g.columnconfigure(1, weight=1)
+        opts = tk.Frame(self.sets, bg=SURF); opts.pack(fill="x", padx=14, pady=(2, 10))
+        self.v_launch, self.v_hide = tk.BooleanVar(value=self.cfg["launch"]), tk.BooleanVar(value=self.cfg["hide"])
+        self.v_proxy = tk.BooleanVar(value=self.cfg.get("proxy", True))
+        for var, text in ((self.v_launch, "스케줄대로 출발"), (self.v_proxy, "COMPONENTS 교체"), (self.v_hide, "로그인 뒤 창 숨기기")):
+            tk.Checkbutton(opts, text=text, variable=var, bg=SURF, fg=TEXT, selectcolor=BG, activebackground=SURF, activeforeground=TEXT,
+                           font=(F, 9), bd=0, highlightthickness=0, cursor="hand2").pack(side="left", padx=(0, 16))
+        self.sets_on = False
+        if not self.cfg["token"]:
+            self.toggle_settings()
 
-        # tabs
-        tabs = tk.Frame(root, bg=BG); tabs.pack(fill="x", padx=24)
-        self.tab_btn, self.pages = {}, {}
-        for key, text in (("log", "기록"), ("swap", "RACER 전환 (시험)")):
-            b = tk.Label(tabs, text=text, bg=BG, fg=DIM, font=(FONT, 10, "bold"), padx=14, pady=7, cursor="hand2")
-            b.pack(side="left"); b.bind("<Button-1>", lambda e, k=key: self.show(k))
-            self.tab_btn[key] = b
-        body = tk.Frame(root, bg=PANEL, highlightbackground=EDGE, highlightthickness=1); body.pack(fill="both", expand=True, padx=24, pady=(0, 20))
-        self.pages["log"] = self.build_log(body)
-        self.pages["swap"] = self.build_swap(body)
-        self.show("log")
+    def toggle_settings(self):
+        self.sets_on = not self.sets_on
+        if self.sets_on:
+            self.sets.pack(fill="x", padx=16, pady=(4, 6), after=self.btn.master)
+        else:
+            self.sets.pack_forget()
 
-        root.protocol("WM_DELETE_WINDOW", self.close)
-        root.after(150, self.pump)
-
-    # ---------- building blocks
     def field(self, parent, label, value, row, show=None):
-        tk.Label(parent, text=label, bg=PANEL, fg=DIM, font=(FONT, 10), width=5, anchor="w").grid(row=row, column=0, padx=(14, 6), pady=(12 if row == 0 else 4, 4))
-        e = tk.Entry(parent, bg=BG, fg=TEXT, insertbackground=TEXT, bd=0, font=(MONO, 11), show=show or "",
-                     highlightbackground=EDGE, highlightcolor=ACC, highlightthickness=1)
-        e.insert(0, value); e.grid(row=row, column=1, sticky="ew", padx=(0, 10), pady=(12 if row == 0 else 4, 4), ipady=7)
+        tk.Label(parent, text=label, bg=SURF, fg=SUB, font=(F, 9), width=4, anchor="w").grid(row=row, column=0, pady=3)
+        e = tk.Entry(parent, bg=BG, fg=TEXT, insertbackground=TEXT, bd=0, font=("Consolas", 10), show=show or "",
+                     highlightbackground=LINE, highlightcolor=VIOLET, highlightthickness=1)
+        e.insert(0, value); e.grid(row=row, column=1, sticky="ew", pady=3, ipady=5)
         return e
 
-    def show(self, key):
-        for k, page in self.pages.items():
-            page.pack_forget()
-            self.tab_btn[k].configure(fg=TEXT if k == key else DIM, bg=PANEL if k == key else BG)
-        self.pages[key].pack(fill="both", expand=True)
-        if key == "swap" and not self.slots:
-            self.load_entries()
+    # ---------- tabs
+    def build_tabs(self):
+        top = tk.Frame(self.root, bg=BG); top.pack(fill="x", padx=16, pady=(10, 8))
+        self.tabs = Chips(top, (("now", "현황"), ("swap", "RACER 전환"), ("log", "기록")), self.show, size=10, pad=(14, 5))
+        self.tabs.pack(side="left")
+        self.upd = tk.Label(top, text="", bg=BG, fg=MUTE, font=(F, 8), cursor="hand2"); self.upd.pack(side="right")
+        self.upd.bind("<Button-1>", lambda e: self.refresh(quiet=True, manual=True))
+        self.body = tk.Frame(self.root, bg=BG); self.body.pack(fill="both", expand=True, padx=16, pady=(0, 14))
+        self.pages = {"now": self.build_now(self.body), "swap": self.build_swap(self.body), "log": self.build_log(self.body)}
+        self.show("now")
 
-    def build_log(self, parent):
-        page = tk.Frame(parent, bg=PANEL)
-        self.log = tk.Text(page, bg=PANEL, fg=DIM, bd=0, font=(MONO, 10), wrap="word", state="disabled", padx=14, pady=10,
-                           highlightthickness=0, spacing1=2)
-        sb = tk.Scrollbar(page, command=self.log.yview, bg=PANEL, troughcolor=PANEL, bd=0, width=10); self.log.configure(yscrollcommand=sb.set)
-        sb.pack(side="right", fill="y"); self.log.pack(fill="both", expand=True)
-        for tag, color in (("good", GOOD), ("acc", ACC_SOFT), ("warn", WARN), ("bad", BAD), ("dim", DIM), ("txt", TEXT)):
-            self.log.tag_configure(tag, foreground=color)
+    def show(self, key):
+        self.page = key
+        self.tabs.mark(key)
+        for p in self.pages.values():
+            p.pack_forget()
+        self.pages[key].pack(fill="both", expand=True)
+        if key == "now":
+            self.draw_rows()
+        if key == "swap":
+            self.fill_swap()
+
+    # ---------- 현황
+    def build_now(self, parent):
+        page = tk.Frame(parent, bg=BG)
+        self.summary = tk.Frame(page, bg=BG); self.summary.pack(fill="x", pady=(0, 8))
+        self.lg_now = Chips(page, (("all", "전체"),), self.pick_league, size=9); self.lg_now.pack(fill="x", pady=(0, 8))
+        box = tk.Frame(page, bg=SURF, highlightbackground=LINE, highlightthickness=1); box.pack(fill="both", expand=True)
+        self.rows = tk.Canvas(box, bg=SURF, highlightthickness=0, bd=0)
+        sb = tk.Scrollbar(box, command=self.rows.yview, width=8, bd=0, bg=SURF, troughcolor=SURF, activebackground=LINE)
+        self.rows.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y"); self.rows.pack(fill="both", expand=True)
+        self.rows.bind("<Configure>", lambda e: self.draw_rows())
+        self.rows.bind("<MouseWheel>", lambda e: self.rows.yview_scroll(-1 if e.delta > 0 else 1, "units"))
+        self.rows.bind("<Button-4>", lambda e: self.rows.yview_scroll(-1, "units"))
+        self.rows.bind("<Button-5>", lambda e: self.rows.yview_scroll(1, "units"))
+        self.rows.bind("<Button-1>", self.row_click)
         return page
 
+    def chip(self, parent, text, color, dot=True):
+        f = tk.Frame(parent, bg=CARD); f.pack(side="left", padx=(0, 6))
+        if dot:
+            tk.Label(f, text="●", bg=CARD, fg=color, font=(F, 8)).pack(side="left", padx=(9, 0))
+        tk.Label(f, text=text, bg=CARD, fg=TEXT if dot else color, font=(FS, 9), pady=4).pack(side="left", padx=(4 if dot else 10, 10))
+
+    def draw_summary(self):
+        for w in self.summary.winfo_children():
+            w.destroy()
+        v = self.view
+        if not v:
+            return
+        if v.get("error"):
+            return self.chip(self.summary, v["error"], BAD)
+        sync = v.get("sync") or {}
+        fresh = sync.get("lastAt") and time.time() - sync["lastAt"] < 120
+        if sync.get("on") and fresh and not sync.get("error"):
+            self.chip(self.summary, "V1 스케줄 연결", GOOD)
+        elif sync.get("on"):
+            self.chip(self.summary, "V1 못 받는 중", BAD)
+        else:
+            self.chip(self.summary, "V1 연결 꺼짐", WARN)
+        seats = v.get("seats") or []
+        running = sum(1 for s in seats for m in s["members"] if m and m.get("online"))
+        self.chip(self.summary, f"ENTRY {len(seats)}", "#c4b5fd", dot=False)
+        self.chip(self.summary, f"달리는 RACER {running}", GOOD, dot=False)
+        swaps = sum(1 for s in seats if s.get("swap"))
+        if swaps:
+            self.chip(self.summary, f"전환 시험 {swaps}", MAGENTA, dot=False)
+
+    def shown_seats(self):
+        seats = (self.view or {}).get("seats") or []
+        return [s for s in seats if self.league == "all" or s["pc"] == self.league]
+
+    def pick_league(self, no):
+        self.league = no
+        self.lg_now.mark(no)
+        self.lg_swap.mark(no)
+        self.rows.yview_moveto(0)
+        self.draw_rows()
+        self.fill_swap()
+
+    def draw_rows(self):
+        c = self.rows
+        c.delete("all")
+        w = max(c.winfo_width(), 400)
+        seats = self.shown_seats()
+        self.row_keys = []
+        if not self.view or not seats:
+            msg = "불러오는 중..." if not self.view else (self.view.get("error") or "ENTRY가 없어요")
+            c.create_text(w / 2, 60, text=msg, fill=MUTE, font=(F, 10))
+            c.configure(scrollregion=(0, 0, w, 120))
+            return
+        now = self.view["now"]
+        lo, span = now - 3_600_000, 25 * 3_600_000
+        H, tx1, tx2 = 54, 196, w - 74
+        tl = lambda t: tx1 + (tx2 - tx1) * (min(max(t, lo), lo + span) - lo) / span
+        c.create_text(14, 14, text="ENTRY", anchor="w", fill=MUTE, font=(FS, 8))          # time ruler
+        for k in range(0, 25, 6):
+            t = now + k * 3_600_000
+            c.create_text(tl(t), 14, text="지금" if k == 0 else hm(t), fill=SUB if k == 0 else MUTE, font=(F, 8))
+        c.create_text(w - 14, 14, text="다음", anchor="e", fill=MUTE, font=(FS, 8))
+        y = 28
+        f10 = tkfont.Font(family=FS, size=10)
+        for s in seats:
+            self.row_keys.append((y, y + H, s["key"]))
+            if s["key"] == self.sel_seat:
+                rrect(c, 4, y + 2, w - 4, y + H - 2, 10, fill=CARD, outline="")
+            turn = "S" if s.get("spare") else s.get("turn")
+            col = LETTER.get(turn, MUTE) if turn is not None else MUTE
+            c.create_rectangle(10, y + 12, 13, y + H - 12, fill=col, outline="")
+            name = s.get("entry") or f"ENTRY {s['n']}"
+            name = name if len(name) <= 14 else name[:13] + "…"
+            c.create_text(22, y + 18, text=name, anchor="w", fill=TEXT, font=(FS, 10))
+            c.create_text(22 + f10.measure(name) + 7, y + 19, text=f"L{s['pc']}", anchor="w", fill=MUTE, font=(D, 9, "bold"))
+            if turn is None:
+                sub, scol = "쉬는 중", MUTE
+            else:
+                m = s["members"][turn] if isinstance(turn, int) and turn < len(s["members"]) else None
+                on = bool(m and m.get("online"))
+                lv = f" · 기량 {m['level']}" if m and m.get("level") is not None else ""
+                sub, scol = f"{letter(turn)} {'달리는 중' if on else '출발 대기'}{lv}", col if on else WARN
+            if s.get("swap"):
+                sub += "  ⇄"
+            c.create_text(22, y + 37, text=sub, anchor="w", fill=scol, font=(F, 9))
+            rrect(c, tx1, y + 21, tx2, y + 33, 6, fill=BG, outline="")             # V1 blocks of the next 24 h
+            for b in s.get("plan") or []:
+                if b["end"] <= lo or b["start"] >= lo + span:
+                    continue
+                bc = LETTER["S"] if b.get("spare") else LETTER.get(b.get("idx"), MUTE)
+                x1, x2 = tl(b["start"]) + 1, tl(b["end"]) - 1
+                if x2 - x1 >= 2:
+                    rrect(c, x1, y + 22, x2, y + 32, 5, fill=bc if b["end"] > now else mix(bc, SURF, 0.6), outline="")
+                    if x2 - x1 > 16:
+                        c.create_text((x1 + x2) / 2, y + 27, text="S" if b.get("spare") else letter(b.get("idx")), fill=BG, font=(D, 8, "bold"))
+            xn = tl(now)
+            sw = s.get("swap")
+            if sw:                                                   # RACER 전환 test: drawn over V1's blocks
+                xe = tl(now + sw["left"])
+                rrect(c, xn, y + 20, max(xe, xn + 6), y + 34, 6, fill=LETTER.get(sw.get("idx"), MAGENTA), outline=MAGENTA, width=2)
+            c.create_line(xn, y + 17, xn, y + 37, fill="white", width=2)
+            nx = s.get("next")
+            if sw:
+                c.create_text(w - 14, y + 19, text="⇄", anchor="e", fill=MAGENTA, font=(F, 12))
+                c.create_text(w - 14, y + 37, text=hm(now + sw["left"]), anchor="e", fill=MAGENTA, font=(D, 11, "bold"))
+            elif nx:
+                nl = letter(nx["idx"]) if nx.get("idx") is not None else "S"
+                c.create_text(w - 14, y + 19, text=nl, anchor="e", fill=LETTER.get(nx.get("idx"), LETTER["S"]), font=(D, 13, "bold"))
+                c.create_text(w - 14, y + 37, text=hm(nx["start"]), anchor="e", fill=SUB, font=(D, 11, "bold"))
+            c.create_line(14, y + H, w - 14, y + H, fill=LINE)
+            y += H
+        c.configure(scrollregion=(0, 0, w, y + 8))
+
+    def row_click(self, e):
+        y = self.rows.canvasy(e.y)
+        hit = next((k for a, b, k in self.row_keys if a <= y < b), None)
+        if hit:
+            self.sel_seat = hit
+            self.show("swap")
+
+    # ---------- RACER 전환
     def build_swap(self, parent):
-        page = tk.Frame(parent, bg=PANEL)
-        top = tk.Frame(page, bg=PANEL); top.pack(fill="x", padx=16, pady=(14, 6))
-        tk.Label(top, text="ENTRY 안에서 달릴 RACER를 직접 바꿔요. 정한 시간이 지나면 V1 스케줄로 돌아가요.",
-                 bg=PANEL, fg=DIM, font=(FONT, 9)).pack(side="left")
-        Pill(top, "새로고침", self.load_entries, bg=CARD, hover=EDGE, fg=TEXT, h=30, font=(FONT, 9, "bold"), base=PANEL).pack(side="right")
+        page = tk.Frame(parent, bg=BG)
+        self.lg_swap = Chips(page, (("all", "전체"),), self.pick_league, size=9); self.lg_swap.pack(fill="x", pady=(0, 8))
+        row = tk.Frame(page, bg=BG); row.pack(fill="x", pady=(0, 10))
+        self.entry_btn = tk.Menubutton(row, text="ENTRY 고르기  ▾", bg=CARD, fg=TEXT, activebackground=LINE, activeforeground=TEXT,
+                                       font=(FS, 11), bd=0, padx=14, pady=6, relief="flat", cursor="hand2", highlightthickness=0)
+        self.entry_menu = tk.Menu(self.entry_btn, tearoff=0, bg=CARD, fg=TEXT, activebackground=VIOLET, activeforeground="white",
+                                  font=(F, 10), bd=0)
+        self.entry_btn.configure(menu=self.entry_menu); self.entry_btn.pack(side="left")
+        self.entry_sub = tk.Label(row, text="", bg=BG, fg=SUB, font=(F, 9)); self.entry_sub.pack(side="left", padx=12)
 
-        self.league_bar = tk.Frame(page, bg=PANEL); self.league_bar.pack(fill="x", padx=16, pady=(4, 8))
-        mid = tk.Frame(page, bg=PANEL); mid.pack(fill="both", expand=True, padx=16)
-        left = tk.Frame(mid, bg=CARD, highlightbackground=EDGE, highlightthickness=1); left.pack(side="left", fill="y")
-        tk.Label(left, text="ENTRY", bg=CARD, fg=DIM, font=(FONT, 9, "bold")).pack(anchor="w", padx=12, pady=(10, 4))
-        self.entry_list = tk.Listbox(left, bg=CARD, fg=TEXT, bd=0, highlightthickness=0, font=(FONT, 10), width=24, activestyle="none",
-                                     selectbackground=ACC, selectforeground="white", exportselection=False)
-        self.entry_list.pack(fill="both", expand=True, padx=6, pady=(0, 8))
-        self.entry_list.bind("<<ListboxSelect>>", lambda e: self.pick_entry())
-
-        right = tk.Frame(mid, bg=PANEL); right.pack(side="left", fill="both", expand=True, padx=(12, 0))
-        self.entry_title = tk.Label(right, text="ENTRY를 고르세요", bg=PANEL, fg=TEXT, font=(FONT, 13, "bold")); self.entry_title.pack(anchor="w")
-        self.entry_sub = tk.Label(right, text="", bg=PANEL, fg=DIM, font=(FONT, 9)); self.entry_sub.pack(anchor="w", pady=(2, 10))
-        cards = tk.Frame(right, bg=PANEL); cards.pack(fill="x")
+        cards = tk.Frame(page, bg=BG); cards.pack(fill="x")
         self.racer = []
-        for i, letter in enumerate("ABC"):
-            c = tk.Frame(cards, bg=CARD, highlightbackground=EDGE, highlightthickness=1)
+        for i in range(3):
+            c = tk.Frame(cards, bg=CARD, highlightbackground=LINE, highlightthickness=1)
             c.grid(row=0, column=i, sticky="nsew", padx=(0 if i == 0 else 8, 0)); cards.columnconfigure(i, weight=1, uniform="r")
-            hd = tk.Frame(c, bg=CARD); hd.pack(fill="x", padx=12, pady=(10, 2))
-            tk.Label(hd, text="RACER " + letter, bg=CARD, fg=ACC_SOFT, font=(FONT, 10, "bold")).pack(side="left")
-            state = tk.Label(hd, text="", bg=CARD, fg=DIM, font=(FONT, 9)); state.pack(side="right")
-            car = tk.Label(c, text="-", bg=CARD, fg=TEXT, font=(MONO, 10), anchor="w"); car.pack(fill="x", padx=12)
-            lvl = tk.Label(c, text="", bg=CARD, fg=DIM, font=(FONT, 9), anchor="w"); lvl.pack(fill="x", padx=12, pady=(2, 8))
-            b = Pill(c, "이 RACER로 전환", lambda i=i: self.swap(i), h=32, font=(FONT, 9, "bold"), base=CARD)
-            b.pack(fill="x", padx=12, pady=(0, 12)); b.set(enabled=False)
-            self.racer.append({"frame": c, "state": state, "car": car, "lvl": lvl, "btn": b})
+            tk.Frame(c, bg=LETTER[i], height=3).pack(fill="x")
+            hd = tk.Frame(c, bg=CARD); hd.pack(fill="x", padx=12, pady=(8, 0))
+            tk.Label(hd, text="ABC"[i], bg=CARD, fg=LETTER[i], font=(D, 26, "bold")).pack(side="left")
+            st = tk.Label(hd, text="", bg=CARD, fg=MUTE, font=(F, 9)); st.pack(side="right", anchor="n", pady=(6, 0))
+            car = tk.Label(c, text="-", bg=CARD, fg=TEXT, font=(FS, 10), anchor="w"); car.pack(fill="x", padx=12)
+            lvl = tk.Label(c, text="", bg=CARD, fg=SUB, font=(F, 9), anchor="w"); lvl.pack(fill="x", padx=12, pady=(1, 10))
+            b = Btn(c, "전환", lambda i=i: self.swap(i), w=96, h=30, grad=True, fg="white", size=9, base=CARD)
+            b.pack(anchor="w", padx=12, pady=(0, 12)); b.set(enabled=False)
+            self.racer.append({"frame": c, "st": st, "car": car, "lvl": lvl, "btn": b})
 
-        ctl = tk.Frame(right, bg=PANEL); ctl.pack(fill="x", pady=(14, 0))
-        tk.Label(ctl, text="달리는 시간", bg=PANEL, fg=DIM, font=(FONT, 10)).pack(side="left")
-        self.v_min = tk.IntVar(value=int(self.cfg.get("minutes") or 30))
-        self.min_btn = {}
-        for m in (10, 30, 60, 120):
-            lb = tk.Label(ctl, text=f"{m}분", bg=CARD, fg=TEXT, font=(FONT, 9, "bold"), padx=10, pady=4, cursor="hand2")
-            lb.pack(side="left", padx=(8 if m == 10 else 4, 0)); lb.bind("<Button-1>", lambda e, m=m: self.set_min(m))
-            self.min_btn[m] = lb
-        self.set_min(self.v_min.get())
-        self.back_btn = Pill(ctl, "V1 스케줄로 되돌리기", self.swap_off, bg=CARD, hover=EDGE, fg=TEXT, h=30, font=(FONT, 9, "bold"), base=PANEL)
+        ctl = tk.Frame(page, bg=BG); ctl.pack(fill="x", pady=(12, 0))
+        tk.Label(ctl, text="달리는 시간", bg=BG, fg=SUB, font=(F, 9)).pack(side="left", padx=(0, 8))
+        self.minutes = int(self.cfg.get("minutes") or 30)
+        self.min_chips = Chips(ctl, [(m, f"{m}분") for m in (10, 30, 60, 120)], self.set_min, size=9)
+        self.min_chips.pack(side="left"); self.min_chips.mark(self.minutes)
+        self.back_btn = Btn(ctl, "V1 스케줄로", self.swap_off, h=28, size=9, color=CARD)
         self.back_btn.pack(side="right"); self.back_btn.set(enabled=False)
-        self.swap_msg = tk.Label(right, text="", bg=PANEL, fg=DIM, font=(FONT, 9), anchor="w", justify="left", wraplength=560)
-        self.swap_msg.pack(fill="x", pady=(12, 0))
-        tk.Label(right, text="바꾸면 지금 달리는 RACER는 들어오고, 고른 RACER가 1~2분 안에 출발해요 (에이전트가 켜져 있어야 해요).",
-                 bg=PANEL, fg=FAINT, font=(FONT, 8), anchor="w", justify="left", wraplength=560).pack(fill="x", side="bottom", pady=(0, 10))
+        self.swap_msg = tk.Label(page, text="", bg=BG, fg=SUB, font=(FS, 10), anchor="w", justify="left", wraplength=580)
+        self.swap_msg.pack(fill="x", pady=(14, 0))
         return page
 
     def set_min(self, m):
-        self.v_min.set(m)
-        for k, lb in self.min_btn.items():
-            lb.configure(bg=ACC if k == m else CARD, fg="white" if k == m else TEXT)
+        self.minutes = m
+        self.min_chips.mark(m)
 
-    # ---------- small helpers
+    def fill_swap(self):
+        seats = self.shown_seats()
+        self.entry_menu.delete(0, "end")
+        for s in seats:
+            label = f"{s.get('entry') or 'ENTRY ' + str(s['n'])}   L{s['pc']}" + ("   ⇄" if s.get("swap") else "")
+            self.entry_menu.add_command(label=label, command=lambda k=s["key"]: self.pick_seat(k))
+        if seats and self.sel_seat not in {s["key"] for s in seats}:
+            self.sel_seat = seats[0]["key"]
+        self.pick_seat(self.sel_seat)
+
+    def seat(self, key):
+        return next((s for s in (self.view or {}).get("seats") or [] if s["key"] == key), None)
+
+    def pick_seat(self, key):
+        self.sel_seat = key
+        s = self.seat(key)
+        if not s:
+            self.entry_btn.configure(text="ENTRY 고르기  ▾"); self.entry_sub.configure(text="")
+            for r in self.racer:
+                r["car"].configure(text="-"); r["lvl"].configure(text=""); r["st"].configure(text=""); r["btn"].set(enabled=False)
+            return
+        self.entry_btn.configure(text=f"{s.get('entry') or 'ENTRY ' + str(s['n'])}  ▾")
+        sw = s.get("swap")
+        self.entry_sub.configure(text=f"LEAGUE {s['pc']} · 전환 {letter(sw.get('idx'))} {max(1, sw['left'] // 60000)}분 남음" if sw
+                                 else f"LEAGUE {s['pc']} · V1 스케줄", fg=MAGENTA if sw else SUB)
+        self.back_btn.set(enabled=bool(sw))
+        for i, r in enumerate(self.racer):
+            m = s["members"][i] if i < len(s["members"]) else None
+            turn = s.get("turn") == i
+            r["frame"].configure(highlightbackground=LETTER[i] if turn else LINE)
+            if not m:
+                r["car"].configure(text="빈 자리"); r["lvl"].configure(text=""); r["st"].configure(text=""); r["btn"].set(enabled=False)
+                continue
+            login = m["login"]
+            r["car"].configure(text=login if len(login) <= 18 else login[:17] + "…")
+            r["lvl"].configure(text=f"기량 {m['level']}" if m.get("level") is not None else "기량 -")
+            if m.get("online"):
+                r["st"].configure(text="● 달리는 중", fg=GOOD)
+            elif turn:
+                r["st"].configure(text="● 출발 대기", fg=WARN)
+            else:
+                r["st"].configure(text="쉬는 중", fg=MUTE)
+            r["btn"].set(text="지금 차례" if turn else "전환", enabled=not turn)
+
+    def swap(self, i):
+        s, c = self.seat(self.sel_seat), self.creds()
+        if not s or not c:
+            return
+        m, mins = s["members"][i], self.minutes
+        self.cfg["minutes"] = mins; self.save_cfg()
+        self.swap_msg.configure(text=f"작업중...  {'ABC'[i]}로 바꾸는 중", fg=WARN)
+        self.background("swap", lambda: hub_call(*c, "/api/fleet/swap", {"seat": s["key"], "car": m["login"], "minutes": mins}))
+
+    def swap_off(self):
+        c = self.creds()
+        if not c or not self.sel_seat:
+            return
+        self.swap_msg.configure(text="작업중...  V1 스케줄로 되돌리는 중", fg=WARN)
+        self.background("swap", lambda: hub_call(*c, "/api/fleet/swap", {"seat": self.sel_seat, "off": True}))
+
+    def got_swap(self, res):
+        if res.get("error"):
+            self.swap_msg.configure(text="안 됐어요: " + SWAP_ERR.get(str(res["error"]), str(res["error"])), fg=BAD)
+        else:
+            sw = res.get("swap")
+            text = f"✓  {letter(sw['idx'])}가 {sw['left'] // 60000}분 달려요 · 1~2분 안에 출발" if sw else "✓  V1 스케줄로 돌아갔어요"
+            self.swap_msg.configure(text=text, fg=GOOD)
+            self.say("RACER 전환 " + text.replace("✓  ", ""), "acc")
+        self.root.after(700, lambda: self.refresh(quiet=True))
+
+    # ---------- 기록
+    def build_log(self, parent):
+        page = tk.Frame(parent, bg=SURF, highlightbackground=LINE, highlightthickness=1)
+        self.log = tk.Text(page, bg=SURF, fg=SUB, bd=0, font=(F, 9), wrap="word", state="disabled", padx=12, pady=10,
+                           highlightthickness=0, spacing1=3)
+        sb = tk.Scrollbar(page, command=self.log.yview, width=8, bd=0, bg=SURF, troughcolor=SURF); self.log.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y"); self.log.pack(fill="both", expand=True)
+        for tag, color in (("good", GOOD), ("acc", "#c4b5fd"), ("warn", WARN), ("bad", BAD), ("txt", TEXT), ("time", MUTE)):
+            self.log.tag_configure(tag, foreground=color)
+        return page
+
     def say(self, text, tag="txt"):
+        text = re.sub(r"^\d\d:\d\d:\d\d\s*", "", text.strip())
+        if not text:
+            return
         self.log.configure(state="normal")
-        self.log.insert("end", text.rstrip() + "\n", tag)
+        self.log.insert("end", time.strftime("%H:%M  "), "time")
+        self.log.insert("end", text + "\n", tag)
+        self.log_lines += 1
+        if self.log_lines > 400:
+            self.log.delete("1.0", "2.0"); self.log_lines -= 1
         self.log.see("end")
         self.log.configure(state="disabled")
 
-    def set_badge(self, text, color):
-        self.badge.itemconfigure(self.badge_txt, text=text, fill=color)
-        self.badge.itemconfigure(self.badge_dot, fill=color)
+    # ---------- hub data
+    def refresh(self, quiet=False, manual=False):
+        c = self.creds(ask=manual)
+        if c:
+            if manual:
+                self.upd.configure(text="작업중...")
+            self.background("view", lambda: hub_call(*c, "/api/fleet/agentview", timeout=20))
+        if not quiet:
+            self.root.after(20_000, self.refresh)
 
+    def got_view(self, res):
+        if res.get("error") and self.view and not self.view.get("error"):
+            self.upd.configure(text="⟳  " + res["error"], fg=BAD)
+            return
+        self.view = res
+        self.updated = time.time()
+        self.upd.configure(text=time.strftime("⟳  %H:%M:%S"), fg=MUTE)
+        leagues = sorted({s["pc"] for s in res.get("seats") or []})
+        if self.league != "all" and self.league not in leagues:
+            self.league = "all"
+        items = [("all", "전체")] + [(no, f"LEAGUE {no}") for no in leagues]
+        self.lg_now.set_items(items, self.league)
+        self.lg_swap.set_items(items, self.league)
+        self.draw_summary()
+        self.draw_rows()
+        self.fill_swap()
+
+    # ---------- small helpers
     def copy_token(self):
         tok = self.token.get().strip()
         if tok:
             self.root.clipboard_clear(); self.root.clipboard_append(tok)
-            self.hint.configure(text="토큰을 복사했어요.", fg=GOOD)
-            self.root.after(2500, lambda: self.hint.configure(text="처음 한 번은 Firefox 창이 떠요. 로그인하면 알아서 이어가요.", fg=DIM))
+            self.upd.configure(text="토큰 복사됨", fg=GOOD)
 
-    def creds(self):
+    def creds(self, ask=True):
         server, token = self.server.get().strip(), self.token.get().strip()
         if not server or not token:
-            messagebox.showwarning("HERV DASH 에이전트", "허브 주소와 토큰을 넣어 주세요.")
+            if ask:
+                if not self.sets_on:
+                    self.toggle_settings()
+                messagebox.showwarning("HERV DASH", "허브 주소와 토큰을 넣어 주세요.")
             return None
         return server, token
 
@@ -308,121 +679,6 @@ class App:
                 self.q.put((kind, {"error": str(exc)}))
         threading.Thread(target=go, daemon=True).start()
 
-    # ---------- RACER 전환
-    def load_entries(self, quiet=False):
-        c = self.creds()
-        if not c:
-            return
-        if not quiet:
-            self.swap_msg.configure(text="작업중... ENTRY를 불러오는 중이에요", fg=WARN)
-        self.background("slots", lambda: dict(hub_call(*c, "/api/fleet/state?v=all", timeout=30), quiet=quiet))
-
-    def got_slots(self, res):
-        if res.get("error"):
-            return self.swap_msg.configure(text="불러오지 못했어요: " + str(res["error"]), fg=BAD)
-        self.slots = [s for s in res.get("slots") or [] if any(s.get("members") or [])]
-        leagues = sorted({s["pc"] for s in self.slots})
-        for w in self.league_bar.winfo_children():
-            w.destroy()
-        if not leagues:
-            self.entry_list.delete(0, "end")
-            return self.swap_msg.configure(text="허브에 ENTRY가 아직 없어요.", fg=DIM)
-        if self.sel_league not in leagues:
-            self.sel_league = leagues[0]
-        tk.Label(self.league_bar, text="LEAGUE", bg=PANEL, fg=DIM, font=(FONT, 9, "bold")).pack(side="left", padx=(0, 6))
-        self.league_lbl = {}
-        for no in leagues:
-            lb = tk.Label(self.league_bar, text=str(no), bg=CARD, fg=TEXT, font=(FONT, 9, "bold"), padx=10, pady=3, cursor="hand2")
-            lb.pack(side="left", padx=2); lb.bind("<Button-1>", lambda e, no=no: self.pick_league(no))
-            self.league_lbl[no] = lb
-        if not res.get("quiet"):
-            self.swap_msg.configure(text=f"ENTRY {len(self.slots)}개를 불러왔어요 ({time.strftime('%H:%M:%S')})", fg=GOOD)
-        self.pick_league(self.sel_league)
-
-    def pick_league(self, no):
-        self.sel_league = no
-        for k, lb in self.league_lbl.items():
-            lb.configure(bg=ACC if k == no else CARD, fg="white" if k == no else TEXT)
-        self.shown = sorted((s for s in self.slots if s["pc"] == no), key=lambda s: s["n"])
-        self.entry_list.delete(0, "end")
-        keep = None
-        for i, s in enumerate(self.shown):
-            mark = "  ⇄" if s.get("swap") else ""
-            self.entry_list.insert("end", f"  {s.get('entry') or 'ENTRY ' + str(s['n'])}  · {s['key']}{mark}")
-            if s["key"] == self.sel_seat:
-                keep = i
-        if keep is None and self.shown:
-            keep = 0
-        if keep is not None:
-            self.entry_list.selection_set(keep)
-            self.pick_entry()
-
-    def pick_entry(self):
-        sel = self.entry_list.curselection()
-        if not sel:
-            return
-        s = self.shown[sel[0]]
-        self.sel_seat = s["key"]
-        sw = s.get("swap")
-        self.entry_title.configure(text=s.get("entry") or f"ENTRY {s['n']}")
-        if sw:
-            sub = f"LEAGUE {s['pc']} · 자리 {s['n']} · 시험 전환 중: RACER {'ABC'[sw['idx']] if sw.get('idx') is not None else '?'}, {max(1, sw['left'] // 60000)}분 남음"
-        else:
-            sub = f"LEAGUE {s['pc']} · 자리 {s['n']} · V1 스케줄대로 달리는 중"
-        self.entry_sub.configure(text=sub, fg=ACC_SOFT if sw else DIM)
-        self.back_btn.set(enabled=bool(sw))
-        for i, r in enumerate(self.racer):
-            m = (s.get("members") or [None, None, None])[i] if i < len(s.get("members") or []) else None
-            turn = s.get("turn") == i
-            r["frame"].configure(highlightbackground=ACC if turn else EDGE)
-            if not m:
-                r["car"].configure(text="(빈 자리)"); r["lvl"].configure(text=""); r["state"].configure(text="")
-                r["btn"].set(enabled=False); continue
-            r["car"].configure(text=m["login"] if len(m["login"]) <= 26 else m["login"][:24] + "…")
-            lvl = m.get("level")
-            r["lvl"].configure(text=(f"기량 {lvl}" if lvl is not None else "기량 -"))
-            if m.get("online"):
-                r["state"].configure(text="● 달리는 중", fg=GOOD)
-            elif turn:
-                r["state"].configure(text="● 출발 대기", fg=WARN)
-            else:
-                r["state"].configure(text="쉬는 중", fg=DIM)
-            r["btn"].set(text="지금 차례" if turn else "이 RACER로 전환", enabled=not turn)
-
-    def swap(self, i):
-        s = next((x for x in self.slots if x["key"] == self.sel_seat), None)
-        c = self.creds()
-        if not s or not c:
-            return
-        m = s["members"][i]
-        mins = int(self.v_min.get())
-        self.cfg["minutes"] = mins; self.save_cfg()
-        self.swap_msg.configure(text=f"작업중... RACER {'ABC'[i]}로 바꾸는 중이에요", fg=WARN)
-        self.background("swap", lambda: hub_call(*c, "/api/fleet/swap", {"seat": s["key"], "car": m["login"], "minutes": mins}))
-
-    def swap_off(self):
-        c = self.creds()
-        if not c or not self.sel_seat:
-            return
-        self.swap_msg.configure(text="작업중... V1 스케줄로 되돌리는 중이에요", fg=WARN)
-        self.background("swap", lambda: hub_call(*c, "/api/fleet/swap", {"seat": self.sel_seat, "off": True}))
-
-    def got_swap(self, res):
-        if res.get("error"):
-            err = str(res["error"])
-            if "404" in err:
-                err = "허브가 아직 이 기능을 모르는 버전이에요 (허브 배포 후 다시 해 주세요)"
-            self.swap_msg.configure(text="바꾸지 못했어요: " + SWAP_ERR.get(err, err), fg=BAD)
-        else:
-            sw = res.get("swap")
-            if sw:
-                text = f"완료. RACER {'ABC'[sw['idx']]}가 {sw['left'] // 60000}분 동안 달려요. 1~2분 안에 출발해요."
-            else:
-                text = "완료. 이 ENTRY는 다시 V1 스케줄대로 달려요."
-            self.swap_msg.configure(text=text, fg=GOOD)
-            self.say(v1_words("RACER 전환: " + text), "acc")
-        self.root.after(800, lambda: self.load_entries(quiet=True))
-
     # ---------- the agent process
     def python(self):
         exe = sys.executable
@@ -439,9 +695,11 @@ class App:
         server, token = c
         self.cfg.update(server=server, token=token, launch=self.v_launch.get(), proxy=self.v_proxy.get(), hide=self.v_hide.get())
         self.save_cfg()
+        if self.sets_on:
+            self.toggle_settings()
         self.stats = {}
-        self.btn.set(text="중지", bg="#3b3358", hover="#4a4170")
-        self.set_badge("시작하는 중", WARN)
+        self.btn.set(text="■  중지", grad=False, color="#3b2a63")
+        self.set_status("시작하는 중", WARN)
         threading.Thread(target=self.run, args=(server, token), daemon=True).start()
 
     def run(self, server, token):
@@ -492,14 +750,15 @@ class App:
                 if kind == "line":
                     if data.strip():
                         tag = parse_line(data.strip(), self.stats)
-                        self.say(v1_words(data), tag)
+                        if tag != "skip":
+                            self.say(v1_words(data), tag)
                 elif kind == "run":
-                    self.set_badge("달리는 중", GOOD)
+                    self.set_status("달리는 중", GOOD)
                 elif kind == "end":
-                    self.btn.set(text="시작", bg=ACC, hover=ACC_HI)
-                    self.set_badge("멈춤", DIM)
-                elif kind == "slots":
-                    self.got_slots(data)
+                    self.btn.set(text="▶  시작", grad=True)
+                    self.set_status("멈춤", MUTE)
+                elif kind == "view":
+                    self.got_view(data)
                 elif kind == "swap":
                     self.got_swap(data)
                 else:
@@ -507,7 +766,7 @@ class App:
         except queue.Empty:
             pass
         s = self.stats
-        self.tile["last"].configure(text=s.get("last", "-"))
+        self.tile["last"].configure(text=s.get("last", "-")[:5])
         self.tile["pcs"].configure(text=str(len(s["pcs"])) if s.get("pcs") else "-")
         self.tile["profiles"].configure(text=("%s/%s" % (s["profiles"], s["of"])) if "profiles" in s else "-")
         self.tile["bans"].configure(text=str(s["bans"]) if "bans" in s else "-", fg=BAD if s.get("bans") else TEXT)
