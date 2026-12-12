@@ -39,6 +39,11 @@ GAP_MAX_MS = 15 * 60_000
 WEB_ALIVE_MS = 180_000           # the browser agent reports about once a minute
 AGENT_NOTES = {"login": "Violet 로그인 풀림 · 에이전트 창에서 다시 로그인",   # what the agent may say about itself (web_sync note)
                "read_fail": "에이전트가 Violet 화면을 못 읽음"}
+# An agent's log lines and its message go on to V1 (AGENT tab): the hub says them in V1's words first, as the agent window does for
+# itself. Never 밴/ban there (형's rule: the hub turns it into 고장), and no Violet words (컴퓨터 = LEAGUE, 프로필 = RACER, ...).
+V1_WORDS = (("밴 안내", "고장 안내"), ("밴", "고장"), ("컴퓨터", "LEAGUE"), ("프로필", "RACER"), ("프록시", "COMPONENTS"),
+            ("Launch", "출발"), ("대시보드", "허브"), ("계정", "CAR"))
+BAN_WORD_RE = re.compile(r"(?i)\bban(?:ned|s)?\b")
 ALIVE_MS = 30_000                # a client counts as alive if it reported within this time
 STATUS_AGE_RE = re.compile(r'"(talk|read|v1Answer)": (\d+)')
 LAUNCH_RETRY_MS = 120_000
@@ -234,6 +239,13 @@ def ban_kind(text):
     if "temp" in t or "suspension end" in t or "정지 종료" in t:      # a notice that names an end time is a timed ban
         return "temp"
     return "unknown"
+
+
+def v1_words(text: str) -> str:
+    """An agent's line in V1's words (see V1_WORDS): what V1's AGENT tab shows never says 밴 / ban."""
+    for a, b in V1_WORDS:
+        text = text.replace(a, b)
+    return BAN_WORD_RE.sub("고장", text)
 
 
 class Fleet:
@@ -1995,7 +2007,7 @@ class Fleet:
         if isinstance(body.get("ver"), str):
             a["ver"] = body["ver"][:20]
         if body.get("note") in AGENT_NOTES:
-            a["note"] = {"t": now, "kind": body["note"], "msg": str(body.get("msg") or "")[:120]}
+            a["note"] = {"t": now, "kind": body["note"], "msg": v1_words(str(body.get("msg") or "")[:120])}
         elif body.get("computers"):
             a.pop("note", None)
         for d in body.get("launchDone") or [] if isinstance(body.get("launchDone"), list) else []:
@@ -2003,7 +2015,7 @@ class Fleet:
                 a["pressed" if d.get("ok") else "missed"] = a.get("pressed" if d.get("ok") else "missed", 0) + 1
         lines = body.get("log")
         if isinstance(lines, list):
-            a["log"] = (a["log"] + [str(x)[:300] for x in lines[-AGENT_LOG_KEEP:] if isinstance(x, (str, int, float))])[-AGENT_LOG_KEEP:]
+            a["log"] = (a["log"] + [v1_words(str(x)[:300]) for x in lines[-AGENT_LOG_KEEP:] if isinstance(x, (str, int, float))])[-AGENT_LOG_KEEP:]
         return league
 
     def agents_view(self, now=None) -> list:
