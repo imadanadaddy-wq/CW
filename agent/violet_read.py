@@ -256,7 +256,7 @@ JS_CLICK_LAUNCH = """([labels, name, press]) => {
   }
   return 'nocard';
 }"""
-LAUNCH_CHECK_S = 5   # after the presses on one page: a card that still shows an enabled Launch this long after did not start
+LAUNCH_CHECK_S = 3   # after the presses on one page: a card that still shows an enabled Launch this long after did not start
 
 
 EDIT = ["Edit", "수정", "편집"]
