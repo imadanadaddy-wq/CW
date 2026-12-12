@@ -812,7 +812,8 @@ class FarmStore:
                         a.update(chars={}, charName=None, needCreate=True, level=None, mainChar=None, quests={}, zeroSince=None)
                         if a.get("run"):
                             a["run"]["main"] = False
-                        self._log("warn", f"이 CAR에 기량이 하나도 없어요 (삭제됨: {gone}) -> 지금 기량을 새로 만들어요", aid)
+                        # (V1 mode makes no characters: the worker takes the first one that shows up on the CAR, see _adopt_char)
+                        self._log("warn", f"이 CAR에 캐릭터가 하나도 없어요 (삭제됨: {gone}) -> 새로 생기면 그 캐릭터로 이어가요 (만들지 않음)", aid)
                 elif name and (a.get("charName") or "").lower() == name.lower():
                     if (a.get("mainChar") or "").lower() == name.lower():
                         a["mainChar"] = None
@@ -821,7 +822,8 @@ class FarmStore:
                     a.update(charName=None, needCreate=True, level=None)
                     for k in [k for k, v in (a.get("chars") or {}).items() if (v.get("name") or "").lower() == name.lower()]:
                         del a["chars"][k]
-                    self._log("warn", f"캐릭터 {name}이(가) 계정에 없어요 (삭제됨) -> 새로 만들어요", aid)
+                    self._log("warn", f"캐릭터 {name}이(가) CAR에 없어요 (삭제됨) -> " +
+                              ("CAR의 첫 캐릭터로 이어가요 (만들지 않음)" if getattr(self, "v1", False) else "새로 만들어요"), aid)
             elif event == "unload":                    # the controller script stopped (see on_unload): say why, the game goes on without it
                 why = {"disabled": "스크립트가 꺼졌어요", "panic": "패닉 모드", "deleted": "스크립트가 삭제됐어요"}.get(str(body.get("reason")), str(body.get("reason"))[:20])
                 prof = str(body.get("profile") or "")[:60]

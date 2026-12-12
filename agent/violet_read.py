@@ -480,24 +480,25 @@ def do_launches(page, base, items, real, server=None, token=None):
     again after opening the page afresh, the old way. What really happened to each one goes back to the hub (launchDone: pressed,
     or why not: nocard / disabled / offline / dry / error). A pressed RACER counts as pressed: 15 started together take a while to
     come up (형 2026-12-13), so a card that still shows Launch a few seconds later is not called a failure and not pressed again here."""
-    pressed, by_pc, done = 0, {}, []
+    hits, by_pc, done = [], {}, []
     for it in items:
         by_pc.setdefault(str(it["pc"]), []).append(it)
     note = lambda it, ok, why="": it.get("login") and done.append({"login": it["login"], "ok": ok, "why": why})
     comps = None
 
     def press(pc, its):
-        """Press each; returns (pressed items, [(item, why)] not pressed)."""
-        hit, miss = [], []
+        """Press each; returns [(item, why)] not pressed. A pressed one is noted at once: an error later in the batch (the page
+        went away) must not report it as not pressed, or the hub would hand it out again."""
+        miss = []
         page.evaluate(JS_FORGET_INDEX)
         for it in its:
             got = page.evaluate(JS_CLICK_LAUNCH, [LAUNCH, it["profile"], True])
             if got == "pressed":
-                print("  Launch 눌렀음:", f"컴퓨터 {pc} · 프로필 '{it['profile']}'"); hit.append(it)
+                print("  Launch 눌렀음:", f"컴퓨터 {pc} · 프로필 '{it['profile']}'"); hits.append(it); note(it, True)
             else:
                 miss.append((it, got))
             time.sleep(LAUNCH_GAP_S)
-        return hit, miss
+        return miss
 
     for pc, its in by_pc.items():
         if not real:
@@ -508,10 +509,7 @@ def do_launches(page, base, items, real, server=None, token=None):
         try:
             todo = its
             if at_home(page, pc):
-                hit, miss = press(pc, its)
-                for it in hit:
-                    note(it, True); pressed += 1
-                todo = [it for it, _ in miss]              # not offered on the page as it stands: open it afresh and look again
+                todo = [it for it, _ in press(pc, its)]    # not offered on the page as it stands: open it afresh and look again
                 if not todo:
                     continue
             _HOME.clear()
@@ -529,16 +527,13 @@ def do_launches(page, base, items, real, server=None, token=None):
                 _HOME.update(url=page.url, online=True, at=time.time())
             if not comps[idx].get("href"):
                 comps = None                          # opened by clicking on the list page: read the list again for the next computer
-            hit, miss = press(pc, todo)
-            for it in hit:
-                note(it, True); pressed += 1
-            for it, got in miss:
+            for it, got in press(pc, todo):
                 why = "그 이름의 카드에 Launch 버튼이 없음" if got == "nocard" else "Launch 버튼이 잠겨 있음"
                 print(f"  Launch 못 누름 ({why}):", f"컴퓨터 {pc} · 프로필 '{it['profile']}'"); note(it, False, got)
         except Exception as exc:
             print("  Launch 실패:", f"컴퓨터 {pc}", str(exc).splitlines()[0][:150])
             for it in its:
-                if not any(d["login"] == it.get("login") for d in done):
+                if not any(h is it for h in hits) and not any(d["login"] == it.get("login") for d in done):
                     note(it, False, "error")
             comps = None
             _HOME.clear()
@@ -548,7 +543,7 @@ def do_launches(page, base, items, real, server=None, token=None):
             send_done(server, token)
         except Exception as exc:
             print("  누른 결과 전송 실패 (다음에 다시 보냄):", exc)
-    return pressed
+    return len(hits)
 
 
 def send_done(server, token):
@@ -561,7 +556,7 @@ def send_done(server, token):
 
 
 LEAGUE = None   # --league N: this agent works only LEAGUE N (형 2026-12-12: one agent per LEAGUE); None = every LEAGUE
-VER = "2026-12-13a"
+VER = "2026-12-13b"
 _LOG = []       # what this agent printed since its last report: it goes to the hub with the next one (V1 AGENT tab)
 _print = print
 

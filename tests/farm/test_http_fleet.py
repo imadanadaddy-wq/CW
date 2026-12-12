@@ -247,7 +247,8 @@ class V1Mode(unittest.TestCase):
         self.assertEqual((code, out.get("ok")), (200, True))
         code, out = self.post("/api/fleet/hello", {"pc": 1, "role": "tower", "current": None, "profiles": [], "proxies": []})
         self.assertEqual((code, "cmd" in out), (200, True))
-        self.assertEqual(self.post("/api/fleet/swap", {"seat": "9-9", "off": True})[1].get("error"), "no such entry")   # reaches the hub (형's test button)
+        code, out = self.post("/api/fleet/swap", {"seat": "9-9", "off": True})                     # RACER 전환 is gone (형, 2026-12-12)
+        self.assertEqual((code, out.get("error")), (409, "v1_mode"))
 
 
 if __name__ == "__main__":

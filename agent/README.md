@@ -21,17 +21,20 @@ python violet_read.py
 
 ## 테스트
 ```
-python agent/test_parse.py   # 실제 화면의 문구를 본뜬 모형 페이지로 파서를 검사
+python agent/test_parse.py    # 실제 화면의 문구를 본뜬 모형 페이지로 파서를 검사 (playwright 필요)
+python agent/test_launch.py   # Launch 누르기와 결과 보고 (브라우저 없이)
+python agent/test_update.py   # 자동 업데이트 (Tk 없이)
 ```
 
 ## 2단계 (대시보드 연동: 읽기 + Launch)
 가장 쉬운 방법은 `HERV DASH.exe`(로고 아이콘)를 더블클릭하는 것 → 시작. exe는 같은 폴더의 `dash_agent.pyw`를 설치된 Python으로 켜 주는 실행기예요(콘솔 창 없음). 저장소에는 exe를 넣지 않고 `agent/launcher/build.sh`로 만듭니다. `dash_agent.pyw`를 직접 더블클릭해도 됩니다. 명령줄로는:
 ```
 set DASH_TOKEN=<PROXYCHECK_TOKEN 값>
-python violet_read.py --server https://hcw.up.railway.app --all --launch --loop 20
+python violet_read.py --server https://hcw.up.railway.app --all --launch --loop 20 --league 1
 ```
 - 20초마다 읽어 서버로 보내고, 대기 중에는 2초마다 서버에 급한 요청(지금 켜기 / 새로 읽기)을 묻는다. `--launch`가 없으면 드라이런(누를 예정만 출력).
-- 토큰은 환경변수 `DASH_TOKEN`으로 넘긴다(명령줄 `--token`도 되지만 다른 프로그램이 명령줄을 볼 수 있다). 런처는 토큰을 `agent_settings.json`에, `run_read.cmd`는 `token.txt`에 평문으로 둔다 — 둘 다 `.gitignore`에 있고 이 PC 밖으로 내보내지 말 것.
+- LEAGUE마다 에이전트 하나(형, 2026-12-12): `--league N`이면 그 LEAGUE 컴퓨터만 열고 그 LEAGUE RACER만 누른다. 창(`dash_agent.pyw`)은 켤 때 LEAGUE 번호를 묻는다. `--league` 없는 에이전트는 모든 LEAGUE를 누르니 LEAGUE 에이전트와 같이 켜지 말 것(옛 `run_read.cmd`는 그래서 지움).
+- 토큰은 환경변수 `DASH_TOKEN`으로 넘긴다(명령줄 `--token`도 되지만 다른 프로그램이 명령줄을 볼 수 있다). 창은 토큰을 `agent_settings.json`에 평문으로 둔다 — `.gitignore`에 있고 이 PC 밖으로 내보내지 말 것.
 - 서버로 보내는 것: 컴퓨터 이름과 온라인 여부, 프로필 표시 이름, 가린 이메일(`ab***@x.com`, 사이트에 보이는 그대로), 카드의 프록시 주소(IP:PORT만), `on N` 배지, 밴 안내 표시 여부와 문구.
   전체 이메일, 프록시 로그인, 비밀번호, 세션 값은 읽지도 보내지도 않는다.
 - 서버에서 일어나는 일: 컴퓨터 이름이 숫자이면 그 번호의 PC가 온라인으로 표시된다(없으면 등록). 카드가 어느 계정 것인지는 저장소 README의
@@ -45,24 +48,24 @@ python violet_read.py --server https://hcw.up.railway.app --all --launch --loop 
 - 양식이 예상과 다르면 멈추고, 양식의 보이는 글자(입력값 제외)를 `edit_dump.txt`에 남깁니다. 그 파일을 보내면 양식에 맞춥니다.
 - 한 프로필에서 실패하면 10분 동안 타워가 먼저 맡고, 3번 실패하면 에이전트는 그 프로필을 더 맡지 않습니다.
 
-## RACER 전환 (시험, 2026-12-09)
-`dash_agent.pyw`의 `RACER 전환 (시험)` 탭: LEAGUE → ENTRY를 고르고 RACER A/B/C 중 하나의 `이 RACER로 전환`을 누르면,
-그 RACER가 정한 시간(10/30/60/120분) 동안 그 ENTRY 자리에서 달립니다. 지금 달리던 RACER는 들어오고, 에이전트가 고른 RACER를 출발시킵니다(1~2분).
-시간이 지나면(또는 `V1 스케줄로 되돌리기`) 그 ENTRY는 다시 V1 스케줄대로 달립니다.
-- 허브 명령: `POST /api/fleet/swap {"seat": "1-1", "car": <CAR>, "minutes": 5..120}` / `{"seat": "1-1", "off": true}` (허브 토큰). 읽기는 `GET /api/fleet/state?v=all`.
-- 허브는 아무도 고르지 않습니다. 명령이 없으면 V1 스케줄 그대로이고, 그 ENTRY의 RACER만 고를 수 있습니다.
+## RACER 전환 (지움, 2026-12-12)
+형이 에이전트의 `RACER 전환 (시험)` 탭을 지웠어요(CW #186). V1 모드의 허브는 `POST /api/fleet/swap`을 받지 않고(409 v1_mode), 예전에 걸어 둔 전환도 무시해요. 누가 달릴지는 V1 스케줄만 정해요.
 - 화면 글자는 V1 용어(LEAGUE, ENTRY, RACER, COMPONENTS, 고장, 출발)로 보입니다.
 - 저장소의 `dash_agent.pyw`는 `TOKEN = ""`입니다. 형에게 주는 파일에만 토큰이 들어 있습니다(공개 저장소에 커밋 금지).
 
 ## 새 창 (2026-12-09)
 작은 창(640×640), 어두운 제목 표시줄, HERV 그라데이션. 폰트는 `fonts/`의 Pretendard·Rajdhani(OFL, 이 프로그램 안에서만 씀).
-- 현황 탭: V1 연결 상태, ENTRY별 지금 달리는 RACER와 기량, 앞으로 24시간의 V1 스케줄 막대(A 보라·B 분홍·C 청록·SPARE 회색), 다음 교대 시각. 20초마다 허브 `GET /api/fleet/agentview`. 줄을 누르면 그 ENTRY의 RACER 전환으로 가요.
+- 현황 탭: V1 연결 상태, 이 LEAGUE의 ENTRY별 지금 달리는 RACER와 레벨(V1처럼 기량 이름 없이 `레벨 N`), 앞으로 24시간의 V1 스케줄 막대(A·B·C·SPARE 색), 다음 교대 시각. 20초마다 허브 `GET /api/fleet/agentview`.
 - 기록 탭: 출발·COMPONENTS 교체·실패·로그인 알림만 남겨요(반복되는 읽기 줄은 숫자로만).
 - ⚙: 허브 주소·토큰·옵션 (토큰이 있으면 접혀 있음).
 
 ## 자동 업데이트 (2026-12-13)
 
 창이 켜질 때와 10분마다 허브(`/api/fleet/agentfiles`)에 물어보고, 다른 파일(dash_agent.pyw, violet_read.py, logo.png, herv.ico)만 받아 스스로 다시 켜요. 받은 파일은 해시와 문법을 확인한 뒤에만 바꾸고, 옛 파일은 `backup/prev_*`에 남겨요. RACER를 켜는 중(최근 60초)에는 미뤄요. 토큰은 이 PC의 `agent_settings.json`에 그대로 있어요.
+
+- 업데이트로 다시 켜진 창도 다음 업데이트를 받아요(2026-12-13 고침: 그 전 판은 한 번 업데이트로 켜진 뒤로는 다음 것을 모두 건너뛰었어요 → 그 판이 도는 PC는 창을 한 번 닫고 다시 켜야 이 고침을 받아요). 방금 넣은 파일이 그대로 또 다르게 나올 때만 다시 넣지 않아요(다시 켜기가 반복되지 않게). 허브에 다른 파일이 오면 그때는 받아요.
+- 시험: `python agent/test_update.py` (Tk·브라우저 없이 돌아감), `python agent/test_launch.py`.
+- Firefox가 빠진 PC(setup.cmd가 Firefox 받기에서 멈춘 경우 등)는 시작할 때 창이 Firefox만 다시 받아요.
 
 ## 파이썬 없는 PC (2026-12-13)
 
