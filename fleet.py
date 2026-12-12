@@ -67,6 +67,8 @@ WEB_LAUNCH_MAX = 300             # Launch clicks handed to the browser agent per
                                  # each LEAGUE only 1-2 per look - the real cap is LAUNCH_AT_ONCE per LEAGUE)
 V1_SETTINGS = "씨프"               # 형 (2026-12-12): the one settings profile every V1 card gets (no profile switching in the game)
 LAUNCH_AT_ONCE = 15              # 형 (2026-12-12, 5에서 올림): a LEAGUE (PC) starts at most 15 RACERs at once: a Launch counts until its game reports
+AGENT_LOG_KEEP = 300              # log lines kept per agent (memory only)
+AGENT_LOG_SEND = 80               # ... of which V1's AGENT tab gets the last ones
 FORCE_LAUNCH_MS = 120_000        # V1 PIT LEAGUE "다 켜기": how long a LEAGUE hands out all of its due RACERs at once
 STARTING_MS = 180_000            # ... or for this long after its press (V1's schedule also keeps a LEAGUE's shift starts to 15 per 5 minutes)
 WEB_LAUNCH_PER_PC = LAUNCH_AT_ONCE  # ... and per PC (Violet's launcher queues clicks and starts them one after another). The clicks are
@@ -1738,6 +1740,8 @@ class Fleet:
         (and un-marks it again, if the mark came from here)."""
         now = self._now()
         self.f["webSeen"] = now
+        league = self._agent_seen(body, now)          # LEAGUE마다 에이전트 하나 (형, 2026-12-12): None = old agent for every LEAGUE
+        only_lg = {league} if league else None
         if body.get("note") in AGENT_NOTES:
             # the agent says why it cannot read the site (its Violet login is gone, reading keeps failing): shown in 현황 and
             # the log line instead of only "not read". It asks for no work then (noTasks): nothing is handed out to it.
@@ -1755,7 +1759,7 @@ class Fleet:
         if body.get("ask"):                                 # the agent's 5-second look: anything urgent?
             # forced presses first, then the schedule's own launches that are due now (not only with the next full read, which
             # can be a minute or more away); each is handed out once and not again within LAUNCH_RETRY_MS, as in the full report
-            launch = (self._take_forced() + self.web_launch())[:WEB_LAUNCH_MAX + 10]
+            launch = (self._take_forced(only_lg) + self.web_launch(only_lg))[:WEB_LAUNCH_MAX + 10]
             res = {"ok": True, "readNow": bool(self.f["readNow"]), "launch": launch, "proxy": [] if launch else self._web_px_tasks(now)}
             if res["launch"] or res["proxy"] or done:
                 self._save()
@@ -1846,7 +1850,7 @@ class Fleet:
         if marked or cleared or fresh:
             self.assign()
         self._save()
-        launch = (self._take_forced() + self.web_launch())[:WEB_LAUNCH_MAX + 10]
+        launch = (self._take_forced(only_lg) + self.web_launch(only_lg))[:WEB_LAUNCH_MAX + 10]
         return {"ok": True, "marked": marked, "cleared": cleared, "ambiguous": ambiguous, "launch": launch,
                 "proxy": [] if launch else self._web_px_tasks(now)}      # sessions first: proxies only when nothing is to be launched
 
@@ -1944,12 +1948,50 @@ class Fleet:
                 self.f["issued"].pop("x:" + login, None) if ent["pxWebFail"] < WEB_PX_TRIES else None
         return n
 
-    def _take_forced(self) -> list:
+    def _agent_seen(self, body: dict, now: int):
+        """Who reports: {"league": N} from an agent of one LEAGUE (else None), its version and the log lines it printed since its last
+        report ("log": ["HH:MM:SS text", ...]). Kept in memory only, the last AGENT_LOG_KEEP lines per agent, for V1's AGENT tab."""
+        lg = body.get("league")
+        league = int(lg) if isinstance(lg, (int, str)) and not isinstance(lg, bool) and str(lg).strip().isdigit() and 1 <= int(lg) <= 999 else None
+        if not hasattr(self, "_agents"):
+            self._agents = {}
+        a = self._agents.setdefault(str(league or 0), {"log": []})
+        a["t"] = now
+        if body.get("computers"):
+            a["full"] = now
+        if isinstance(body.get("ver"), str):
+            a["ver"] = body["ver"][:20]
+        if body.get("note") in AGENT_NOTES:
+            a["note"] = {"t": now, "kind": body["note"], "msg": str(body.get("msg") or "")[:120]}
+        elif body.get("computers"):
+            a.pop("note", None)
+        for d in body.get("launchDone") or [] if isinstance(body.get("launchDone"), list) else []:
+            if isinstance(d, dict):
+                a["pressed" if d.get("ok") else "missed"] = a.get("pressed" if d.get("ok") else "missed", 0) + 1
+        lines = body.get("log")
+        if isinstance(lines, list):
+            a["log"] = (a["log"] + [str(x)[:300] for x in lines[-AGENT_LOG_KEEP:] if isinstance(x, (str, int, float))])[-AGENT_LOG_KEEP:]
+        return league
+
+    def agents_view(self, now=None) -> list:
+        """Every agent that reported in the last day, for V1's AGENT tab: [{league (0 = every LEAGUE), on, t, full, ver, note,
+        pressed, missed, log}]."""
+        now = now if now is not None else self._now()
+        out = []
+        for key, a in sorted(getattr(self, "_agents", {}).items(), key=lambda kv: int(kv[0])):
+            if now - a.get("t", 0) > DAY:
+                continue
+            out.append({"league": int(key), "on": now - a["t"] < WEB_ALIVE_MS, "t": a["t"], "full": a.get("full"), "ver": a.get("ver", ""),
+                        "note": (a.get("note") or {}).get("kind", ""), "noteMsg": (a.get("note") or {}).get("msg", ""),
+                        "pressed": a.get("pressed", 0), "missed": a.get("missed", 0), "log": a["log"][-AGENT_LOG_SEND:]})
+        return out
+
+    def _take_forced(self, only=None) -> list:
         now, keep, out = self._now(), [], []
         for x in self.f["forceLaunch"]:
             if now - x["t"] > 600_000 or self._halted():
                 continue                                   # a request nobody picked up for 10 minutes is stale
-            (out if len(out) < 10 else keep).append(x)
+            (out if len(out) < 10 and (only is None or x["pc"] in only) else keep).append(x)
         self.f["forceLaunch"] = keep
         return [{"pc": x["pc"], "profile": x["profile"], "login": x["login"], "forced": True} for x in out]
 
@@ -2141,7 +2183,7 @@ class Fleet:
         rec = (self.f.get("leagueLaunch") or {}).get(str(pc))
         return rec["at"] if rec and now - rec["at"] < FORCE_LAUNCH_MS else None
 
-    def web_launch(self) -> list:
+    def web_launch(self, leagues=None) -> list:
         """Profiles the browser agent should start by pressing Launch on that computer's page: the scheduled account of each seat,
         not banned, not already running (the site shows "Active on N", or its controller reports), not while another account of
         the same seat is still active, each one after its own spreading delay. Dealt round the PCs: at most WEB_LAUNCH_PER_PC per PC and
@@ -2157,6 +2199,8 @@ class Fleet:
             self._web_rr = (getattr(self, "_web_rr", -1) + 1) % len(keys)
             keys = keys[self._web_rr:] + keys[:self._web_rr]
         per = []
+        if leagues is not None:
+            keys = [k for k in keys if int(k) in leagues]           # a LEAGUE's own agent gets only its LEAGUE's Launches
         for key in keys:
             info, pc, mine = self.f["pcs"][key], int(key), []
             per.append(mine)

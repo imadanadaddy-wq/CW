@@ -509,12 +509,35 @@ def do_launches(page, base, items, real, server=None, token=None):
     return pressed
 
 
+LEAGUE = None   # --league N: this agent works only LEAGUE N (형 2026-12-12: one agent per LEAGUE); None = every LEAGUE
+VER = "2026-12-12b"
+_LOG = []       # what this agent printed since its last report: it goes to the hub with the next one (V1 AGENT tab)
+_print = print
+
+
+def print(*args, **kw):                      # noqa: A001 - every line also goes to the hub
+    _print(*args, **kw)
+    line = " ".join(str(x) for x in args).strip()
+    if line:
+        _LOG.append(time.strftime("%H:%M:%S ") + line[:300])
+        del _LOG[:-200]
+
+
 def push(server, token, payload):
     import urllib.request
+    payload = dict(payload, ver=VER)
+    if LEAGUE:
+        payload["league"] = LEAGUE
+    sent = list(_LOG)
+    if sent:
+        payload["log"] = sent
     req = urllib.request.Request(server.rstrip("/") + "/api/fleet/web", data=json.dumps(payload).encode("utf-8"),
                                  headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
     with urllib.request.urlopen(req, timeout=20) as r:
-        return json.loads(r.read().decode("utf-8"))
+        got = json.loads(r.read().decode("utf-8"))
+    if sent and _LOG[:len(sent)] == sent:
+        del _LOG[:len(sent)]                  # sent: not again (lines printed meanwhile stay)
+    return got
 
 
 def settle(page):
@@ -614,8 +637,11 @@ def main():
     ap.add_argument("--auto-headless", action="store_true", help="after the visible login succeeded, restart without a window")
     ap.add_argument("--launch", action="store_true", help="really press Launch for what the dashboard asks (without it: dry run, only prints)")
     ap.add_argument("--proxy", action="store_true", help="really change the proxies the dashboard asks for (프록시 적용) on the profile cards (without it: dry run)")
+    ap.add_argument("--league", type=int, default=0, help="this agent's LEAGUE number: it gets only that LEAGUE's Launches (0 = every LEAGUE)")
     ap.add_argument("--loop", type=int, default=0, help="repeat every N seconds (needs --server); Ctrl+C to stop")
     a = ap.parse_args()
+    global LEAGUE
+    LEAGUE = a.league if 1 <= a.league <= 999 else None
     token = a.token or os.environ.get("DASH_TOKEN", "")
     if a.server and not token:
         print("--server에는 토큰이 필요합니다 (--token 값 또는 환경변수 DASH_TOKEN)."); return 2

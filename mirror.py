@@ -41,6 +41,7 @@ import time
 import urllib.error
 import urllib.request
 
+AGENTS_EVERY_S = 5      # the agents' status + log lines go to V1 at most this often
 RESEND_S = 30          # an unchanged row is still sent this often (V1 sees the game alive)
 MAX_PENDING = 2000      # rows kept while the other side is down (one per game, so this is plenty)
 TIMEOUT_S = 8
@@ -222,6 +223,8 @@ class Mirror:
         self._reg_sent: tuple | None = None       # (signature, when sent)
         self.violet_fn = None                     # () -> ["ip:port", ...] Violet's Proxies list, sent as "violet" when it changes
         self._violet_sent: tuple | None = None
+        self.agents_fn = None                     # () -> fleet.agents_view(): the agents (one per LEAGUE) and their last log lines, V1 AGENT tab
+        self._agents_sent: tuple | None = None
         self.on_repair = None                     # called when V1 answers that it took ENTRYs out (v1sync reads the new schedule at once)
         self._lock = threading.Lock()
         self._wake = threading.Event()
@@ -335,7 +338,17 @@ class Mirror:
                     vio = None
             except Exception as error:      # noqa: BLE001
                 vio, self.last_error = None, "violet: " + str(error)[:160]
-        if not out and not faults and reg is None and vio is None and not checks:
+        ags, ags_sig = None, None
+        if self.agents_fn is not None:
+            try:
+                ags = self.agents_fn()
+                ags_sig = json.dumps(ags, sort_keys=True)
+                last = self._agents_sent
+                if last and (now - last[1] < AGENTS_EVERY_S or (last[0] == ags_sig and now - last[1] < RESEND_S)):
+                    ags = None                    # at most every AGENTS_EVERY_S (log lines change all the time), unchanged every 30 s
+            except Exception as error:      # noqa: BLE001
+                ags, self.last_error = None, "agents: " + str(error)[:160]
+        if not out and not faults and reg is None and vio is None and not checks and ags is None:
             return True
         body = {"rows": out}
         m = (self.naming or {}).get("missions")       # how many 임무 a 기량 has to clear: V1 counts the stages with it (ids stay here)
@@ -348,6 +361,8 @@ class Mirror:
             body["violet"] = vio
         if checks:
             body["checks"] = checks
+        if ags is not None:
+            body["agents"] = ags
         try:
             got = self._post(self.url + "/api/feed", body)
             if faults and isinstance(got, dict) and got.get("repairs") and self.on_repair is not None:
@@ -357,6 +372,8 @@ class Mirror:
                 self._reg_sent = (reg_sig, now)
             if vio is not None:
                 self._violet_sent = (vio_sig, now)
+            if ags is not None:
+                self._agents_sent = (ags_sig, now)
             for name, sig in sigs.items():
                 self._last_sent[name] = (sig, now)
             if len(self._last_sent) > MAX_PENDING:

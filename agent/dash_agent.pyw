@@ -317,6 +317,7 @@ class App:
         g = tk.Frame(self.sets, bg=SURF); g.pack(fill="x", padx=14, pady=(10, 4))
         self.server = self.field(g, "허브", self.cfg["server"], 0)
         self.token = self.field(g, "토큰", self.cfg["token"], 1, show="•")
+        self.league = self.field(g, "리그", str(self.cfg.get("league", "")), 2)     # LEAGUE마다 에이전트 하나: 이 PC의 LEAGUE 번호 (비우면 전체)
         g.columnconfigure(1, weight=1)
         opts = tk.Frame(self.sets, bg=SURF); opts.pack(fill="x", padx=14, pady=(2, 10))
         self.v_launch, self.v_hide = tk.BooleanVar(value=self.cfg["launch"]), tk.BooleanVar(value=self.cfg["hide"])
@@ -739,7 +740,11 @@ class App:
         if not c:
             return
         server, token = c
-        self.cfg.update(server=server, token=token, launch=self.v_launch.get(), proxy=self.v_proxy.get(), hide=self.v_hide.get())
+        lg = self.league.get().strip()
+        if lg and not (lg.isdigit() and 1 <= int(lg) <= 999):
+            self.set_status("리그 번호는 1~999 숫자예요 (비우면 전체)", BAD)
+            return
+        self.cfg.update(server=server, token=token, launch=self.v_launch.get(), proxy=self.v_proxy.get(), hide=self.v_hide.get(), league=lg)
         self.save_cfg()
         if self.sets_on:
             self.toggle_settings()
@@ -766,6 +771,8 @@ class App:
                 cmd.append("--proxy")
             if self.cfg["hide"]:
                 cmd.append("--auto-headless")
+            if self.cfg.get("league"):
+                cmd += ["--league", str(self.cfg["league"])]
             self.proc = subprocess.Popen(cmd, cwd=HERE, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=flags,
                                          text=True, encoding="utf-8", errors="replace")
             self.q.put(("run", ""))
