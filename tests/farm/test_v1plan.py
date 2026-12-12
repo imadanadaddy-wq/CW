@@ -608,7 +608,7 @@ class Stage(Relay):
         self.farm.report({"account": "901", "event": "char_created", "charName": "Safe1"}, decide=lambda aid: {})
         self.goal(WEEK("perf"))
         cmd = fl._decide("901", 1)
-        self.assertEqual((cmd["needCreate"], cmd["charName"], cmd["class"]), (False, "Perf0", "궁수"))
+        self.assertEqual((cmd["needCreate"], cmd["charName"], "class" in cmd), (False, "Perf0", False))   # no job goes to the worker (형, 2026-12-12)
 
     def test_made_skill_with_no_known_job_is_played_not_made_again(self):
         self.sync.run_once()
@@ -622,7 +622,7 @@ class Stage(Relay):
         a["chars"]["safety"] = {"name": "Safe1", "class": "궁수"}
         self.goal(WEEK("safety"))
         cmd = fl._decide("901", 1)                                       # a job only the record had: its leveling profile is used
-        self.assertEqual((cmd["needCreate"], cmd["charName"], cmd["class"]), (False, "Safe1", "궁수"))
+        self.assertEqual((cmd["needCreate"], cmd["charName"], "class" in cmd), (False, "Safe1", False))
 
     def test_newbie_from_simulation_is_a_new_slot(self):
         """V1 SIMULATION NEWBIE (새 슬롯): V1 sets its numbers back; the hub forgets the 기량 it knew (once per command)."""
@@ -667,7 +667,7 @@ class Stage(Relay):
         self.farm.report(dict(zero), decide=lambda aid: {})
         self.assertEqual((a["charName"], a["chars"], a["needCreate"]), (None, {}, True))
         cmd = fl._decide("901", 1)
-        self.assertEqual((cmd["needCreate"], cmd["class"]), (True, "씨프"))         # made new: every RACER is a 씨프 now (형, 2026-12-12)
+        self.assertEqual((cmd["needCreate"], "class" in cmd), (True, False))      # none known yet: the worker takes the first one, no job given
         b = self.acct("car0@m.com", 900, state="ON", charName="Speed0", needCreate=False, chars={"speed": {"name": "Speed0", "class": None}})
         self.farm.report({"account": "900", "event": "char_missing", "charName": None, "count": 0}, decide=lambda aid: {})
         self.farm.report({"account": "900", "event": "heartbeat", "level": 5, "charName": "Speed0"}, decide=lambda aid: {})
@@ -821,7 +821,7 @@ class Leveling(Stage):
                       chars={"perf": {"name": "Perf1", "class": "궁수"}, "safety": {"name": "Safe1", "class": "전사"}})
         self.goal(self.LV("perf"))
         cmd = self.fl._decide("901", 1)
-        self.assertEqual((cmd["action"], cmd["needCreate"], cmd["charName"], cmd["class"]), ("level", False, "Safe1", "전사"))
+        self.assertEqual((cmd["action"], cmd["needCreate"], cmd["charName"], "class" in cmd), ("level", False, "Safe1", False))
 
     def test_no_character_on_screen_takes_a_made_one(self):
         self.sync.run_once()
@@ -903,7 +903,7 @@ class Thief(Stage):
         a = self.acct("car1@m.com", 901)
         self.goal(Leveling.LV())
         cmd = self.fl._decide("901", 1)
-        self.assertEqual((cmd["needCreate"], cmd["class"]), (True, "씨프"))
+        self.assertEqual((cmd["needCreate"], "class" in cmd, "profile" in cmd, "newName" in cmd), (True, False, False, False))
         b = self.acct("car0@m.com", 900, needCreate=True, charName=None, **{"class": "전사"})
         b["run"] = {"n": 3, "class": "전사", "main": True, "startedAt": 0, "target": None, "quests": []}
         self.fl.farm._fix_class(b)
@@ -911,6 +911,19 @@ class Thief(Stage):
         c = self.acct("car2@m.com", 902, needCreate=False, charName="War1", **{"class": "전사"})
         self.fl.farm._fix_class(c)
         self.assertEqual(c["class"], "전사")                     # a made character keeps its job
+
+class NoCreate(Leveling):
+    def test_worker_finds_its_character_and_the_hub_learns_it(self):
+        """형 (2026-12-12): no creation. A CAR the hub has no name for: the worker takes the first character, the hub adopts it."""
+        self.sync.run_once()
+        a = self.acct("car1@m.com", 901)
+        self.goal(Leveling.LV())
+        self.assertTrue(self.fl._decide("901", 1)["needCreate"])
+        self.fl.report({"pc": 1, "account": 901, "event": "heartbeat", "stage": "FIELD", "level": 7, "charName": "Thiefy"})
+        self.assertEqual((a["charName"], a["needCreate"], a["level"]), ("Thiefy", False, 7))
+        cmd = self.fl._decide("901", 1)
+        self.assertEqual((cmd["needCreate"], cmd["charName"]), (False, "Thiefy"))
+
 
 if __name__ == "__main__":
     unittest.main()
