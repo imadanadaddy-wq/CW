@@ -1,8 +1,8 @@
 plugin = {
     name = "Farm Controller",
-    version = "0.10.5",
+    version = "0.11.0",
     author = "VXNQR",
-    description = "Account cycle controller: create char, job profile, level to target, WAIT, switch account. Reports to the local dashboard.",
+    description = "1 CAR = 1 character, 3 shifts: create once, keep leveling, report to the dashboard, end the shift when told.",
     load = true,
 }
 
@@ -37,7 +37,8 @@ local RETRY_MS      = 10000
 local ROLE          = "worker"                            -- "worker" = a farm session (follows the server's commands, closes when told).
                                                          -- "tower"  = the game that only reads/edits profiles for the dashboard: it NEVER follows
                                                          -- finish / switch / level / rest commands, so the server cannot close it. Set "tower" on the tower's script only.
-local CTL           = 11                                  -- what this script can do, told to the server: 2 = knows the `update` op, 3 = also the `gather` action,
+local CTL           = 11                                  -- (0.11.0: stays 11 for the server's other checks; the gather / dropxfer / shopxfer actions below are removed)
+                                                         -- what this script can do, told to the server: 2 = knows the `update` op, 3 = also the `gather` action,
                                                          -- 4 = the tower reports its own position (집결 can follow it);
                                                          -- 5 = also the `dropxfer` action, x / y in the position, and a tower that picks up when told to;
                                                          -- 7 = reports its meso and its bag (보유 현황);
@@ -46,10 +47,6 @@ local CTL           = 11                                  -- what this script ca
                                                          -- 10 = also the `shopxfer` action (메소 이전: buy from the tower's FM shop)
                                                          -- 9 = Classic World: a character is created without a class (the job is the settings
                                                          --     profile's business); the trade-window test and the meso drop are gone (not possible)
-local GATHER_RETRY_MS  = 15000                            -- 집결: a channel change / rush is asked again no sooner than this (+ up to GATHER_JITTER_MS)
-local GATHER_JITTER_MS = 5000
-local GATHER_CH_TRIES  = 6                                -- channel changes asked before the worker reports a failure
-local GATHER_RUSH_TRIES = 3                               -- rushes asked before the worker reports a failure
 -- ================================================================
 -- Data sent to your own CW dashboard (user-approved workflow): account id/name, run state, level, char name,
 -- class/profile/proxy NAMES. Fleet mode (PC_ID ~= 0) also sends the game profile list (id, name, running, proxy id) and the
@@ -65,11 +62,9 @@ local GATHER_RUSH_TRIES = 3                               -- rushes asked before
 -- 보유 현황: a game in the field also sends its meso (player:get_meso) with every report, and the part of its bag the dashboard
 -- counts, added up by item id (core.inventory.get_all_items: id, count, name; slots do not matter): the items named "Scroll" and
 -- the ids / names the server asks for. Sent when those counts changed or the server asks. Nothing else of the bag is sent.
--- Command `gather` (dashboard: 집결): go to the given channel (core.change_channel) and map (core.rusher.rush); nothing else is changed, no other auto is touched.
--- Command `dropxfer` (dashboard: 드롭 이전): walk to the tower's spot and drop the named items (core.inventory.change_slot_position to
--- slot 0) until none is left; the tower picks them up (core.input.loot). Nothing is dropped while map:get_players() shows a character
--- that is not one of the dashboard's own games. Items only: the SDK has no function that drops meso. No packet is built or sent by this script.
--- Command `shopxfer` (dashboard: 메소 이전): enter the tower's FM shop and buy (core.player_shop) until only `keep` meso is left.
+-- 1캐릭 3교대 (0.11.0, V1 leveling model): each CAR keeps ONE character and levels it with no target; the server says which one
+-- (charName / needCreate) and when the shift ends (finish). The race-era commands gather (집결), dropxfer (드롭 이전) and
+-- shopxfer (메소 이전) and the tower's pick-up are removed (backup: release/lua/backup/*_2026-12-12.lua).
 -- Character creation (Classic World): core.autochar.create() without a class; the job the server chose only picks the settings profile.
 -- 21 run: when the server names quest ids, each heartbeat says their state (core.quester.get_quest_state), nothing else about quests.
 local FLEET = PC_ID ~= 0
@@ -211,10 +206,6 @@ local st = {
     last_cmd_key = "",
     ops = {}, op_cur = nil, outbox = {},   -- fleet mode: launch requests from the server, results waiting to be reported
     rehello_at = nil,                      -- after `update` ops: send the profile list again soon, so the server can check the outcome
-    g_ch_last = -1e9, g_rush_last = -1e9,  -- when this script last asked for a channel change / a rush (kept across gather commands)
-    g = nil,                               -- 집결 in progress: { id, ch, map, state, why, ch_tries, ch_next, rush_tries, rush_at, failed }
-    x = nil,                               -- drop transfer in progress: { id, state, why, n, drops, tx, total0, done }
-    loot_until = 0,                        -- tower: pick up what lies nearby until then (set by the server's reply while a drop transfer runs)
     wrong = {},                            -- character (lower case) -> logins that landed on another character (the next try uses the next way)
     pk = {},                               -- what the game sent / got at the login screens (read only, never sent or blocked): name_check
                                            -- {name, code, t} (in 0x0013), check_sent {name, t} (out 0x0081), create_sent {name, st, t} (out
@@ -346,7 +337,6 @@ local function post(path, body)
         if ok and type(data) == "table" and type(data.cmd) == "table" then
             st.cmd = data.cmd
             local key = tostring(data.cmd.action) .. ":" .. tostring(data.cmd.charName) .. ":" .. tostring(data.cmd.to and data.cmd.to.id)
-            if data.cmd.action == "gather" then key = "gather:ch" .. tostring(data.cmd.channel) .. ":map" .. tostring(data.cmd.map) end
             if key ~= st.last_cmd_key then
                 st.last_cmd_key = key
                 log("command: " .. key)
@@ -357,7 +347,6 @@ local function post(path, body)
         if ok and type(data) == "table" and type(data.ops) == "table" then
             for _, op in ipairs(data.ops) do queue_op(op) end
         end
-        if ok and ROLE == "tower" and type(data) == "table" and data.loot == true then st.loot_until = now_ms() + 15000 end
         if ok and type(data) == "table" and data.wantInv == true then st.inv_want = true end      -- 보유 현황: the server has no bag of this game
         if ok and type(data) == "table" and type(data.invIds) == "table" then                    -- ... and these ids are counted besides the scrolls
             local ids, parts = {}, {}
@@ -555,10 +544,6 @@ local function send_heartbeat(stage)
         end
     end
     add_where(body, stage)
-    local g = st.g
-    if g and st.cmd and st.cmd.action == "gather" then body.gather = { id = g.id, st = g.state, why = g.why } end
-    local x = st.x
-    if x and st.cmd and (st.cmd.action == "dropxfer" or st.cmd.action == "shopxfer") then body.xfer = { id = x.id, st = x.state, why = x.why, n = x.n, drops = x.drops } end
     -- 21 run: the quests the server named (cmd.quests) and their state now (core.quester.get_quest_state: 2 = completed); the run
     -- ends only at the target level with all of them completed. The quests themselves are the settings profile's job.
     local c = st.cmd
@@ -1946,295 +1931,6 @@ local function play_field(cmd)
     end
 end
 
----------------------------------------------------------------- 집결 (gather): go to one channel + map and stay
-local function gather_fail(g, why)
-    g.state, g.why, g.failed = "failed", why, true       -- stays failed until the dashboard starts a new gather
-    log_once("gather_fail", "gather failed: " .. tostring(why), 60000)
-end
-
-local function gather_end()
-    local g = st.g
-    st.g = nil
-    if g and g.rush_at then                              -- released on the way: stop only the rush this script started
-        local rs = core.rusher.get_status()
-        if rs and rs.rushing and rs.destination == g.map then core.rusher.stop() end
-    end
-end
-
-local function play_gather(cmd)
-    local ch, map_id = cmd.channel, cmd.map
-    if type(ch) ~= "number" or type(map_id) ~= "number" then return end
-    local g = st.g
-    if not g or g.id ~= cmd.id or g.ch ~= ch or g.map ~= map_id then
-        g = { id = cmd.id, ch = ch, map = map_id, state = "wait", ch_tries = 0, ch_next = 0, rush_tries = 0 }
-        st.g = g
-    end
-    if g.failed then return end
-    local player = core.object_manager.get_local_player()
-    if not player or not player:is_valid() then return end
-    local map = core.object_manager.get_current_map()
-    if not map or not map:is_valid() then return end
-    local cur = core.get_channel_id()
-    if cur == nil then return end
-    if cur == ch and map:get_id() == map_id then
-        g.state, g.why = "arrived", nil
-        return
-    end
-    if type(core.is_auto_selling) == "function" and core.is_auto_selling() then   -- Violet's own auto-sell trip has the character: no move is asked until it is over
-        g.state, g.why = "wait", "selling"
-        return
-    end
-    if core.is_evading() then                            -- evasion is busy with the character: no move is asked until it is over
-        g.state, g.why = "wait", "evading"
-        return
-    end
-    local t = now_ms()
-    local rs = core.rusher.get_status() or {}
-    if cur ~= ch then
-        if rs.action == "changing_channel" then
-            g.state, g.why = "channel", nil
-            return
-        end
-        if t < g.ch_next or t - st.g_ch_last < GATHER_RETRY_MS then return end                 -- excessive channel changes are blocked by Violet: one request per GATHER_RETRY_MS at most
-        if g.ch_tries >= GATHER_CH_TRIES then
-            return gather_fail(g, g.ch_rejected and "channel_rejected" or "channel_not_changed")
-        end
-        g.ch_tries, st.g_ch_last = g.ch_tries + 1, t
-        g.ch_next = t + GATHER_RETRY_MS + math.random(0, GATHER_JITTER_MS)
-        local ok = core.change_channel(ch)               -- false = rejected (in combat, or too many changes): tried again later
-        g.ch_rejected = (ok ~= true)
-        g.state, g.why = "channel", g.ch_rejected and "rejected" or nil
-        log("gather: change to channel " .. tostring(ch) .. (g.ch_rejected and " rejected" or " asked") .. " (try " .. tostring(g.ch_tries) .. ")")
-        return
-    end
-    -- on the channel, on another map: one rush, then only watch it
-    if rs.rushing and rs.destination == map_id then
-        if rs.action == "no_route" or rs.action == "npc_required" then   -- GMS keeps the rusher active on these until stop()
-            core.rusher.stop()
-            return gather_fail(g, rs.action)
-        end
-        if rs.action ~= "interrupted" then
-            g.state, g.why = "moving", nil
-            return
-        end
-    end
-    if g.rush_at then
-        if t - g.rush_at < 3000 then return end          -- the status follows a rush() call a moment later
-        if not rs.rushing and rs.last_destination == map_id and rs.stop_reason == "no_route" then   -- Classic ends the rush itself
-            return gather_fail(g, "no_route")
-        end
-        if t - g.rush_at < g.rush_gap then return end
-        if g.rush_tries >= GATHER_RUSH_TRIES then
-            return gather_fail(g, "rush_" .. tostring((not rs.rushing and rs.stop_reason) or rs.action or "stopped"))
-        end
-    end
-    if t - st.g_rush_last < GATHER_RETRY_MS then return end
-    g.rush_tries, st.g_rush_last = g.rush_tries + 1, t
-    g.rush_at, g.rush_gap = t, GATHER_RETRY_MS + math.random(0, GATHER_JITTER_MS)
-    core.rusher.rush(map_id)
-    g.state, g.why = "moving", nil
-    log("gather: rush to map " .. tostring(map_id) .. " (try " .. tostring(g.rush_tries) .. ")")
-end
-
----------------------------------------------------------------- 드롭 이전 (dropxfer): drop the named items on the tower's spot
-local XF_DROP_MS  = 900                                  -- one drop request per this long
-local XF_REACH_MS = 40000                                -- walking to the tower's spot may take this long
-local XF_NEAR_X, XF_NEAR_Y = 10, 60                      -- "on the tower's spot": this close in x, on the same level in y
-local XF_CLEAR_MS = 2000                                 -- the map must show only our own characters for this long before a drop
-
-local function xf_end(x, state, why)
-    x.state, x.why, x.done = state, why, true
-    log("dropxfer " .. state .. (why and (": " .. why) or "") .. " (" .. tostring(x.n) .. " items, " .. tostring(x.drops) .. " drops)")
-end
-
--- name of a character on the map that is not one of ours; "?" when the list cannot be read (then nothing is dropped either)
-local function xf_stranger(map, allow)
-    if type(map.get_players) ~= "function" then return "?" end
-    local ok, list = pcall(map.get_players, map)
-    if not ok or type(list) ~= "table" then return "?" end
-    for _, p in ipairs(list) do
-        local name = type(p) == "table" and p.name or nil
-        if type(name) ~= "string" or not allow[string.lower(name)] then return tostring(name or "?") end
-    end
-    return nil
-end
-
-local function xf_scan(items)
-    local want, first, total = {}, nil, 0
-    for _, id in ipairs(items) do want[id] = true end
-    for _, i in ipairs(core.inventory.get_all_items() or {}) do
-        if want[i.id] and not i.is_protected and type(i.count) == "number" and i.count > 0 and type(i.position) == "number" and i.position > 0 then
-            total = total + i.count
-            first = first or i
-        end
-    end
-    return first, total
-end
-
-local function play_dropxfer(cmd)
-    if type(cmd.items) ~= "table" or type(cmd.x) ~= "number" or type(cmd.y) ~= "number" then return end
-    local x = st.x
-    if not x or x.id ~= cmd.id then
-        x = { id = cmd.id, state = "wait", n = 0, drops = 0, tx = cmd.x, ty = cmd.y, next_at = 0, same = 0 }   -- the spot is fixed at the start: the tower may step around while it picks up
-        st.x = x
-        log("dropxfer: start, spot x=" .. tostring(cmd.x) .. " y=" .. tostring(cmd.y))
-    end
-    if x.done then return end
-    local t = now_ms()
-    if type(core.inventory) ~= "table" or type(core.inventory.change_slot_position) ~= "function" or type(core.inventory.get_all_items) ~= "function" then
-        return xf_end(x, "failed", "no_api")
-    end
-    local player, map = core.object_manager.get_local_player(), core.object_manager.get_current_map()
-    if not player or not player:is_valid() or not map or not map:is_valid() then return end
-    if map:get_id() ~= cmd.map or core.get_channel_id() ~= cmd.ch then
-        x.state, x.why, x.clear_at = "wait", "not_same_map", nil
-        return
-    end
-    local allow = {}
-    for _, n in ipairs(type(cmd.allow) == "table" and cmd.allow or {}) do
-        if type(n) == "string" then allow[string.lower(n)] = true end
-    end
-    local who = xf_stranger(map, allow)
-    if who then                                          -- a dropped item is anyone's: never while somebody else is on the map
-        local why = "stranger:" .. who
-        if x.why ~= why then log("dropxfer: waiting, someone else is on the map (" .. who .. ")") end
-        x.state, x.why, x.clear_at = "wait", why, nil
-        return
-    end
-    x.clear_at = x.clear_at or t
-    if t - x.clear_at < XF_CLEAR_MS then
-        x.state, x.why = "wait", nil
-        return
-    end
-    local ok, pos = pcall(player.get_position, player)
-    if not ok or type(pos) ~= "table" then return end
-    if math.abs(pos.x - x.tx) > XF_NEAR_X then
-        x.move_t0 = x.move_t0 or t
-        if t - x.move_t0 > XF_REACH_MS then return xf_end(x, "failed", "cannot_reach") end
-        x.state, x.why = "moving", nil
-        if t - (x.move_at or -1e9) >= 3000 then
-            x.move_at = t
-            pcall(core.input.move_x, x.tx)
-        end
-        return
-    end
-    if math.abs(pos.y - x.ty) > XF_NEAR_Y then return xf_end(x, "failed", "not_same_level") end
-    x.move_t0 = nil
-    if t < x.next_at then return end
-    x.next_at = t + XF_DROP_MS
-    local it, total = xf_scan(cmd.items)
-    x.total0 = x.total0 or total
-    x.n = x.total0 - total                               -- what left the bag so far
-    if not it then return xf_end(x, "done") end
-    local key = tostring(it.tab_id) .. ":" .. tostring(it.position) .. ":" .. tostring(it.count)
-    if key == x.last_key then
-        x.same = x.same + 1
-        if x.same >= 6 then return xf_end(x, "failed", "drop_refused") end      -- the same stack is still there after 6 requests
-    else
-        x.same = 0
-    end
-    x.last_key = key
-    x.state, x.why = "dropping", nil
-    x.drops = x.drops + 1
-    local sent = pcall(core.inventory.change_slot_position, it.tab_id, it.position, 0, it.count)   -- slot 0 = drop
-    if not sent then return xf_end(x, "failed", "drop_refused") end
-end
-
----------------------------------------------------------------- 메소 이전 (shopxfer): buy from the tower's FM shop until only `keep` is left
--- The tower opens its personal shop by hand (the SDK has no function that opens one) and lists items at the prices it wants. The
--- worker, on the same channel and map, enters that shop (core.player_shop.enter) and buys one bundle at a time of the dearest row
--- it can pay without going below `keep` (core.player_shop.buy), until nothing fits. Meso go to the shop owner by the game itself.
-local SX_GAP_MS = 1500
-local function sx_end(x, state, why)
-    x.state, x.why, x.done = state, why, true
-    pcall(function() if core.player_shop.is_open() then core.player_shop.close() end end)
-    log("shopxfer " .. state .. (why and (": " .. why) or "") .. " (" .. tostring(x.n) .. " meso, " .. tostring(x.drops) .. " buys)")
-end
-
-local function play_shopxfer(cmd)
-    if type(cmd.target) ~= "string" or cmd.target == "" then return end
-    local x = st.x
-    if not x or x.id ~= cmd.id then
-        x = { id = cmd.id, state = "wait", n = 0, drops = 0, next_at = 0, misses = 0, enters = 0, same = 0 }
-        st.x = x
-        log("shopxfer: start, shop of " .. cmd.target)
-    end
-    if x.done then return end
-    local ps = core.player_shop
-    if type(ps) ~= "table" or type(ps.get_shops) ~= "function" or type(ps.enter) ~= "function" or type(ps.buy) ~= "function" or type(ps.get_items) ~= "function" then
-        return sx_end(x, "failed", "no_api")
-    end
-    local player, map = core.object_manager.get_local_player(), core.object_manager.get_current_map()
-    if not player or not player:is_valid() or not map or not map:is_valid() then return end
-    if map:get_id() ~= cmd.map or core.get_channel_id() ~= cmd.ch then
-        x.state, x.why = "wait", "not_same_map"
-        return
-    end
-    local ok, meso = pcall(player.get_meso, player)
-    if not ok or type(meso) ~= "number" then return end
-    x.meso0 = x.meso0 or meso
-    x.n = math.max(0, x.meso0 - meso)                    -- what went to the tower so far
-    local t = now_ms()
-    if t < x.next_at then return end
-    x.next_at = t + SX_GAP_MS
-    local want = string.lower(cmd.target)
-    if not ps.is_open() then
-        if x.entered_at and t - x.entered_at < 6000 then x.state, x.why = "entering", nil; return end
-        local id
-        for _, s in ipairs(ps.get_shops() or {}) do
-            if type(s) == "table" and type(s.owner) == "string" and string.lower(s.owner) == want then id = s.id; break end
-        end
-        if not id then
-            x.misses = x.misses + 1
-            if x.misses >= 10 then return sx_end(x, "failed", "no_shop") end
-            x.state, x.why = "wait", "no_shop"
-            return
-        end
-        if x.enters >= 4 then return sx_end(x, "failed", "cannot_enter") end
-        x.enters, x.entered_at, x.state, x.why = x.enters + 1, t, "entering", nil
-        pcall(ps.enter, id)
-        return
-    end
-    local info = type(ps.get_info) == "function" and ps.get_info() or nil
-    if info and type(info.owner) == "string" and string.lower(info.owner) ~= want then return sx_end(x, "failed", "wrong_shop") end
-    local budget, best = meso - (type(cmd.keep) == "number" and cmd.keep or 0), nil
-    for _, it in ipairs(ps.get_items() or {}) do
-        if type(it) == "table" and type(it.price) == "number" and it.price > 0 and type(it.bundles) == "number" and it.bundles > 0
-                and type(it.slot) == "number" and it.price <= budget and (not best or it.price > best.price) then
-            best = it
-        end
-    end
-    if not best then return sx_end(x, "done") end      -- nothing more fits without going below `keep`
-    if x.last_meso == meso then x.same = x.same + 1 else x.same = 0 end
-    if x.same >= 4 then return sx_end(x, "failed", "buy_refused" .. (x.last_err and (":" .. tostring(x.last_err)) or "")) end
-    local okb, sent, err = pcall(ps.buy, best.slot, 1)
-    x.last_meso = meso
-    if okb then x.last_err = err else x.last_err = "error" end
-    if okb and sent == false and (err == "inventory_full" or err == "restricted" or err == "own_shop") then return sx_end(x, "failed", err) end
-    x.drops, x.state, x.why = x.drops + 1, "buying", nil
-end
-
--- tower: while the server says a drop transfer runs, pick up what lies nearby (a step of at most 150 px towards a drop, never further)
-local function tower_loot(stage)
-    if ROLE ~= "tower" or stage ~= core.stage.FIELD or now_ms() >= st.loot_until then return end
-    if not due("loot", 500) then return end
-    local player, map = core.object_manager.get_local_player(), core.object_manager.get_current_map()
-    if not player or not player:is_valid() or not map or not map:is_valid() then return end
-    local ok, pos = pcall(player.get_position, player)
-    if not ok or type(pos) ~= "table" then return end
-    local best, bd = nil, 151
-    local okd, drops = pcall(map.get_drops, map)
-    for _, d in ipairs(okd and type(drops) == "table" and drops or {}) do
-        local p = type(d) == "table" and d.position or nil
-        if type(p) == "table" and math.abs(p.y - pos.y) <= 80 and math.abs(p.x - pos.x) < bd then best, bd = p, math.abs(p.x - pos.x) end
-    end
-    if best and bd > 20 then
-        if due("loot_move", 2000) then pcall(core.input.move_x, best.x) end
-        return
-    end
-    pcall(core.input.loot)
-end
-
 local function act(stage)
     local cmd = st.cmd
     if not cmd then return end
@@ -2242,8 +1938,6 @@ local function act(stage)
     local a = cmd.action
     if a ~= "finish" then st.finishing = false end
     if a ~= "switch" then st.sw_sent = nil end
-    if a ~= "gather" and st.g then gather_end() end
-    if a ~= "dropxfer" and a ~= "shopxfer" and st.x and not st.x.done then xf_end(st.x, "failed", "stopped") end
     if a == "finish" then
         do_finish(cmd)
     elseif a == "switch" then
@@ -2266,13 +1960,7 @@ local function act(stage)
         end
         if stage == core.stage.LOGIN then play_login(cmd)
         elseif stage == core.stage.FIELD then play_field(cmd) end
-    elseif a == "gather" then
-        if stage == core.stage.FIELD then play_gather(cmd) end      -- any other stage (loading, login, cash shop): wait
-    elseif a == "dropxfer" then
-        if stage == core.stage.FIELD then play_dropxfer(cmd) end
-    elseif a == "shopxfer" then
-        if stage == core.stage.FIELD then play_shopxfer(cmd) end
-    end
+    end                                            -- 1캐릭 3교대 (0.11.0): the race-era gather / dropxfer / shopxfer commands are gone; any other action waits
 end
 
 ---------------------------------------------------------------- fleet: launch other sessions on this PC
@@ -2417,8 +2105,7 @@ local function tick(stage)
     clock_t = read_clock()
     if prev and clock_t < prev - 2000 then               -- the clock went back: forget every "last time", or nothing would be sent for as long as it was ahead
         st.inflight, st.inflight_at, st.last_hello, st.last_hb = false, 0, -1e9, -1e9
-        st.due, st.last_logged, st.g, st.rehello_at = {}, {}, nil, nil
-        st.g_ch_last, st.g_rush_last = -1e9, -1e9
+        st.due, st.last_logged, st.rehello_at = {}, {}, nil
         log("clock went back (" .. tostring(prev - clock_t) .. " ms): timers restarted")
     end
     local t = now_ms()
@@ -2439,7 +2126,6 @@ local function tick(stage)
         if send_heartbeat(stage) then st.last_hb = t end
     end
     if FLEET then run_ops() end
-    tower_loot(stage)
     act(stage)
 end
 
@@ -2493,7 +2179,7 @@ function on_tick(stage)
 end
 
 function on_unload(reason)
-    st.cmd, st.g = nil, nil
+    st.cmd = nil
     -- Why the script stops, in the console and (best effort, no answer is awaited) in the dashboard's event log. "disabled" after a
     -- settings profile switch means: the profile that was activated has this script switched off (scripts are on/off per settings profile).
     local ok, ap = pcall(core.profiles.get_active)

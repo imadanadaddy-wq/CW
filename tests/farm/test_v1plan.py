@@ -795,5 +795,47 @@ class Recheck(Stage):
         self.acct("car6@m.com", 906)
         self.assertEqual(fl._decide("906", 1)["action"], "level")
 
+
+class Leveling(Stage):
+    """형 (2026-12-12, V1 H1 #27): no stages any more. Every CAR keeps leveling ONE character, no target, in 3 shifts."""
+    LV = staticmethod(lambda skill="perf": {"stage": "LEVELING", "skill": skill, "level": None, "missions": 0})
+
+    def test_new_car_makes_one_character_and_keeps_leveling(self):
+        self.sync.run_once()
+        a = self.acct("car1@m.com", 901)
+        self.goal(self.LV())
+        cmd = self.fl._decide("901", 1)
+        self.assertEqual((a["state"], cmd["action"], cmd["needCreate"], cmd["target"], cmd["quests"]), ("ON", "level", True, None, []))
+        self.farm.report({"account": "901", "event": "char_created", "charName": "One1"}, decide=lambda aid: {})
+        self.farm.report({"account": "901", "event": "heartbeat", "level": 80, "charName": "One1"}, decide=lambda aid: {})
+        cmd = self.fl._decide("901", 1)
+        self.assertEqual((a["state"], cmd["action"], cmd["needCreate"], cmd["charName"]), ("ON", "level", False, "One1"))
+
+    def test_a_new_skill_in_part_keeps_the_same_character(self):
+        self.sync.run_once()
+        a = self.acct("car1@m.com", 901)
+        self.goal(self.LV("perf"))
+        self.fl._decide("901", 1)
+        self.farm.report({"account": "901", "event": "char_created", "charName": "One1"}, decide=lambda aid: {})
+        self.goal(self.LV("speed"))
+        cmd = self.fl._decide("901", 1)
+        self.assertEqual((cmd["needCreate"], cmd["charName"], a["skill"]), (False, "One1", "speed"))
+        self.assertEqual(a["chars"].get("speed", {}).get("name"), "One1")
+
+    def test_an_old_race_car_keeps_its_character_on_screen(self):
+        self.sync.run_once()
+        a = self.acct("car1@m.com", 901, state="ON", skill="safety", charName="Safe1", needCreate=False,
+                      chars={"perf": {"name": "Perf1", "class": "궁수"}, "safety": {"name": "Safe1", "class": "전사"}})
+        self.goal(self.LV("perf"))
+        cmd = self.fl._decide("901", 1)
+        self.assertEqual((cmd["action"], cmd["needCreate"], cmd["charName"], cmd["class"]), ("level", False, "Safe1", "전사"))
+
+    def test_no_character_on_screen_takes_a_made_one(self):
+        self.sync.run_once()
+        a = self.acct("car1@m.com", 901, charName=None, needCreate=True, chars={"speed": {"name": "Speed1", "class": "씨프"}})
+        self.goal(self.LV("perf"))
+        cmd = self.fl._decide("901", 1)
+        self.assertEqual((cmd["needCreate"], cmd["charName"]), (False, "Speed1"))
+
 if __name__ == "__main__":
     unittest.main()
