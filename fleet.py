@@ -64,6 +64,8 @@ LAUNCH_VIA_WEB = True            # first launches are pressed by the Firefox age
 WEB_PX_MAX = 3                   # proxy changes handed to the browser agent per look: a few only, its main job is launching the sessions
 WEB_PX_TRIES = 3                 # a card the agent failed on this many times is left to the tower / to the owner
 WEB_LAUNCH_MAX = 12              # Launch clicks handed to the browser agent per report (all PCs together)
+LAUNCH_AT_ONCE = 5               # 형 (2026-12-12): a LEAGUE (PC) starts at most 5 RACERs at once: a Launch counts until its game reports
+STARTING_MS = 180_000            # ... or for this long after its press (V1's schedule also keeps a LEAGUE's shift starts to 5 per 5 minutes)
 WEB_LAUNCH_PER_PC = 10           # ... and per PC (Violet's launcher queues clicks and starts them one after another). The clicks are
                                  # dealt round the PCs (PC a, PC b, PC c, PC a, ...), so no PC waits for another one to be emptied
 HALT_BANS = 5                    # this many NEW bans within HALT_WINDOW_MS stops everything
@@ -2094,6 +2096,23 @@ class Fleet:
                 return True
         return False
 
+    def _starting(self, pc: int, now: int, run) -> int:
+        """How many RACERs of LEAGUE `pc` were handed to the agent's Launch less than STARTING_MS ago and have not come up yet
+        (no report from their game since, and the site does not show them active)."""
+        n = 0
+        for key, rec in self.f["issued"].items():
+            if not key.startswith("w:") or rec.get("pc") != pc or now - rec.get("t", 0) >= STARTING_MS:
+                continue
+            login = key[2:]
+            a = self._acct(login)
+            res = (self.f["roster"].get(login) or {}).get("webRes") or {}
+            if (a is not None and (a.get("lastSeen") or 0) > rec["t"]) or self._card_name(login) in run:
+                continue
+            if res.get("t", 0) >= rec["t"] and not res.get("ok"):
+                continue                                              # the agent could not press it: nothing is starting
+            n += 1
+        return n
+
     def web_launch(self) -> list:
         """Profiles the browser agent should start by pressing Launch on that computer's page: the scheduled account of each seat,
         not banned, not already running (the site shows "Active on N", or its controller reports), not while another account of
@@ -2113,6 +2132,9 @@ class Fleet:
         for key in keys:
             info, pc, mine = self.f["pcs"][key], int(key), []
             per.append(mine)
+            room = LAUNCH_AT_ONCE - self._starting(pc, now, run)          # RACERs of this LEAGUE still starting from earlier presses
+            if room <= 0:
+                continue
             if not (info.get("web") and now - info["web"] < WEB_ALIVE_MS):
                 continue
             if not LAUNCH_VIA_WEB and info.get("lastSeen") and now - info["lastSeen"] < ALIVE_MS:
@@ -2141,13 +2163,13 @@ class Fleet:
                 if rec and now - rec["t"] < (LAUNCH_RETRY_MS if tries < WEB_TRY_ALERT or self.plan_mode else WEB_RETRY_SLOW_MS):
                     continue
                 mine.append((ent, tries, {"pc": pc, "profile": name, "login": login}))
-                if len(mine) >= WEB_LAUNCH_PER_PC:
+                if len(mine) >= min(WEB_LAUNCH_PER_PC, room):
                     break
         for i in range(WEB_LAUNCH_PER_PC):                        # deal them round the PCs; only what is handed out counts as issued
             for mine in per:
                 if i < len(mine) and len(out) < WEB_LAUNCH_MAX:
                     ent, tries, item = mine[i]
-                    self.f["issued"]["w:" + item["login"]] = {"t": now}
+                    self.f["issued"]["w:" + item["login"]] = {"t": now, "pc": item["pc"]}
                     ent["webTry"] = tries + 1                     # cleared when the site shows it active
                     out.append(item)
         return out
