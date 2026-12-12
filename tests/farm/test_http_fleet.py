@@ -238,7 +238,7 @@ class V1Mode(unittest.TestCase):
 
     def test_own_controls_are_refused_and_the_relay_stays_open(self):
         for path, body in (("/api/fleet/halt", {"action": "halt"}), ("/api/fleet/hold", {"minutes": 60}), ("/api/fleet/mark", {"target": "accounts", "items": [], "bad": True}),
-                           ("/api/fleet/gather", {"action": "on"}), ("/api/fleet/group", {"action": "clear"}), ("/api/fleet/force", {"logins": ["a"]}),
+                           ("/api/fleet/group", {"action": "clear"}), ("/api/fleet/force", {"logins": ["a"]}),
                            ("/api/fleet/import", {"accounts": []}), ("/api/farm/settings", {"targetLevel": 99}), ("/api/farm/account", {"id": "1", "action": "reset"})):
             code, out = self.post(path, body)
             self.assertEqual((code, out.get("error")), (409, "v1_mode"), path)

@@ -295,7 +295,7 @@ class Sim(T):
         e2 = next(s for s in self.fl.agent_view(self.now)["seats"] if s["entry"] == "E2")
         self.assertEqual(e2["spareCar"]["login"], "car6@m.com")
         self.assertTrue(any(b["spare"] for b in e2["plan"]))
-        # 기량 name and 성격 from naming.json (the job name never shows)
+        # 기량 name from naming.json (the job name never shows)
         import json
         with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "naming.json"), encoding="utf-8") as fh:
             naming = json.load(fh)
@@ -303,7 +303,8 @@ class Sim(T):
         self.fl.f["roster"]["car1@m.com"]["profileId"] = 900
         a.update(level=12, state="ON", run={"n": 1, "main": False, "class": "전사"})
         m = next(s for s in self.fl.agent_view(self.now, naming)["seats"] if s["entry"] == "E1")["members"][1]
-        self.assertEqual((m["level"], m["skill"], m["trait"]), (12, "speed", "승부사"))
+        self.assertEqual((m["level"], m["skill"]), (12, "speed"))
+        self.assertNotIn("trait", m)                                     # no RACER 성격 any more (형, 2026-12-12)
         self.assertNotIn("전사", json.dumps(m, ensure_ascii=False))
 
     def test_agent_quick_look_hands_out_due_launches(self):
@@ -529,13 +530,6 @@ class Relay(T):
         fl.f["proxyQ"]["10.0.0.0:80"] = {"t": self.now, "until": self.now + 99 * H, "by": "x", "group": None}
         fl.f["proxyBad"]["10.0.0.0:80"] = {"t": self.now}
         self.assertFalse(fl._px_blocked("10.0.0.0:80"))
-
-    def test_gather_left_on_is_not_sent(self):
-        self.sync.run_once()
-        fl = self.fl
-        fl.f["gather"].update(on=True, channel=3, map=100000000, t=self.now - H)
-        cmd = {"action": "level", "charName": "Abcd"}
-        self.assertIs(fl._gather_cmd("901", cmd, {"ctl": 99, "stage": "FIELD"}), cmd)
 
     def test_no_slot_does_not_end_a_racer(self):
         self.sync.run_once()

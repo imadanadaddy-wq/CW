@@ -143,10 +143,10 @@ class T(unittest.TestCase):
         r.update({"proxy": "1.2.3.4:80", "group": "2-1", "itemsMeso": 10000})
         naming = dict(NAMING, traits={"궁수": "순항파"})
         x = rename(naming, r)
-        self.assertEqual(set(x), {"name", "t", "level", "level_to", "trait", "state", "state_label", "activity", "activity_label", "stage",
+        self.assertEqual(set(x), {"name", "t", "level", "level_to", "state", "state_label", "activity", "activity_label", "stage",
                                   "stage_label", "run", "run_main", "runs", "missions", "league_no", "points", "component", "entry", "x"})
-        self.assertEqual((x["missions"], x["league_no"], x["entry"], x["component"], x["points"], x["activity"], x["trait"]),
-                         (2, 2, "2-1", "1.2.3.4:80", 3, "running", "순항파"))
+        self.assertEqual((x["missions"], x["league_no"], x["entry"], x["component"], x["points"], x["activity"]),
+                         (2, 2, "2-1", "1.2.3.4:80", 3, "running"))
         text = json.dumps(x, ensure_ascii=False)
         for word in ("숲", "궁수", "전사", "meso", "quest", "proxy", "worker", "leveling"):
             self.assertNotIn(word, text)
@@ -169,27 +169,21 @@ class T(unittest.TestCase):
         self.assertEqual(rename(NAMING, dict(r, state="ERROR"))["state_label"], "ERROR")     # not in the table: kept
         self.assertEqual(rename(NAMING, dict(r, state="BANNED"))["state_label"], "고장")      # but never a ban word
 
-    def test_trait_from_job_profile(self):
-        naming = dict(NAMING, traits={"_help": "x", "전사": "승부사", "궁수": "순항파"})
-        st = {"accounts": {"7": {"name": "acc7", "level": 9, "state": "ON", "activity": "leveling", "class": "궁수",
-              "run": {"n": 1, "main": False, "class": "전사"}, "quests": {}}}}
-        r = row_for(st, 7, {}, "login7", 2)
-        x = rename(naming, r)
-        self.assertEqual((x["level_to"], x["trait"]), ("speed", "승부사"))          # the run's job, as a personality
-        self.assertNotIn("전사", json.dumps(x, ensure_ascii=False))                 # the job name never reaches V1
-        self.assertIsNone(rename(naming, dict(r, cls="씨프"))["trait"])            # not in the table: nothing
-        self.assertIsNone(rename(naming, dict(r, cls="_help"))["trait"])
-        self.assertIsNone(rename(NAMING, r)["trait"])                             # no table: nothing
-        st["accounts"]["7"]["run"] = None
-        self.assertEqual(rename(naming, row_for(st, 7, {}, "login7", 2))["trait"], "순항파")
+    def test_no_personality_and_no_job_reach_v1(self):
+        """형 (2026-12-12): no RACER 성격 any more; the job name never reaches V1 either."""
+        st = {"accounts": {"7": {"name": "acc7", "level": 9, "state": "ON", "activity": "leveling", "class": "씨프",
+              "run": {"n": 1, "main": False, "class": "씨프"}, "quests": {}}}}
+        x = rename(dict(NAMING, traits={"씨프": "몽상가"}), row_for(st, 7, {}, "login7", 2))
+        self.assertNotIn("trait", x)
+        self.assertNotIn("씨프", json.dumps(x, ensure_ascii=False))
 
     def test_run_end_level_goes_to_its_skill(self):
         import time as _t
         now = int(_t.time() * 1000)
         st = {"accounts": {"7": {"name": "acc7", "level": None, "state": "ON", "activity": "idle", "class": "궁수", "runs": 1,
               "run": {"n": 2, "main": False, "class": "궁수"}, "lastRun": {"n": 1, "main": False, "class": "전사", "doneAt": now}, "quests": {}}}}
-        x = rename(dict(NAMING, traits={"전사": "승부사"}), row_for(st, 7, {"level": 22}, "login7", 2))
-        self.assertEqual((x["level"], x["level_to"], x["trait"]), (22, "speed", "승부사"))
+        x = rename(NAMING, row_for(st, 7, {"level": 22}, "login7", 2))
+        self.assertEqual((x["level"], x["level_to"]), (22, "speed"))
         st["accounts"]["7"]["lastRun"]["doneAt"] = now - 60_000                     # later reports: the new run has no level yet
         self.assertIsNone(rename(NAMING, row_for(st, 7, {"level": 22}, "login7", 2))["level"])
 

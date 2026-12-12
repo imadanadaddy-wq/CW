@@ -148,20 +148,11 @@ def level_to(naming: dict, row: dict) -> str:
     return out if out in SKILLS else "perf"
 
 
-def trait(naming: dict, cls) -> str | None:
-    """The RACER personality V1 gets for the 기량 being leveled: naming.json "traits" maps the hub's job profile to it. The job
-    name itself never leaves the hub; a job missing from the table sends nothing. (owner, 2026-12-08)"""
-    table = naming.get("traits") if isinstance(naming.get("traits"), dict) else {}
-    out = table.get(cls) if isinstance(cls, str) and not cls.startswith("_") else None
-    return out[:20] if isinstance(out, str) and out and not BAN_WORD.search(out) else None
-
-
 def rename(naming: dict, row: dict) -> dict:
     """A row from row_for, renamed with naming.json, in the shape V1 stores (snake_case, *_label, level_to)."""
     return {
         "name": row["name"], "t": row.get("t"),
         "level": row.get("level"), "level_to": level_to(naming, row) if row.get("level") is not None else None,
-        "trait": trait(naming, row.get("cls")) if row.get("level") is not None else None,
         "state": code(naming, row.get("state")), "state_label": _label(naming, "states", row.get("state")),
         "activity": ACTIVITY.get(row.get("activity"), row.get("activity")), "activity_label": _label(naming, "activity", row.get("activity")),
         "stage": row.get("stage"), "stage_label": _label(naming, "stages", row.get("stage")),
@@ -196,7 +187,7 @@ def row_for(farm_state: dict, account_id, body: dict, login: str | None = None, 
             "runMain": bool(run.get("main")) if run else False,
             "runs": a.get("runs") or 0,              # runs finished in this cycle
             "skill": a.get("skill") if a.get("goal") else None,   # V1 mode: V1's own 기량 name for the one being leveled
-            "cls": (run.get("class") if run else None) or a.get("class"),   # job profile: hub only, sent as a trait
+            "cls": (run.get("class") if run else None) or a.get("class"),   # job profile: hub only, never sent to V1
             "quests": sum(1 for v in quests.values() if v == 2),
             "meso": row["meso"] if row["meso"] is not None else _num(a.get("meso")),
         })
