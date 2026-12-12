@@ -196,7 +196,7 @@ def row_for(farm_state: dict, account_id, body: dict, login: str | None = None, 
         if (row["level"] is None and last.get("doneAt") and abs(row["t"] - int(last["doneAt"])) < 5000
                 and _num(body.get("level")) is not None):
             # the report that finished a 21 run: the farm already cleared the level (and may have started the next run), but this level is that
-            # run's last one and belongs to its 기량 (found by sim/run_sim.py: the target level never reached V1)
+            # run's last one and belongs to its 기량 (found by the old sim, legacy/race-2026-12-12/sim/run_sim.py: the target level never reached V1)
             row.update(level=_num(body.get("level")), run=last.get("n"), runMain=bool(last.get("main")), cls=last.get("class"))
     elif isinstance(body.get("level"), (int, float)):
         row["level"] = _num(body.get("level"))
