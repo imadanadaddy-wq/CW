@@ -1,6 +1,6 @@
 plugin = {
     name = "Farm Tower",
-    version = "0.11.0",
+    version = "0.11.1",
     author = "VXNQR",
     description = "Control tower: reads / edits Violet profiles for the dashboard and launches the shifts. It never follows close / switch / level commands.",
     load = true,
@@ -293,12 +293,15 @@ local function queue_op(op)
         end
         return
     end
-    if op.op == "update" then          -- the dashboard changes an existing profile: name / proxy / settings profile (no secrets in it)
+    if op.op == "update" then          -- the dashboard changes an existing profile: name / proxy / settings profile, and for V1 cards the CAR's e-mail + password
         if type(op.id) ~= "number" or type(op.profile) ~= "number" or type(op.expect) ~= "string" then return end
         local ch, n = {}, 0
         if type(op.name) == "string" then ch.name = op.name; n = n + 1 end
         if type(op.proxyId) == "number" then ch.proxy_id = op.proxyId; n = n + 1 end
         if type(op.settingsId) == "number" then ch.settings_profile_id = op.settingsId; n = n + 1 end
+        if type(op.email) == "string" and type(op.password) == "string" and op.email ~= "" and op.password ~= "" then
+            ch.email, ch.password = op.email, op.password; n = n + 1     -- V1 cards: this CAR's login goes on the bank-made card (never logged)
+        end
         if n == 0 then return end
         if st.op_cur and st.op_cur.op == "update" and st.op_cur.profile == op.profile then return end
         for _, q in ipairs(st.ops) do
@@ -2068,6 +2071,10 @@ local function run_ops()
         if want.proxy_id ~= nil and (prof.proxy_id or 0) ~= want.proxy_id then ch.proxy_id = want.proxy_id; n = n + 1 end
         if want.settings_profile_id ~= nil and (prof.settings_profile_id or 0) ~= want.settings_profile_id then
             ch.settings_profile_id = want.settings_profile_id; n = n + 1
+        end
+        if want.email ~= nil and want.password ~= nil then              -- not readable back: always sent, then forgotten here
+            ch.email, ch.password = want.email, want.password; n = n + 1
+            want.email, want.password = nil, nil
         end
         if n == 0 then return finish_op(true) end                                    -- everything asked is already in place: nothing is sent
         local req, why = core.game_profiles.update(o.profile, ch)                    -- only the fields that differ

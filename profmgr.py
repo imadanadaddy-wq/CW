@@ -238,6 +238,8 @@ class ProfileManager:
             todo["proxyId"] = int(want["proxyId"])
         if "settingsId" in want and int(want["settingsId"]) != int(prof.get("settingsId") or 0):
             todo["settingsId"] = int(want["settingsId"])
+        if want.get("cred"):
+            todo["cred"] = want["cred"]                  # V1 cards (fleet._v1_cards): this CAR's e-mail + password go on the card (never readable back)
         if "proxyId" in todo:
             g = self._group_of(login)
             x = next((x for x in self.fl.f["proxies"] if x["id"] == todo["proxyId"]), None)
@@ -538,7 +540,7 @@ class ProfileManager:
             if row["st"] == "sent" and now - row["t"] > OP_WAIT_MS:
                 row.update(st="verify", ok=False, err="timeout", tr=now)     # never sent again by itself: the next list decides
 
-    def ops(self, now: int, room: int = BURST) -> list:
+    def ops(self, now: int, room: int = BURST, trusted: bool = True) -> list:
         """`update` ops for one controller answer: at most BURST at once, then one per OP_GAP_MS, never for a running profile."""
         self._expire(now)
         out = []
@@ -573,6 +575,11 @@ class ProfileManager:
                 self.queue.pop(0)
                 row.update(st="failed", err="name_taken")        # somebody took the name since the preview
                 continue
+            cred = None
+            if todo.get("cred"):
+                cred = self.fl.sec.account_credentials(todo["cred"]) if (trusted and self.fl.sec) else None
+                if not cred or not cred.get("pw"):
+                    break                                # a password only goes to a trusted controller: wait for one
             if sum(1 for r in self.rows.values() if r["st"] == "sent") >= MAX_OUT or not self._take(now):
                 break
             self.queue.pop(0)
@@ -587,6 +594,8 @@ class ProfileManager:
                 op["proxyId"] = todo["proxyId"]
             if "settingsId" in todo:
                 op["settingsId"] = todo["settingsId"]
+            if cred:
+                op["email"], op["password"] = todo["cred"], cred["pw"]
             out.append(op)
         return out
 

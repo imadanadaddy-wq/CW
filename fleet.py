@@ -26,7 +26,7 @@ import secrets
 import time
 from functools import lru_cache
 
-from profmgr import ProfileManager
+from profmgr import ProfileManager, is_masked
 from holdings import Holdings
 
 HOUR = 3_600_000
@@ -2644,8 +2644,8 @@ class Fleet:
         if show:
             out["waiting"] = show
         vc = self.f.get("v1cards")
-        if vc and (vc.get("queued") or vc.get("busy") or vc.get("noCard") or vc.get("ambiguous") or vc.get("noComponents") or vc.get("skip")):
-            out["cards"] = {k: vc[k] for k in ("cars", "ok", "queued", "busy", "noCard", "ambiguous", "noComponents", "skip") if vc.get(k)}
+        if vc and vc.get("cars") and (vc.get("named") != vc.get("cars") or vc.get("px") or vc.get("noComponents")):
+            out["cards"] = {k: vc[k] for k in ("cars", "named", "naming", "noCard", "noSecret", "px", "noComponents", "free") if vc.get(k)}
         return "status: " + json.dumps(out, ensure_ascii=False, sort_keys=True)
 
     def _fast_view(self, key: str, now: int):
@@ -4015,55 +4015,92 @@ class Fleet:
         return {"action": "idle", "reason": "keeper"}
 
     def _v1_cards(self, now: int) -> dict | None:
-        """V1 mode (형, 2026-12-12): the cards made on the Violet site from the account bank (Bulk From Bank) take V1's names and
-        COMPONENTS. Every CAR of a V1 ENTRY (A/B/C and its SPARE) whose card was found (_match: its masked e-mail fits this CAR
-        alone) gets its card renamed to V1's RACER code (1-2-A, 1-2-S) and the ENTRY's COMPONENTS put on it, when Violet already
-        has that proxy. Only updates go out (1 a second, the 기존 프로필 관리 queue); a create is never made here. Looked at every 30 s.
-        A card that cannot be changed is left alone and counted (f["v1cards"]), never guessed."""
+        """V1 mode (형, 2026-12-12): the cards are made on the Violet site from the account bank (Bulk From Bank). Their masked
+        e-mails (KINTAX05-...@yahoo.com -> "KI***@yahoo.com") cannot tell whose card is whose, so the cards are given out in
+        order: going down the tower's list (Violet's order), each card that still shows a masked e-mail becomes the next V1
+        RACER code without a card (1-1-A, 1-1-B, 1-1-C, 1-1-S, 1-2-A ...): its name is set to that code and that CAR's own
+        e-mail and password are put on it (형 chose this: the card then IS that CAR, 고장 and 점수 go to the right CAR).
+        Only when no name is waiting any more, each card gets its ENTRY's COMPONENTS (when Violet already has that proxy).
+        Updates only (the 기존 프로필 관리 queue, 1 a second); a create is never made here. Looked at every 30 s."""
         if not self.plan_mode or not self.f["groups"]:
             return None
         last = self.f.get("v1cards") or {}
         if now - int(last.get("t") or 0) < V1_CARDS_EVERY_MS:
             return last
-        profs = {p["id"]: p for p in self.f["profiles"]}
-        vpx = {f"{x['ip']}:{x['port']}": x["id"] for x in self.f["proxies"] if not x.get("managed")}
-        out = {"t": now, "cars": 0, "ok": 0, "queued": 0, "busy": 0, "noCard": 0, "ambiguous": 0, "noComponents": 0, "skip": {}}
-        for g in self.f["groups"]:
-            for login in self._gmembers(g):
-                ent = self.f["roster"].get(login)
-                if not ent:
+        roster, pm = self.f["roster"], self.pm
+        tp = set(self.f["towerPids"])
+        slots = []
+        for g in sorted(self.f["groups"], key=lambda g: (g["bundle"], g["n"])):
+            for i, login in enumerate(g["accounts"]):
+                slots.append((f"{self._gname(g)}-{chr(65 + i)}", login, g))
+            if g.get("spare") and g["spare"] not in g["accounts"]:
+                slots.append((f"{self._gname(g)}-S", g["spare"], g))
+        cards = [p for p in self.f["profiles"] if p["id"] not in tp and p.get("game", "classic") == "classic"]
+        by_name = {}
+        for p in cards:
+            by_name.setdefault(p["name"].lower(), p)
+        active = {pid: row for pid, row in pm.rows.items() if row["st"] in ("queued", "sent", "verify")}
+        pending = {str(row["set"]["name"]).lower(): pid for pid, row in active.items() if row["set"].get("name")}
+        free = [p for p in cards if is_masked(p["name"]) and p["id"] not in active and not p.get("running")]
+        out = {"t": now, "cars": 0, "named": 0, "naming": 0, "sent": 0, "noCard": 0, "noSecret": 0, "ok": 0, "px": 0,
+               "noComponents": 0, "free": 0}
+        for code, login, g in slots:
+            ent = roster.get(login)
+            if not ent:
+                continue
+            out["cars"] += 1
+            prof = by_name.get(code.lower())
+            if prof is not None:
+                out["named"] += 1
+                if ent.get("profileId") != prof["id"]:
+                    self._v1_link(login, prof["id"], code)
+                continue
+            if code.lower() in pending:
+                out["naming"] += 1
+                continue
+            cred = self.sec.account_credentials(login) if self.sec else None
+            if not cred or not cred.get("pw"):
+                out["noSecret"] += 1                             # V1 sent no password for this CAR: its card is not touched
+                continue
+            if not free:
+                out["noCard"] += 1
+                continue
+            card = free.pop(0)
+            self._v1_link(login, card["id"], code)
+            pm.before.setdefault(card["id"], {"name": card["name"], "unnamed": True, "proxyId": card.get("proxyId"),
+                                               "settingsId": card.get("settingsId")})
+            pm._enqueue(card, {"name": code, "cred": login}, None)
+            out["naming"] += 1
+            out["sent"] += 1
+        out["free"] = len(free)
+        if not out["naming"]:                                    # 형: names first, every one of them; then the COMPONENTS
+            vpx = {f"{x['ip']}:{x['port']}": x["id"] for x in self.f["proxies"] if not x.get("managed")}
+            for code, login, g in slots:
+                prof = by_name.get(code.lower())
+                if prof is None or prof["id"] in active:
                     continue
-                out["cars"] += 1
-                prof = profs.get(ent.get("profileId"))
-                if prof is None:
-                    out["ambiguous" if ent.get("match") == "ambiguous" else "noCard"] += 1
-                    continue
-                row = self.pm.rows.get(prof["id"])
-                if row and row["st"] in ("queued", "sent", "verify"):
-                    out["busy"] += 1
-                    continue
-                code, body = self._v1_code(login), {"ids": [prof["id"]]}
-                if code and prof["name"] != code:
-                    body["name"] = {"each": {str(prof["id"]): code}}
                 want = vpx.get(g.get("proxy") or "")
                 if g.get("proxy") and want is None:
                     out["noComponents"] += 1
                 elif want is not None and prof.get("proxyId") != want:
-                    body["proxy"] = {"mode": "one", "id": want}
-                if len(body) == 1:
-                    out["ok"] += 1
-                    continue
-                r = self.pm.apply(body, now, quiet=True)
-                if r.get("ok") and r.get("queued"):
-                    out["queued"] += 1
+                    pm._enqueue(prof, {"proxyId": want}, None)
+                    out["px"] += 1
                 else:
-                    why = (r.get("errors") or [{}])[0].get("code") or next((x.get("skip") for x in r.get("rows") or [] if x.get("skip")), None) or "same"
-                    out["skip"][why] = out["skip"].get(why, 0) + 1
+                    out["ok"] += 1
         self.f["v1cards"] = out
-        if out["queued"]:
-            self._audit(f"V1 카드 이름·COMPONENTS 붙이기: {out['queued']}개 보냄 (끝남 {out['ok']} · 카드 못 찾음 {out['noCard']} · "
-                        f"이메일이 겹쳐 못 정함 {out['ambiguous']} · Violet에 없는 COMPONENTS {out['noComponents']})")
+        if out["sent"] or out["px"]:
+            self._audit(f"V1 카드: 이름 붙이기 {out['sent']}개 · COMPONENTS {out['px']}개 보냄 (이름 끝 {out['named']}/{out['cars']} · "
+                        f"남은 카드 없음 {out['noCard']} · 비밀번호 없음 {out['noSecret']} · Violet에 없는 COMPONENTS {out['noComponents']})")
         return out
+
+    def _v1_link(self, login: str, pid: int, code: str) -> None:
+        """This CAR's card is card `pid` (named `code`): no other CAR keeps a link to it."""
+        for l, e in self.f["roster"].items():
+            if l != login and e.get("profileId") == pid:
+                e["profileId"], e["match"] = None, "none"
+        ent = self.f["roster"][login]
+        ent.update(profileId=pid, match="ok", profName=code)
+        ent.pop("webName", None)
 
     def _proxy_for(self, ent: dict, pid: int):
         label = ent.get("proxy")
@@ -4110,7 +4147,7 @@ class Fleet:
             ops.extend(self._delete_ops(pc) or ((self._proxy_ops(pc) or self._create_ops(pc)) if trusted else []))
         if ctl and len(ops) < MAX_OPS:                  # 기존 프로필 관리: only to a controller that knows the `update` op
             self._v1_cards(now)
-            ops.extend(self.pm.ops(now, MAX_OPS - len(ops)))
+            ops.extend(self.pm.ops(now, MAX_OPS - len(ops), trusted))
         return ops
 
     # -------- dashboard
