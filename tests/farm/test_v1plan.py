@@ -837,5 +837,47 @@ class Leveling(Stage):
         cmd = self.fl._decide("901", 1)
         self.assertEqual((cmd["needCreate"], cmd["charName"]), (False, "Speed1"))
 
+
+class BankCards(T):
+    """형 (2026-12-12): the cards are made on the Violet site from the account bank (masked e-mail names); the tower only renames
+    them to V1's RACER code and puts the ENTRY's COMPONENTS on them, with updates (1 a second), never a create."""
+
+    def hello(self, profiles, proxies):
+        return self.fl.hello({"pc": 1, "ctl": 11, "role": "tower", "profiles": profiles, "proxies": proxies})
+
+    def test_bank_cards_get_v1_names_and_components(self):
+        self.data["entries"][1]["spare"] = "car6@m.com"
+        self.sync.run_once()
+        fl, t = self.fl, [self.now]
+        fl._now = lambda: t[0]
+        cards = [{"id": 100 + i, "name": f"car{i}@m.com", "game": "classic", "running": False} for i in range(7)]
+        cards[5]["name"] = "ca***@m.com"                  # a masked e-mail: the only CAR left without a card that it fits
+        cards.append({"id": 107, "name": "zz***@q.com", "game": "classic", "running": False})   # fits no CAR: left alone
+        proxies = [{"id": 1, "name": "a", "ip": "10.0.0.0", "port": 80}]          # ENTRY E2's 10.0.0.1 is not in Violet
+        first = self.hello(cards, proxies).get("ops") or []
+        self.assertEqual(fl.f["roster"]["car0@m.com"]["profileId"], 100)
+        self.assertEqual(fl.f["roster"]["car5@m.com"].get("profileId"), 105)
+        v = fl.f["v1cards"]
+        self.assertEqual((v["cars"], v["queued"], v["noComponents"], v["ambiguous"] + v["noCard"]), (7, 7, 4, 0))   # E2's 4 CARs: name only
+        ops = []
+        for k in range(30):
+            got = first if k == 0 else fl._ops(1, ctl=True)
+            ops += [o for o in got if o["op"] == "update"]
+            for o in got:
+                if o["op"] == "update":
+                    fl.report({"pc": 1, "event": "op_result", "op": "update", "id": o["id"], "profile": o["profile"], "ok": True})
+            t[0] += 2000
+        self.assertFalse([o for o in fl._ops(1, ctl=True) if o["op"] in ("create", "proxy")])
+        by = {o["profile"]: o for o in ops}
+        self.assertEqual((by[100]["name"], by[100]["proxyId"]), ("1-1-A", 1))
+        self.assertEqual((by[101]["name"], by[102]["name"]), ("1-1-B", "1-1-C"))
+        self.assertEqual((by[103]["name"], by[104]["name"], by[106]["name"]), ("1-2-A", "1-2-B", "1-2-S"))
+        self.assertNotIn("proxyId", by[103])               # its COMPONENTS is not in Violet yet: name only, counted
+        self.assertEqual(by[105]["name"], "1-2-C")
+        self.assertNotIn(107, by)
+        fl.f["roster"]["car2@m.com"].update(profileId=None, match="ambiguous")
+        t[0] += 60_000
+        self.assertEqual(fl._v1_cards(t[0])["ambiguous"], 1)
+
 if __name__ == "__main__":
     unittest.main()
