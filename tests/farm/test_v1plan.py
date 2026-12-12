@@ -242,7 +242,8 @@ class Sim(T):
         self.assertEqual(self.fl._v1_free("car1@m.com", self.now), 0)
 
     def test_force_is_v1s_own_business(self):
-        """단계 바꾸기 changes V1's own numbers; the hub runs no action for it and only follows the stage V1 sends."""
+        """단계 바꾸기 changes V1's own numbers; the hub runs no action for it and only follows the stage V1 sends. (V1 sends no force
+        at all any more, H1 #52: one left in old data changes nothing either.)"""
         self.sync.run_once()
         self.data["cars"][0]["force"] = {"id": "x1", "to": "FINAL DAY", "at": self.iso(self.now)}
         self.fl.f["profiles"] = [{"id": 900, "name": "car0@m.com", "running": False, "proxyId": None}]
@@ -614,32 +615,18 @@ class Stage(Relay):
         cmd = fl._decide("901", 1)                                       # a job only the record had: its leveling profile is used
         self.assertEqual((cmd["needCreate"], cmd["charName"], "class" in cmd), (False, "Safe1", False))
 
-    def test_newbie_from_simulation_is_a_new_slot(self):
-        """V1 SIMULATION NEWBIE (새 슬롯): V1 sets its numbers back; the hub forgets the 기량 it knew (once per command)."""
+    def test_a_newbie_force_left_in_v1_data_changes_nothing(self):
+        """V1's SIMULATION 새 슬롯 is gone (형 2026-12-13, H1 #52): a NEWBIE force still in old V1 data is not run; the CAR keeps its
+        character and the hub only follows V1's goal."""
         from datetime import datetime, timezone
         self.sync.run_once()
-        fl = self.fl
         a = self.acct("car1@m.com", 901, state="ON", charName="Speed1", needCreate=False, skill="speed",
-                      chars={"perf": {"name": "Perf1", "class": "전사"}, "speed": {"name": "Speed1", "class": "궁수"}})
-        self.goal(WEEK("speed"))
+                      chars={"speed": {"name": "Speed1", "class": "씨프"}})
         iso = lambda ms: datetime.fromtimestamp(ms / 1000, timezone.utc).isoformat().replace("+00:00", "Z")
         self.data["cars"][1]["force"] = {"id": "f1", "to": "NEWBIE", "at": iso(self.now)}
-        self.goal(NEWBIE)
-        self.assertEqual((a["chars"], a["charName"]), ({}, None))
-        cmd = fl._decide("901", 1)
-        self.assertEqual((cmd["action"], cmd["needCreate"], cmd["target"]), ("level", True, 15))
-        self.assertEqual((a["state"], a["skill"]), ("NEW", "perf"))
-        self.farm.report({"account": "901", "event": "char_created", "charName": "Perf2"}, decide=lambda aid: {})
-        self.data["cars"][1]["perf"] = 2
-        self.sync.run_once()                                             # the same command again: done once only
-        self.assertEqual((a["charName"], a["chars"]["perf"]["name"]), ("Perf2", "Perf2"))
-        self.farm.report({"account": "901", "event": "heartbeat", "level": 22, "charName": "Speed1"}, decide=lambda aid: {})
-        self.assertNotEqual(a["level"], 22)                              # the old 기량 still on the field brings no level back
-        b = self.acct("car0@m.com", 900, charName="Old", needCreate=False, chars={"perf": {"name": "Old", "class": None}})
-        self.data["cars"][0]["force"] = {"id": "f0", "to": "NEWBIE", "at": iso(self.now - 11 * 60_000)}
-        self.sync.run_once()                                             # an old command (a hub that starts later): not run
-        self.assertEqual(b["charName"], "Old")
-        self.assertEqual(fl.f["v1force"]["car0@m.com"]["err"], "old")
+        self.goal(WEEK("speed"))
+        self.assertEqual((a["charName"], a["chars"]["speed"]["name"], a["needCreate"]), ("Speed1", "Speed1", False))
+        self.assertNotIn("v1force", self.fl.f)
 
     def test_an_empty_account_makes_its_skill_new(self):
         """At character select with no command, the worker says the account has no character at all (count 0). Once it stayed so

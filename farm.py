@@ -337,20 +337,6 @@ class FarmStore:
             a["run"] = run
         return True
 
-    def new_slot(self, a: dict) -> None:
-        """V1 SIMULATION "NEWBIE" (새 슬롯): V1 set this CAR back to the start (every 기량 1, no 성격). The 기량 the hub knew are
-        forgotten so the first one is made new; the old ones would bring their levels back to V1 and undo it. The characters
-        themselves stay in the game (the owner deletes them there when he wants the room)."""
-        if a.get("statKind"):
-            self._stat_end(a, a["statKind"], {})
-        if a.get("nameRes"):
-            self._name_release(a)
-        a.update(chars={}, charName=None, needCreate=True, level=None, quests={}, skill=None, goal=None, v1sig=None, run=None, runs=0,
-                 runDone=False, lastRun=None, mainChar=None, mainClass=None, mainDone=False, activity="idle", fails=0, note="",
-                 waitSince=None, waitUntil=None, restDone=False, restUntil=None, zeroSince=None)
-        a["class"] = None
-        self._log("info", "V1 SIMULATION: 새 슬롯 (기량을 처음부터 새로 만들어요)", a["id"])
-
     def _sweep_timers(self) -> bool:
         if getattr(self, "v1", False):
             return False                                   # V1 mode: V1 counts the 72 hours
