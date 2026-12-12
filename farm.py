@@ -260,7 +260,8 @@ class FarmStore:
 
     # -------- V1 모드: the hub counts no stage of its own (owner, 2026-12-09). V1 says for each CAR which stage it is in, which 기량 to
     # level, to which level and how many 임무 to check (goal); the hub only turns that into its own words and the task for the game.
-    V1_STATE = {"NEWBIE": "NEW", "READY": "WAIT", "CHALLENGE WEEK": "ON", "FINAL DAY": "COMPLETE"}
+    V1_STATE = {"NEWBIE": "NEW", "READY": "WAIT", "CHALLENGE WEEK": "ON", "FINAL DAY": "COMPLETE",
+                "LEVELING": "ON"}   # V1 레벨링 모델 (H1 #27, 2026-12-12): no stages, every CAR keeps leveling one character, no target
     V1_RUN_NO = {"speed": 1, "safety": 2, "perf": 3}          # only a number for the old run display; the 기량 itself comes from V1
 
     def _v1_skill_now(self, a: dict) -> str:
@@ -289,6 +290,20 @@ class FarmStore:
             a["needCreate"] = False
         if a.get("mainChar") and "perf" not in chars:
             chars["perf"] = {"name": a["mainChar"], "class": a.get("mainClass") or a.get("class")}
+        if goal.get("stage") == "LEVELING" and skill:
+            # 1캐릭 육성 (owner, 2026-12-12): a CAR has ONE character and keeps it. The character it plays now (or, with none on
+            # screen, the one already made for V1's 기량, else any one it made) is filed under V1's 기량, so a new choice in
+            # PART relabels it instead of making a second character from level 1. Only a CAR with no character makes one.
+            keep = chars.get(cur) if a.get("charName") else (chars.get(skill) or chars.get("perf") or next(iter(chars.values()), None))
+            if keep and keep.get("name"):
+                chars[skill] = dict(keep)
+                if cur != skill:
+                    chars.pop(cur, None)
+                a["skill"] = skill
+                if not a.get("charName"):
+                    a.update(charName=keep["name"], needCreate=False, level=None, quests={})
+                    a["class"] = keep.get("class") or a.get("class")
+                cur = skill
         level = goal.get("level") if isinstance(goal.get("level"), (int, float)) else None
         quests = [int(q) for q in self.s["settings"].get("runQuests") or []] if goal.get("missions") else []
         sig = [state, skill, level, quests]

@@ -9,12 +9,12 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "farm_controller.lua")
 ROLE_BLOCK = re.compile(r'local ROLE          = "worker".*?Set "tower" on the tower\'s script only\.\n', re.S)
 NAMES = {
-    "worker": ("Farm Worker", "Farm session: creates the character, levels, reports to the dashboard, follows its commands (gather, close, switch)."),
-    "tower": ("Farm Tower", "Control tower: reads / edits Violet profiles for the dashboard, reports its position. It never follows close / switch / level commands."),
+    "worker": ("Farm Worker", "Farm session (1 CAR = 1 character, 3 shifts): creates its one character, keeps leveling it, reports to the dashboard, closes when its shift ends."),
+    "tower": ("Farm Tower", "Control tower: reads / edits Violet profiles for the dashboard and launches the shifts. It never follows close / switch / level commands."),
 }
 ROLE_LINE = {
-    "worker": 'local ROLE          = "worker"                            -- FIXED in this file: a farm session. Follows the server\'s commands (level, gather, finish ...).\n',
-    "tower": 'local ROLE          = "tower"                             -- FIXED in this file: the control tower. It NEVER follows finish / switch / level / rest / gather commands, so the server cannot close it.\n',
+    "worker": 'local ROLE          = "worker"                            -- FIXED in this file: a farm session. Follows the server\'s commands (level, rest, finish).\n',
+    "tower": 'local ROLE          = "tower"                             -- FIXED in this file: the control tower. It NEVER follows finish / switch / level / rest commands, so the server cannot close it.\n',
 }
 
 

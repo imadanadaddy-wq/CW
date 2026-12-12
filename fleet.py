@@ -621,6 +621,11 @@ class Fleet:
             return fe["login"] if fe and self._fill_ok(fe["login"], now, key, keep=True) else None
         return self._filler(slot, key, now)
 
+    @staticmethod
+    def _on_label(a: dict) -> str:
+        """V1's word for the hub's ON: LEVELING in the leveling model (H1 #27), CHALLENGE WEEK in the old race model."""
+        return "LEVELING" if (a.get("goal") or {}).get("stage") == "LEVELING" else "CHALLENGE WEEK"
+
     def _ctl_alive(self, login: str, now: int) -> bool:
         a = self._acct(login)
         return bool(a and a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS) or self._web_running(login, now)
@@ -2601,7 +2606,7 @@ class Fleet:
         if told:                                                                    # what the hub told it last, and why
             text += f" · 허브: {told['why']}"
         elif not ok and not (a.get("state") == "WAIT" and a.get("charName")):     # the hub has nothing for it: say why
-            st = {"NEW": "NEWBIE", "WAIT": "READY", "ON": "CHALLENGE WEEK", "COMPLETE": "FINAL DAY", "ERROR": "PIT STOP", "BANNED": "고장"}
+            st = {"NEW": "NEWBIE", "WAIT": "READY", "ON": self._on_label(a), "COMPLETE": "FINAL DAY", "ERROR": "PIT STOP", "BANNED": "고장"}
             text += f" · 허브: {st.get(a.get('state'), a.get('state'))}" + (" 끝남" if a.get("runDone") else "") + ("" if a.get("enabled", True) else " 꺼짐")
         name = a.get("name")
         ev = next((e for e in reversed(self.farm.s.get("events") or []) if e.get("account") == name and name), None)
@@ -3946,7 +3951,7 @@ class Fleet:
                 a.update(activity="resting", restUntil=end, restMinutes=round((end - now) / 60_000))
             return farm._rest_cmd(a)
         key = (aid, "nothing")
-        st = {"NEW": "NEWBIE", "WAIT": "READY", "ON": "CHALLENGE WEEK", "COMPLETE": "FINAL DAY"}.get(a["state"], a["state"])
+        st = {"NEW": "NEWBIE", "WAIT": "READY", "ON": self._on_label(a), "COMPLETE": "FINAL DAY"}.get(a["state"], a["state"])
         why = f"{st}{' · 끝난 기량' if a.get('runDone') else ''}{' · 기량 없음' if not a.get('charName') else ''}"
         if now - self._leave_logged.get(key, -10 ** 15) >= 10 * 60_000:
             self._leave_logged[key] = now
