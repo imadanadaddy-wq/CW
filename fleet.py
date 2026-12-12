@@ -64,6 +64,7 @@ LAUNCH_VIA_WEB = True            # first launches are pressed by the Firefox age
 WEB_PX_MAX = 3                   # proxy changes handed to the browser agent per look: a few only, its main job is launching the sessions
 WEB_PX_TRIES = 3                 # a card the agent failed on this many times is left to the tower / to the owner
 WEB_LAUNCH_MAX = 12              # Launch clicks handed to the browser agent per report (all PCs together)
+V1_SETTINGS = "씨프"               # 형 (2026-12-12): the one settings profile every V1 card gets (no profile switching in the game)
 LAUNCH_AT_ONCE = 5               # 형 (2026-12-12): a LEAGUE (PC) starts at most 5 RACERs at once: a Launch counts until its game reports
 STARTING_MS = 180_000            # ... or for this long after its press (V1's schedule also keeps a LEAGUE's shift starts to 5 per 5 minutes)
 WEB_LAUNCH_PER_PC = 10           # ... and per PC (Violet's launcher queues clicks and starts them one after another). The clicks are
@@ -3748,6 +3749,7 @@ class Fleet:
         active = {pid: row for pid, row in pm.rows.items() if row["st"] in ("queued", "sent", "verify")}
         pending = {str(row["set"]["name"]).lower(): pid for pid, row in active.items() if row["set"].get("name")}
         free = [p for p in cards if is_masked(p["name"]) and p["id"] not in active and not p.get("running")]
+        thief = next((x["id"] for x in self.f.get("settingsList") or [] if x.get("name") == V1_SETTINGS), None)
         out = {"t": now, "cars": 0, "named": 0, "naming": 0, "sent": 0, "noCard": 0, "noSecret": 0, "ok": 0, "px": 0,
                "noComponents": 0, "free": 0}
         for code, login, g in slots:
@@ -3775,7 +3777,10 @@ class Fleet:
             self._v1_link(login, card["id"], code)
             pm.before.setdefault(card["id"], {"name": card["name"], "unnamed": True, "proxyId": card.get("proxyId"),
                                                "settingsId": card.get("settingsId")})
-            pm._enqueue(card, {"name": code, "cred": login}, None)
+            want = {"name": code, "cred": login}
+            if thief is not None and card.get("settingsId") != thief:
+                want["settingsId"] = thief                    # 형 (2026-12-12): every card has the one 씨프 settings profile
+            pm._enqueue(card, want, None)
             out["naming"] += 1
             out["sent"] += 1
         out["free"] = len(free)

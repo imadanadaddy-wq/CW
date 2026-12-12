@@ -504,6 +504,12 @@ class FarmStore:
                 "used": nm["used"], "taken": nm["taken"], "next": nm["pool"][:5]}
 
     def _level_cmd(self, a: dict) -> dict:
+        if getattr(self, "v1", False):
+            # 형 (2026-12-12): the worker makes no characters, types no names and switches no settings profile (every card has the
+            # one 씨프 profile). The hub only says which character (or none yet: the worker takes the first one and the hub learns it).
+            # needCreate = "no character known yet" (the worker then takes the first one on the CAR; it never makes one)
+            return {"action": "level", "needCreate": bool(a["needCreate"]), "charName": a.get("charName"),
+                    "target": (a.get("goal") or {}).get("level"), "quests": list((a.get("run") or {}).get("quests") or [])}
         self._fix_class(a)
         run = a.get("run")
         cls = run["class"] if run else a["class"]          # during a run the class comes from the run only: nothing else can change it
@@ -524,6 +530,8 @@ class FarmStore:
         return all(got.get(str(q)) == 2 for q in need)
 
     def _rest_cmd(self, a: dict) -> dict:
+        if getattr(self, "v1", False):
+            return {"action": "rest", "runUntil": a["restUntil"], "charName": a["charName"]}
         return {"action": "rest", "runUntil": a["restUntil"], "class": a["class"],
                 "profile": self._profile_for(a["class"]), "charName": a["charName"]}
 
@@ -691,6 +699,17 @@ class FarmStore:
             self._save_soon()
             return cmd
 
+    def _adopt_char(self, a: dict, char) -> None:
+        """V1 mode, no creation any more: the first character the worker finds on a CAR the hub has no name for becomes its one character."""
+        if not getattr(self, "v1", False) or a.get("charName") or not isinstance(char, str) or not char.strip():
+            return
+        name = char.strip()[:40]
+        if any(str((c or {}).get("name") or "").lower() == name.lower() for c in (a.get("chars") or {}).values()):
+            return                                     # an older 기량's character still on screen: not adopted for this one
+        a["charName"], a["needCreate"] = name, False
+        a.setdefault("chars", {})[a.get("skill") or "perf"] = {"name": name, "class": V1_CLASS}
+        self._log("info", f"character {name} found on the CAR (no creation): it is this CAR's one character", a.get("id"))
+
     def _char_ok(self, a: dict, char) -> bool:
         """Is a level (or 임무 state) the game reports about the character the hub plays for this account? The game tells the
         character on screen. Names compare the way the game and the Lua do (case aside: a name with other capitals never matched
@@ -726,6 +745,7 @@ class FarmStore:
             a["lastSeen"] = self._now()
             a["stage"] = body.get("stage")
             level, char = body.get("level"), body.get("charName")
+            self._adopt_char(a, char)
             # (the game says hello every minute with the level of the character on screen: right after V1 moved the CAR to its next
             # 기량 that is still the previous 기량's character, and its level must not become the new 기량's level on V1)
             if isinstance(level, (int, float)) and not isinstance(level, bool) and self._char_ok(a, char) and not (a["needCreate"] and not char):
@@ -748,6 +768,7 @@ class FarmStore:
             level = body.get("level")
             if event == "heartbeat":
                 char = body.get("charName")
+                self._adopt_char(a, char)
                 if char:
                     a.pop("zeroSince", None)           # a character is on the account after all (see char_missing count 0)
                 char_ok = self._char_ok(a, char)
