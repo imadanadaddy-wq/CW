@@ -133,11 +133,10 @@ def hm(ms):
 
 
 def skill_text(m):
-    """'스피드 12 · 승부사': the 기량 the level counts for (hub's naming.json), its level, the RACER 성격."""
+    """'스피드 12': the 기량 the level counts for (hub's naming.json) and its level. RACER 성격 is gone (2026-12-12)."""
     if not m or m.get("level") is None:
         return "기량 -"
-    out = f"{SKILL.get(m.get('skill'), '기량')} {m['level']}"
-    return out + (f" · {m['trait']}" if m.get("trait") else "")
+    return f"{SKILL.get(m.get('skill'), '기량')} {m['level']}"
 
 
 def letter(i):
