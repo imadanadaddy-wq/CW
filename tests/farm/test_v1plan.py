@@ -839,45 +839,67 @@ class Leveling(Stage):
 
 
 class BankCards(T):
-    """형 (2026-12-12): the cards are made on the Violet site from the account bank (masked e-mail names); the tower only renames
-    them to V1's RACER code and puts the ENTRY's COMPONENTS on them, with updates (1 a second), never a create."""
+    """형 (2026-12-12): the cards are made on the Violet site from the account bank; their masked e-mails all look alike
+    (KI***@yahoo.com), so going down the list each card becomes the next V1 RACER code with that CAR's e-mail + password.
+    Only after every name, the ENTRY's COMPONENTS. Updates only, never a create."""
 
     def hello(self, profiles, proxies):
         return self.fl.hello({"pc": 1, "ctl": 11, "role": "tower", "profiles": profiles, "proxies": proxies})
 
-    def test_bank_cards_get_v1_names_and_components(self):
+    def run_ops(self, t, cards, rounds=40, first=()):
+        fl, ops = self.fl, []
+        for k in range(rounds):
+            got = list(first) if k == 0 else fl._ops(1, ctl=True)
+            for o in got:
+                if o["op"] != "update":
+                    continue
+                ops.append(o)
+                c = next(c for c in cards if c["id"] == o["profile"])
+                c.update({"name": o["name"]} if "name" in o else {})
+                c.update({"proxyId": o["proxyId"]} if "proxyId" in o else {})
+                fl.report({"pc": 1, "event": "op_result", "op": "update", "id": o["id"], "profile": o["profile"], "ok": True})
+            self.hello(cards, self.proxies)
+            t[0] += 31_000
+        return ops
+
+    def test_cards_named_in_order_with_their_car_then_components(self):
         self.data["entries"][1]["spare"] = "car6@m.com"
         self.sync.run_once()
         fl, t = self.fl, [self.now]
         fl._now = lambda: t[0]
-        cards = [{"id": 100 + i, "name": f"car{i}@m.com", "game": "classic", "running": False} for i in range(7)]
-        cards[5]["name"] = "ca***@m.com"                  # a masked e-mail: the only CAR left without a card that it fits
-        cards.append({"id": 107, "name": "zz***@q.com", "game": "classic", "running": False})   # fits no CAR: left alone
-        proxies = [{"id": 1, "name": "a", "ip": "10.0.0.0", "port": 80}]          # ENTRY E2's 10.0.0.1 is not in Violet
-        first = self.hello(cards, proxies).get("ops") or []
-        self.assertEqual(fl.f["roster"]["car0@m.com"]["profileId"], 100)
-        self.assertEqual(fl.f["roster"]["car5@m.com"].get("profileId"), 105)
-        v = fl.f["v1cards"]
-        self.assertEqual((v["cars"], v["queued"], v["noComponents"], v["ambiguous"] + v["noCard"]), (7, 7, 4, 0))   # E2's 4 CARs: name only
-        ops = []
-        for k in range(30):
-            got = first if k == 0 else fl._ops(1, ctl=True)
-            ops += [o for o in got if o["op"] == "update"]
-            for o in got:
-                if o["op"] == "update":
-                    fl.report({"pc": 1, "event": "op_result", "op": "update", "id": o["id"], "profile": o["profile"], "ok": True})
-            t[0] += 2000
+        cards = [{"id": 100 + i, "name": "KI***@yahoo.com", "game": "classic", "running": False} for i in range(8)]
+        cards.insert(2, {"id": 99, "name": "my tower", "game": "classic", "running": False})       # not a bank card: left alone
+        self.proxies = [{"id": 1, "name": "a", "ip": "10.0.0.0", "port": 80}, {"id": 2, "name": "b", "ip": "10.0.0.1", "port": 80}]
+        first = self.hello(cards, self.proxies).get("ops") or []
+        ops = self.run_ops(t, cards, first=first)
         self.assertFalse([o for o in fl._ops(1, ctl=True) if o["op"] in ("create", "proxy")])
-        by = {o["profile"]: o for o in ops}
-        self.assertEqual((by[100]["name"], by[100]["proxyId"]), ("1-1-A", 1))
-        self.assertEqual((by[101]["name"], by[102]["name"]), ("1-1-B", "1-1-C"))
-        self.assertEqual((by[103]["name"], by[104]["name"], by[106]["name"]), ("1-2-A", "1-2-B", "1-2-S"))
-        self.assertNotIn("proxyId", by[103])               # its COMPONENTS is not in Violet yet: name only, counted
-        self.assertEqual(by[105]["name"], "1-2-C")
-        self.assertNotIn(107, by)
-        fl.f["roster"]["car2@m.com"].update(profileId=None, match="ambiguous")
-        t[0] += 60_000
-        self.assertEqual(fl._v1_cards(t[0])["ambiguous"], 1)
+        names = [o for o in ops if "name" in o]
+        self.assertEqual([(o["profile"], o["name"], o["email"]) for o in names],
+                         [(100, "1-1-A", "car0@m.com"), (101, "1-1-B", "car1@m.com"), (102, "1-1-C", "car2@m.com"),
+                          (103, "1-2-A", "car3@m.com"), (104, "1-2-B", "car4@m.com"), (105, "1-2-C", "car5@m.com"),
+                          (106, "1-2-S", "car6@m.com")])
+        self.assertEqual(names[0]["password"], "PW0")
+        first_px = next(k for k, o in enumerate(ops) if "proxyId" in o)
+        self.assertTrue(all("name" in o for o in ops[:first_px]))           # every name before any COMPONENTS
+        px = {o["profile"]: o["proxyId"] for o in ops if "proxyId" in o}
+        self.assertEqual(px, {100: 1, 101: 1, 102: 1, 103: 2, 104: 2, 105: 2, 106: 2})
+        self.assertEqual(fl.f["roster"]["car4@m.com"]["profileId"], 104)
+        self.assertEqual(fl._card_name("car4@m.com"), "1-2-B")
+        self.assertEqual(next(c for c in cards if c["id"] == 99)["name"], "my tower")
+        self.assertEqual(next(c for c in cards if c["id"] == 107)["name"], "KI***@yahoo.com")   # one card left over
+        v = fl.f["v1cards"]
+        self.assertEqual((v["cars"], v["named"], v["free"]), (7, 7, 1))
+
+    def test_password_only_to_a_trusted_tower(self):
+        self.sync.run_once()
+        fl, t = self.fl, [self.now]
+        fl._now = lambda: t[0]
+        cards = [{"id": 100, "name": "KI***@yahoo.com", "game": "classic", "running": False}]
+        self.proxies = []
+        fl.hello({"pc": 1, "ctl": 11, "role": "tower", "profiles": cards, "proxies": []}, trusted=False)
+        t[0] += 2000
+        self.assertFalse([o for o in fl._ops(1, trusted=False, ctl=True) if o["op"] == "update"])
+        self.assertEqual([o["name"] for o in fl._ops(1, ctl=True) if o["op"] == "update"], ["1-1-A"])
 
 if __name__ == "__main__":
     unittest.main()
