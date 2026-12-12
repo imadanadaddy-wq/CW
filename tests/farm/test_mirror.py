@@ -78,6 +78,17 @@ class T(unittest.TestCase):
         self.assertEqual([b["register"]["cars"] for b in sent], [["a"], ["a", "b"]])
         self.assertEqual(sent[0]["rows"], [])
 
+    def test_violet_list_and_checks_go_to_v1(self):
+        sent, vl = [], ["1.2.3.4:8000"]
+        m = Mirror("http://h1", "", 999, post=lambda url, body: sent.append(body) or {"ok": True}, get=get)
+        m.violet_fn = lambda: list(vl)
+        m.flush(); m.flush()                                         # the Violet list once, then only when it changes
+        vl.append("1.2.3.5:8000")
+        m.note_checks([{"name": "1.2.3.4:8000", "passed": True}])
+        m.flush()
+        self.assertEqual([b.get("violet") for b in sent], [["1.2.3.4:8000"], ["1.2.3.4:8000", "1.2.3.5:8000"]])
+        self.assertEqual(sent[1]["checks"], [{"name": "1.2.3.4:8000", "passed": True}])
+
     def test_unchanged_rows_wait(self):
         import mirror as M
         sent = []
