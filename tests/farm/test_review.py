@@ -268,6 +268,31 @@ class Spreading(unittest.TestCase):
         clock.t += fleet.DAY + 1
         self.assertEqual(fl.agents_view(), [])
 
+    def test_a_hand_out_that_never_reached_the_agent_is_given_again_at_once(self):
+        farm, fl, clock = self._fleet(seats=6)
+        clock.t += 40 * 60_000
+        full = {"computers": [{"name": "1", "online": True}], "profiles": [], "complete": False, "league": 1}
+        ask = {"ask": True, "league": 1}
+        old = fl.web_sync(dict(full))["launch"]                       # an agent that does not say "re": as before
+        self.assertTrue(old)
+        clock.t += 2000
+        self.assertEqual(fl.web_sync(dict(ask))["launch"], [])
+        clock.t += fleet.LAUNCH_RETRY_MS
+        first = fl.web_sync(dict(ask, re=1))["launch"]                # the answer is lost on the way ...
+        self.assertEqual(len(first), len(old))
+        clock.t += 2000
+        again = fl.web_sync(dict(ask, re=1))["launch"]                # ... its next look has no results: the same ones again, now
+        self.assertEqual([x["login"] for x in again], [x["login"] for x in first])
+        self.assertEqual(fl.f["roster"][first[0]["login"]]["webTry"], 1)        # the lost one does not count
+        clock.t += 2000
+        done = [{"login": x["login"], "ok": True, "why": ""} for x in again]
+        self.assertEqual(fl.web_sync(dict(ask, re=1, launchDone=done))["launch"], [])
+        fl.web_sync(dict(ask, re=1, launchDone=done))                 # the same results twice: counted once
+        self.assertEqual(fl.f["roster"][first[0]["login"]]["webPress"], 1)
+        clock.t += 2000
+        self.assertEqual(fl.web_sync(dict(ask, re=1))["launch"], [])   # answered: not again before the retry time
+        self.assertEqual(fl.web_sync(dict(ask, re=1, league=2))["launch"], [])
+
     def test_after_halt_resume_seats_start_one_after_another(self):
         farm, fl, clock = self._fleet()
         clock.t += 5 * 60_000

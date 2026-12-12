@@ -127,6 +127,66 @@ def hub_call(server, token, path, body=None, timeout=15):
 
 
 
+# ---------- self-update (형 2026-12-13): the hub hands out the agent files of its own deployment; the window fetches what differs,
+# checks it (hash, and that the Python files compile), keeps the old files in backup/, and starts itself again.
+UPDATE_FILES = ("dash_agent.pyw", "violet_read.py", "logo.png", "herv.ico")
+TOKEN_LINE = re.compile(rb'(?m)^TOKEN = "[^"\r\n]*"')
+
+
+def plain(name, data):
+    """The file as the hub has it: this PC's copy of dash_agent.pyw may carry the token in its TOKEN line."""
+    return TOKEN_LINE.sub(b'TOKEN = ""', data, count=1) if name == "dash_agent.pyw" else data
+
+
+def sha_of(name, data):
+    import hashlib
+    return hashlib.sha256(plain(name, data)).hexdigest()
+
+
+def fetch_update(server, token):
+    """{name: bytes} of the files that differ from the hub's, each one checked. Empty = up to date. Raises when anything is off
+    (then nothing is changed)."""
+    info = hub_call(server, token, "/api/fleet/agentfiles", timeout=10)
+    new = {}
+    for f in info.get("files") or []:
+        name = f.get("name")
+        if name not in UPDATE_FILES:
+            continue
+        try:
+            with open(os.path.join(HERE, name), "rb") as fh:
+                have = sha_of(name, fh.read())
+        except OSError:
+            have = ""
+        if have == f.get("sha"):
+            continue
+        req = urllib.request.Request(server.rstrip("/") + "/api/fleet/agentfile?name=" + name, headers={"Authorization": "Bearer " + token})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = r.read()
+        if sha_of(name, data) != f.get("sha"):
+            raise RuntimeError("받은 파일이 달라요")
+        if name.endswith((".py", ".pyw")):
+            compile(data, name, "exec")
+        new[name] = data
+    return new
+
+
+def install_update(new, token):
+    """Old files go to backup/prev_<name>; the new ones are written whole (temp file, then swapped in)."""
+    os.makedirs(os.path.join(HERE, "backup"), exist_ok=True)
+    for name, data in new.items():
+        path = os.path.join(HERE, name)
+        if name == "dash_agent.pyw" and token and re.fullmatch(r"[A-Za-z0-9._~+/=-]+", token):
+            data = TOKEN_LINE.sub(lambda m: b'TOKEN = "' + token.encode() + b'"', data, count=1)
+        try:
+            with open(path, "rb") as fh, open(os.path.join(HERE, "backup", "prev_" + name), "wb") as bk:
+                bk.write(fh.read())
+        except OSError:
+            pass
+        with open(path + ".new", "wb") as fh:
+            fh.write(data)
+        os.replace(path + ".new", path)
+
+
 def hm(ms):
     return time.strftime("%H:%M", time.localtime(ms / 1000))
 
@@ -254,7 +314,10 @@ class App:
         root.deiconify()
         root.after(150, self.pump)
         root.after(400, self.refresh)
-        root.after(250, self.ask_league)
+        self.resume = "--resume" in sys.argv          # started again by its own update: no LEAGUE question, straight on
+        self.last_press = 0
+        root.after(250, lambda: self.update_check(first=True))
+        root.after(600_000, self.update_check)
 
     # ---------- header: gradient band, logo, title, status
     def build_header(self):
@@ -557,6 +620,48 @@ class App:
         self.draw_summary()
         self.draw_rows()
 
+    # ---------- self-update
+    def update_check(self, first=False):
+        c = self.creds(ask=False)
+        if first and not c:
+            return self.begin()
+        if c:
+            self.background("upd1" if first else "upd", lambda: {"new": fetch_update(*c)})
+        if not first:
+            self.root.after(600_000, self.update_check)
+
+    def begin(self):
+        """After the start's update check: the LEAGUE question, or straight on after an update."""
+        if self.resume and self.lg_no() and self.cfg.get("token"):
+            return self.toggle()
+        self.ask_league()
+
+    def got_update(self, res, first):
+        new = res.get("new") or {}
+        if new and "--updated" in sys.argv:           # just updated and still different: never a restart loop
+            self.say("업데이트가 맞지 않아요. 지금 파일로 계속해요.", "warn")
+            new = {}
+        if not new:                                   # up to date, or the hub could not be asked: carry on as we are
+            return self.begin() if first else None
+        if not first and time.time() - self.last_press < 60:
+            return self.root.after(30_000, lambda: self.got_update(res, False))    # RACERs are being started: a little later
+        running = bool(self.proc and self.proc.poll() is None)
+        try:
+            install_update(new, self.token.get().strip())
+        except Exception as exc:
+            self.say("업데이트 실패: " + str(exc), "bad")
+            return self.begin() if first else None
+        self.set_status("업데이트 중", WARN)
+        self.stop()
+        args = [sys.executable, os.path.join(HERE, "dash_agent.pyw")] + ["--updated"] + (["--resume"] if running or self.resume else [])
+        try:
+            subprocess.Popen(args, cwd=HERE)
+        except Exception as exc:
+            self.say("다시 시작 실패: " + str(exc), "bad")
+            return self.begin() if first else None
+        self.dead = True
+        self.root.destroy()
+
     # ---------- small helpers
     def copy_token(self):
         tok = self.token.get().strip()
@@ -664,6 +769,8 @@ class App:
                 if kind == "line":
                     if data.strip():
                         tag = parse_line(data.strip(), self.stats)
+                        if "Launch" in data:
+                            self.last_press = time.time()
                         if tag != "skip":
                             self.say(v1_words(data), tag)
                 elif kind == "run":
@@ -673,10 +780,14 @@ class App:
                     self.set_status("멈춤", MUTE)
                 elif kind == "view":
                     self.got_view(data)
+                elif kind in ("upd", "upd1"):
+                    self.got_update(data, kind == "upd1")
                 else:
                     self.say(v1_words(data), kind)
         except queue.Empty:
             pass
+        if getattr(self, "dead", False):
+            return
         s = self.stats
         self.tile["last"].configure(text=s.get("last", "-")[:5])
         self.tile["profiles"].configure(text=("%s/%s" % (s["profiles"], s["of"])) if "profiles" in s else "-")

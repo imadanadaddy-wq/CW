@@ -59,3 +59,7 @@ python violet_read.py --server https://hcw.up.railway.app --all --launch --loop 
 - 현황 탭: V1 연결 상태, ENTRY별 지금 달리는 RACER와 기량, 앞으로 24시간의 V1 스케줄 막대(A 보라·B 분홍·C 청록·SPARE 회색), 다음 교대 시각. 20초마다 허브 `GET /api/fleet/agentview`. 줄을 누르면 그 ENTRY의 RACER 전환으로 가요.
 - 기록 탭: 출발·COMPONENTS 교체·실패·로그인 알림만 남겨요(반복되는 읽기 줄은 숫자로만).
 - ⚙: 허브 주소·토큰·옵션 (토큰이 있으면 접혀 있음).
+
+## 자동 업데이트 (2026-12-13)
+
+창이 켜질 때와 10분마다 허브(`/api/fleet/agentfiles`)에 물어보고, 다른 파일(dash_agent.pyw, violet_read.py, logo.png, herv.ico)만 받아 스스로 다시 켜요. 받은 파일은 해시와 문법을 확인한 뒤에만 바꾸고, 옛 파일은 `backup/prev_*`에 남겨요. RACER를 켜는 중(최근 60초)에는 미뤄요. 토큰은 이 PC의 `agent_settings.json`에 그대로 있어요.

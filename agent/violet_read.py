@@ -270,7 +270,6 @@ JS_CLICK_LAUNCH = """([labels, name, press]) => {
   return 'pressed';
 }"""
 JS_FORGET_INDEX = "() => { window.__hvIdx = null; }"   # before each batch of presses / checks: index the page as it is now
-LAUNCH_CHECK_S = 3   # after the presses on one page: a card that still shows an enabled Launch this long after did not start
 
 
 EDIT = ["Edit", "수정", "편집"]
@@ -428,6 +427,7 @@ def do_proxies(page, base, items, real):
             print("  [드라이런] 프록시 바꿀 예정:", it["profile"], "->", it["proxy"])
         return []
     out = []
+    _HOME.clear()
     try:
         goto(page, base); settle(page); time.sleep(1)
         comps = read_computers(page)
@@ -453,16 +453,52 @@ def do_proxies(page, base, items, real):
     return out
 
 
+def same_pc(name, pc):
+    """Violet computer name "07" is LEAGUE 7."""
+    name, pc = str(name or "").strip(), str(pc).strip()
+    return name == pc or (name.isdigit() and pc.isdigit() and int(name) == int(pc))
+
+
+_HOME = {}      # one-LEAGUE agent: its own computer page as the last full read left it {"url", "online", "at"}; empty = not on it
+_UNSENT = []    # launch results the hub has not received yet: sent again before anything else (push)
+
+
+def at_home(page, pc):
+    """True while the browser still sits on this LEAGUE's own computer page, read less than 90 s ago and online then: Launch can
+    be pressed right there, without going to the home page and opening the computer again (형 2026-12-13: 출발 빨리)."""
+    try:
+        return bool(LEAGUE and same_pc(LEAGUE, pc) and _HOME.get("online") and time.time() - _HOME.get("at", 0) < 90
+                    and page.url == _HOME.get("url"))
+    except Exception:
+        return False
+
+
 def do_launches(page, base, items, real, server=None, token=None):
     """items: [{"pc": 1, "profile": "name", "login": ...}] from the dashboard. Dry run (real=False) only says what would be pressed.
-    Returns how many were pressed. Each computer's page is opened once and all of its profiles are pressed there, LAUNCH_GAP_S
-    apart (Violet's launcher takes about one start a second). What really happened to each one goes back to the hub
-    (launchDone: pressed, or why not: nocard / offline / dry / error), so the hub never counts a press that did not happen."""
+    Returns how many were pressed. All profiles of a computer are pressed on its page, LAUNCH_GAP_S apart. A one-LEAGUE agent that
+    still sits on its own computer page presses there at once; a card that page does not offer (the page may be stale) is tried
+    again after opening the page afresh, the old way. What really happened to each one goes back to the hub (launchDone: pressed,
+    or why not: nocard / disabled / offline / dry / error). A pressed RACER counts as pressed: 15 started together take a while to
+    come up (형 2026-12-13), so a card that still shows Launch a few seconds later is not called a failure and not pressed again here."""
     pressed, by_pc, done = 0, {}, []
     for it in items:
         by_pc.setdefault(str(it["pc"]), []).append(it)
     note = lambda it, ok, why="": it.get("login") and done.append({"login": it["login"], "ok": ok, "why": why})
     comps = None
+
+    def press(pc, its):
+        """Press each; returns (pressed items, [(item, why)] not pressed)."""
+        hit, miss = [], []
+        page.evaluate(JS_FORGET_INDEX)
+        for it in its:
+            got = page.evaluate(JS_CLICK_LAUNCH, [LAUNCH, it["profile"], True])
+            if got == "pressed":
+                print("  Launch 눌렀음:", f"컴퓨터 {pc} · 프로필 '{it['profile']}'"); hit.append(it)
+            else:
+                miss.append((it, got))
+            time.sleep(LAUNCH_GAP_S)
+        return hit, miss
+
     for pc, its in by_pc.items():
         if not real:
             for it in its:
@@ -470,63 +506,62 @@ def do_launches(page, base, items, real, server=None, token=None):
                 note(it, False, "dry")
             continue
         try:
+            todo = its
+            if at_home(page, pc):
+                hit, miss = press(pc, its)
+                for it in hit:
+                    note(it, True); pressed += 1
+                todo = [it for it, _ in miss]              # not offered on the page as it stands: open it afresh and look again
+                if not todo:
+                    continue
+            _HOME.clear()
             if comps is None:
                 goto(page, base); settle(page)
                 comps = read_computers(page)
-            idx = next((i for i, c in enumerate(comps) if c["name"] == pc and c["online"]), None)
+            idx = next((i for i, c in enumerate(comps) if same_pc(c["name"], pc) and c["online"]), None)
             if idx is None:
-                print("  Launch 못 누름 (컴퓨터가 온라인이 아님):", f"컴퓨터 {pc}", len(its), "개")
-                for it in its:
+                print("  Launch 못 누름 (컴퓨터가 온라인이 아님):", f"컴퓨터 {pc}", len(todo), "개")
+                for it in todo:
                     note(it, False, "offline")
                 continue
             open_computer(page, base, comps[idx], idx)
+            if LEAGUE and same_pc(LEAGUE, pc):
+                _HOME.update(url=page.url, online=True, at=time.time())
             if not comps[idx].get("href"):
                 comps = None                          # opened by clicking on the list page: read the list again for the next computer
-            sent = []
-            page.evaluate(JS_FORGET_INDEX)
-            for it in its:
-                label = f"컴퓨터 {pc} · 프로필 '{it['profile']}'"
-                got = page.evaluate(JS_CLICK_LAUNCH, [LAUNCH, it["profile"], True])
-                if got == "pressed":
-                    print("  Launch 누름:", label); sent.append(it)
-                else:
-                    why = "그 이름의 카드에 Launch 버튼이 없음" if got == "nocard" else "Launch 버튼이 잠겨 있음"
-                    print(f"  Launch 못 누름 ({why}):", label); note(it, False, got)
-                time.sleep(LAUNCH_GAP_S)
-            if sent:                                  # did it take? a started profile's card no longer offers Launch
-                time.sleep(max(0.0, LAUNCH_CHECK_S - LAUNCH_GAP_S))
-                miss = []
-                page.evaluate(JS_FORGET_INDEX)
-                for it in sent:
-                    label = f"컴퓨터 {pc} · 프로필 '{it['profile']}'"
-                    still = page.evaluate(JS_CLICK_LAUNCH, [LAUNCH, it["profile"], False]) == "pressed"
-                    if still:
-                        print(f"  Launch 눌렀는데 {LAUNCH_CHECK_S}초 뒤에도 그대로:", label); note(it, False, "noeffect"); miss.append(it)
-                    else:
-                        print("  Launch 눌렀음:", label); note(it, True); pressed += 1
-                if miss:
-                    try:
-                        shot = os.path.join(os.path.dirname(os.path.abspath(__file__)), "launch_check.png")
-                        page.screenshot(path=shot, full_page=True)
-                        print("  화면 저장:", shot)
-                    except Exception:
-                        pass
+            hit, miss = press(pc, todo)
+            for it in hit:
+                note(it, True); pressed += 1
+            for it, got in miss:
+                why = "그 이름의 카드에 Launch 버튼이 없음" if got == "nocard" else "Launch 버튼이 잠겨 있음"
+                print(f"  Launch 못 누름 ({why}):", f"컴퓨터 {pc} · 프로필 '{it['profile']}'"); note(it, False, got)
         except Exception as exc:
             print("  Launch 실패:", f"컴퓨터 {pc}", str(exc).splitlines()[0][:150])
             for it in its:
                 if not any(d["login"] == it.get("login") for d in done):
                     note(it, False, "error")
             comps = None
-    if done and server and token:
+            _HOME.clear()
+    _UNSENT.extend(done)
+    if server and token:
         try:
-            push(server, token, {"ask": True, "launchDone": done})
+            send_done(server, token)
         except Exception as exc:
-            print("  누른 결과 전송 실패:", exc)
+            print("  누른 결과 전송 실패 (다음에 다시 보냄):", exc)
     return pressed
 
 
+def send_done(server, token):
+    """Launch results to the hub. They stay in _UNSENT until the hub answered, so a lost connection never loses a result."""
+    if not _UNSENT:
+        return
+    batch = list(_UNSENT)
+    push(server, token, {"ask": True, "launchDone": batch})
+    del _UNSENT[:len(batch)]
+
+
 LEAGUE = None   # --league N: this agent works only LEAGUE N (형 2026-12-12: one agent per LEAGUE); None = every LEAGUE
-VER = "2026-12-12b"
+VER = "2026-12-13a"
 _LOG = []       # what this agent printed since its last report: it goes to the hub with the next one (V1 AGENT tab)
 _print = print
 
@@ -539,18 +574,24 @@ def print(*args, **kw):                      # noqa: A001 - every line also goes
         del _LOG[:-200]
 
 
-def push(server, token, payload):
+def _send(server, token, payload):
     import urllib.request
-    payload = dict(payload, ver=VER)
+    req = urllib.request.Request(server.rstrip("/") + "/api/fleet/web", data=json.dumps(payload).encode("utf-8"),
+                                 headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
+    with urllib.request.urlopen(req, timeout=20) as r:
+        return json.loads(r.read().decode("utf-8"))
+
+
+def push(server, token, payload):
+    if _UNSENT and "launchDone" not in payload:
+        send_done(server, token)              # results first: the hub takes a look without them as "the hand-out never arrived"
+    payload = dict(payload, ver=VER, re=1)    # re: this agent answers every hand-out (and repeats the answer until it arrives)
     if LEAGUE:
         payload["league"] = LEAGUE
     sent = list(_LOG)
     if sent:
         payload["log"] = sent
-    req = urllib.request.Request(server.rstrip("/") + "/api/fleet/web", data=json.dumps(payload).encode("utf-8"),
-                                 headers={"Content-Type": "application/json", "Authorization": "Bearer " + token})
-    with urllib.request.urlopen(req, timeout=20) as r:
-        got = json.loads(r.read().decode("utf-8"))
+    got = _send(server, token, payload)
     if sent and _LOG[:len(sent)] == sent:
         del _LOG[:len(sent)]                  # sent: not again (lines printed meanwhile stay)
     return got
@@ -573,6 +614,7 @@ def is_mine(comp):
 def read_all(page, base, include_offline=False):
     """Online state comes from the home page. The profile list is the same account-wide on every computer, so ONE computer page is
     enough: stop as soon as a page shows all profiles the tab says exist (a computer on which a profile is running may show one less)."""
+    _HOME.clear()
     goto(page, base)
     settle(page)
     time.sleep(2)
@@ -585,6 +627,8 @@ def read_all(page, base, include_offline=False):
             try:
                 open_computer(page, base, c, i)
                 item.update(read_profiles(page))
+                if LEAGUE and is_mine(c):
+                    _HOME.update(url=page.url, online=bool(c["online"]), at=time.time())   # the browser stays here until the next read
                 exp = item.get("expected")
                 if item.get("profiles") and (exp is None or exp == len(item["profiles"])):
                     have_full = True
