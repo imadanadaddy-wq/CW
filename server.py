@@ -187,6 +187,60 @@ V1_MODE_ERROR = {"error": "v1_mode", "text": "V1 기준으로 움직이는 중�
 LIST_POST_ROUTES = {"/api/farm/names", "/api/fleet/hello", "/api/fleet/profiles", "/api/fleet/import", "/api/fleet/proxies", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/layout", "/api/fleet/web", "/api/fleet/secrets"}
 
 
+class CompCheck:
+    """COMPONENTS 검사 that V1 asks for (PIT 검사 버튼, V1 /api/all?hub=1 checkReq [{name, a, t}]): the address (A) is checked
+    with ip-api.com + Scamalytics one at a time in a background thread, and the short result goes back to V1 in the feed ("checks").
+    The address itself is checked, not a connection through it (Violet's COMPONENTS are SOCKS5; urllib speaks HTTP only)."""
+
+    def __init__(self, checker, send) -> None:
+        self.checker, self.send = checker, send
+        self.q: list = []
+        self.seen: dict = {}
+        self.lock = threading.Lock()
+        self.wake = threading.Event()
+        threading.Thread(target=self._loop, daemon=True).start()
+
+    def want(self, reqs: list) -> None:
+        with self.lock:
+            for r in reqs[:2000]:
+                if not isinstance(r, dict) or not isinstance(r.get("name"), str) or not isinstance(r.get("a"), str):
+                    continue
+                key = (r["name"], r.get("t"))
+                if self.seen.get(r["name"]) == key:
+                    continue
+                self.seen[r["name"]] = key
+                self.q.append(r)
+        if self.q:
+            self.wake.set()
+
+    def _loop(self) -> None:
+        while True:
+            self.wake.wait(5)
+            self.wake.clear()
+            while True:
+                with self.lock:
+                    if not self.q:
+                        break
+                    r = self.q.pop(0)
+                self.send([self.one(r)])
+
+    def one(self, r: dict) -> dict:
+        out = {"name": r["name"], "t": r.get("t"), "at": int(time.time() * 1000), "passed": None}
+        try:
+            got = self.checker.check(ip=validate_public_ip(r["a"].strip()), wait=True)
+        except ValueError as error:
+            return dict(out, error="IP가 아니에요: " + str(error)[:80])
+        except Exception as error:      # noqa: BLE001
+            return dict(out, error=str(error)[:120])
+        ia, sc = got.get("ip_api") or {}, got.get("scamalytics") or {}
+        out.update(passed=got.get("passed"), country=ia.get("country_code"), isp=(ia.get("isp") or "")[:60],
+                   proxy=ia.get("proxy"), hosting=ia.get("hosting"), score=sc.get("fraud_score"), risk=sc.get("risk"))
+        errs = [x.get("error") for x in (ia, sc) if x.get("error") and not str(x.get("error")).startswith("not_configured")]
+        if errs:
+            out["error"] = ", ".join(str(e)[:60] for e in errs)
+        return out
+
+
 def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | None, page: bytes,
                  setup_script: bytes | None, headers_store: HeaderStore, farm: FarmStore | None = None,
                  unlock: Unlocker | None = None, shell: bytes | None = None, logo: bytes | None = None,
@@ -690,6 +744,11 @@ def main() -> None:
             with farm._lock:
                 return fleet.v1_register_status()
         mirror.register_fn = register_status          # ENTRY 등록 progress back to V1 (which CARs have their profile)
+        def violet_list():
+            with farm._lock:
+                return fleet.v1_violet_list()
+        mirror.violet_fn = violet_list
+        v1sync.on_check = CompCheck(checker, mirror.note_checks).want   # V1 PIT COMPONENTS 검사 버튼: the hub checks, V1 shows                # Violet's Proxies addresses: V1 PIT can swap its COMPONENTS to them (형, 2026-12-12)
     print(f"v1sync: on={v1sync.on}" + (" dry" if v1sync.dry else "") + (f" every={v1sync.every_s:g}s" if v1sync.on else ""), flush=True)
     server = ThreadingHTTPServer((host, port),
                                  make_handler(checker, allow_origin, token, page, setup_script, headers_store, farm,

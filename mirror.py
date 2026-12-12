@@ -214,11 +214,14 @@ class Mirror:
         self._pending: dict[str, dict] = {}
         self._last_sent: dict[str, tuple] = {}    # name -> (row without its time, when sent): unchanged rows wait up to RESEND_S
         self._faults: list = []                   # the agent's ban signals, sent with the next POST as 고장 ("faults"; V1 does 반려 / REPAIR)
+        self._checks: list = []                   # COMPONENTS 검사 results V1 asked for (PIT 검사 버튼), sent as "checks"
         self._rows_hold = 0.0                     # V1 refused the rows (400): rows wait until then, 고장 signals do not
         self.on_missions = None                   # naming.json "missions" changed: (ids) -> farm runQuests (server.py)
         self._missions: list | None = None
         self.register_fn = None                   # () -> fleet.v1_register_status(): ENTRY 등록 progress, sent as "register" when it changes
         self._reg_sent: tuple | None = None       # (signature, when sent)
+        self.violet_fn = None                     # () -> ["ip:port", ...] Violet's Proxies list, sent as "violet" when it changes
+        self._violet_sent: tuple | None = None
         self.on_repair = None                     # called when V1 answers that it took ENTRYs out (v1sync reads the new schedule at once)
         self._lock = threading.Lock()
         self._wake = threading.Event()
@@ -246,6 +249,13 @@ class Mirror:
             self._pending[row["name"]] = row
             while len(self._pending) > MAX_PENDING:
                 self._pending.pop(next(iter(self._pending)))
+
+    def note_checks(self, results: list) -> None:
+        if not self.on or not results:
+            return
+        with self._lock:
+            self._checks = (self._checks + list(results))[-1000:]
+        self._wake.set()
 
     def note_faults(self, signals: list) -> None:
         if not self.on or not signals:
@@ -296,6 +306,7 @@ class Mirror:
             else:
                 rows, self._pending = list(self._pending.values()), {}
             faults, self._faults = self._faults, []
+            checks, self._checks = self._checks, []
         now = time.time()
         out, sigs = [], {}
         for r in rows:
@@ -315,7 +326,16 @@ class Mirror:
                     reg = None
             except Exception as error:      # noqa: BLE001
                 reg, self.last_error = None, "register: " + str(error)[:160]
-        if not out and not faults and reg is None:
+        vio, vio_sig = None, None
+        if self.violet_fn is not None:
+            try:
+                vio = self.violet_fn()
+                vio_sig = json.dumps(vio)
+                if not vio or (self._violet_sent and self._violet_sent[0] == vio_sig and now - self._violet_sent[1] < RESEND_S * 10):
+                    vio = None
+            except Exception as error:      # noqa: BLE001
+                vio, self.last_error = None, "violet: " + str(error)[:160]
+        if not out and not faults and reg is None and vio is None and not checks:
             return True
         body = {"rows": out}
         m = (self.naming or {}).get("missions")       # how many 임무 a 기량 has to clear: V1 counts the stages with it (ids stay here)
@@ -324,6 +344,10 @@ class Mirror:
             body["register"] = reg
         if faults:
             body["faults"] = [fault(self.naming, x) for x in faults]
+        if vio is not None:
+            body["violet"] = vio
+        if checks:
+            body["checks"] = checks
         try:
             got = self._post(self.url + "/api/feed", body)
             if faults and isinstance(got, dict) and got.get("repairs") and self.on_repair is not None:
@@ -331,6 +355,8 @@ class Mirror:
             self.sent += len(out)
             if reg is not None:
                 self._reg_sent = (reg_sig, now)
+            if vio is not None:
+                self._violet_sent = (vio_sig, now)
             for name, sig in sigs.items():
                 self._last_sent[name] = (sig, now)
             if len(self._last_sent) > MAX_PENDING:
@@ -355,6 +381,8 @@ class Mirror:
                 for r in rows:               # keep them for the next try, unless a newer row came meanwhile
                     self._pending.setdefault(r["name"], r)
                 self._faults = (faults + self._faults)[-500:]   # a 고장 is never dropped: sent again with the next try
+                if got is None:
+                    self._checks = (checks + self._checks)[-1000:]   # V1 did not answer: the 검사 results go again
             return False
 
     @staticmethod

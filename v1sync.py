@@ -91,6 +91,7 @@ class V1Sync:
         self.url = (url or "").rstrip("/")
         self.token = token or ""
         self.fleet, self.lock = fleet, lock
+        self.on_check = None                          # (V1 checkReq list) -> None: COMPONENTS 검사 V1 asked for (PIT 검사 버튼)
         self.every_s = max(1.0, float(every_s))
         self._get = get or self._http_get
         self.last: dict | None = None             # last result, for the log / state
@@ -167,6 +168,8 @@ class V1Sync:
             out = dict(out, plan=len(self.fleet.v1plan["blocks"]), skipped=len(want["skipped"]), skippedNames=", ".join(want["skipped"][:8]))
             self._note_free(data)
             self._note_goals(data)
+            if self.on_check is not None and isinstance(data.get("checkReq"), list):
+                self.on_check(data["checkReq"])
             self._etag = self._got_tag                # only now: a read that failed to apply is fetched in full again
             self.last, self.last_error, self.last_at = out, None, time.time()
             self._since = time.time()

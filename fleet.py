@@ -3785,6 +3785,10 @@ class Fleet:
                         f"남은 카드 없음 {out['noCard']} · 비밀번호 없음 {out['noSecret']} · Violet에 없는 COMPONENTS {out['noComponents']})")
         return out
 
+    def v1_violet_list(self) -> list:
+        """Violet's Proxies list as "ip:port" (oldest first, Violet's own offer left out): V1 PIT swaps its COMPONENTS to these."""
+        return [f"{x['ip']}:{x['port']}" for x in self.f.get("proxies") or [] if x.get("ip") and x.get("port") and not x.get("managed")]
+
     def _v1_link(self, login: str, pid: int, code: str) -> None:
         """This CAR's card is card `pid` (named `code`): no other CAR keeps a link to it."""
         for l, e in self.f["roster"].items():
