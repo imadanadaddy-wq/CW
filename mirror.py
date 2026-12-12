@@ -218,6 +218,8 @@ class Mirror:
         self._violet_sent: tuple | None = None
         self.agents_fn = None                     # () -> fleet.agents_view(): the agents (one per LEAGUE) and their last log lines, V1 AGENT tab
         self._agents_sent: tuple | None = None
+        self.waits_fn = None                      # () -> fleet.v1_waits(): why each RACER whose turn it is does not report (V1 끊김 원인)
+        self._waits_sent: tuple | None = None
         self.on_repair = None                     # called when V1 answers that it took ENTRYs out (v1sync reads the new schedule at once)
         self._lock = threading.Lock()
         self._wake = threading.Event()
@@ -341,7 +343,17 @@ class Mirror:
                     ags = None                    # at most every AGENTS_EVERY_S (log lines change all the time), unchanged every 30 s
             except Exception as error:      # noqa: BLE001
                 ags, self.last_error = None, "agents: " + str(error)[:160]
-        if not out and not faults and reg is None and vio is None and not checks and ags is None:
+        wts, wts_sig = None, None
+        if self.waits_fn is not None:
+            try:
+                wts = self.waits_fn()
+                wts_sig = json.dumps(wts, sort_keys=True, ensure_ascii=False)
+                last = self._waits_sent
+                if last and (now - last[1] < AGENTS_EVERY_S or (last[0] == wts_sig and now - last[1] < RESEND_S)):
+                    wts = None                    # like the agents: at most every AGENTS_EVERY_S, unchanged every 30 s
+            except Exception as error:      # noqa: BLE001
+                wts, self.last_error = None, "waits: " + str(error)[:160]
+        if not out and not faults and reg is None and vio is None and not checks and ags is None and wts is None:
             return True
         body = {"rows": out}
         if reg is not None:
@@ -354,6 +366,8 @@ class Mirror:
             body["checks"] = checks
         if ags is not None:
             body["agents"] = ags
+        if wts is not None:
+            body["waits"] = wts
         try:
             got = self._post(self.url + "/api/feed", body)
             if faults and isinstance(got, dict) and got.get("repairs") and self.on_repair is not None:
@@ -365,6 +379,8 @@ class Mirror:
                 self._violet_sent = (vio_sig, now)
             if ags is not None:
                 self._agents_sent = (ags_sig, now)
+            if wts is not None:
+                self._waits_sent = (wts_sig, now)
             for name, sig in sigs.items():
                 self._last_sent[name] = (sig, now)
             if len(self._last_sent) > MAX_PENDING:

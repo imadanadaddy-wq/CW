@@ -783,6 +783,10 @@ def main() -> None:
             with farm._lock:
                 return fleet.agents_view()
         mirror.agents_fn = agents_view                # V1 AGENT tab: every LEAGUE's agent and its last log lines (형, 2026-12-12)
+        def v1_waits():
+            with farm._lock:
+                return fleet.v1_waits()
+        mirror.waits_fn = v1_waits                    # V1 끊김: why a RACER whose turn it is does not report, the hub's facts only (형, 2026-12-13)
         v1sync.on_check = CompCheck(checker, mirror.note_checks).want   # V1 PIT COMPONENTS 검사 버튼: the hub checks, V1 shows
     print(f"v1sync: on={v1sync.on}" + (" dry" if v1sync.dry else "") + (f" every={v1sync.every_s:g}s" if v1sync.on else ""), flush=True)
     server = ThreadingHTTPServer((host, port),
