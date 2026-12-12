@@ -265,6 +265,7 @@ class Fleet:
         f.setdefault("groupsUsed", bool(f["groups"]) or any(str(e.get("msg") or "").startswith(("그룹", "묶음")) for e in f.get("audit") or []))
         f.setdefault("roster", {})       # login -> {"login", "proxy", "profileId", "match"}
         f.setdefault("order", [])
+        f.pop("v1force", None)           # V1 SIMULATION 새 슬롯 commands already run (gone, 형 2026-12-13)
         f.setdefault("slots", {})        # "1-1" -> {"pc": 1, "n": 1, "offset": ms, "members": [login|None] * 3}
         fl0 = f.get("fill")               # 빈 시간 채우기: seat key -> {"login", "t", "off"?}
         f["fill"] = {k: v for k, v in fl0.items() if isinstance(v, dict) and isinstance(v.get("login"), str)} if isinstance(fl0, dict) else {}
