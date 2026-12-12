@@ -165,6 +165,8 @@ class V1Sync:
                 self.fleet.set_v1plan(sched.get("blocks") or [], self.fleet._now(), sched.get("now"), entries={
                     _s(e.get("name"), 120): [_s(x, 120) for x in e.get("cars") or []]
                     for e in data.get("entries") or [] if isinstance(e, dict) and _s(e.get("name"), 120)})
+                if isinstance(data.get("launchReq"), list):   # PIT LEAGUE "다 켜기" (형, 2026-12-12)
+                    self.fleet.force_launch(data["launchReq"], self.fleet._now())
             out = dict(out, plan=len(self.fleet.v1plan["blocks"]), skipped=len(want["skipped"]), skippedNames=", ".join(want["skipped"][:8]))
             self._note_free(data)
             self._note_goals(data)

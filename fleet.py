@@ -67,6 +67,7 @@ WEB_LAUNCH_MAX = 300             # Launch clicks handed to the browser agent per
                                  # each LEAGUE only 1-2 per look - the real cap is LAUNCH_AT_ONCE per LEAGUE)
 V1_SETTINGS = "씨프"               # 형 (2026-12-12): the one settings profile every V1 card gets (no profile switching in the game)
 LAUNCH_AT_ONCE = 15              # 형 (2026-12-12, 5에서 올림): a LEAGUE (PC) starts at most 15 RACERs at once: a Launch counts until its game reports
+FORCE_LAUNCH_MS = 120_000        # V1 PIT LEAGUE "다 켜기": how long a LEAGUE hands out all of its due RACERs at once
 STARTING_MS = 180_000            # ... or for this long after its press (V1's schedule also keeps a LEAGUE's shift starts to 15 per 5 minutes)
 WEB_LAUNCH_PER_PC = LAUNCH_AT_ONCE  # ... and per PC (Violet's launcher queues clicks and starts them one after another). The clicks are
                                  # dealt round the PCs (PC a, PC b, PC c, PC a, ...), so no PC waits for another one to be emptied
@@ -265,6 +266,8 @@ class Fleet:
         f.setdefault("issued", {})       # profile id -> {"t": ms}
         f.setdefault("halt", {"on": False, "t": None, "reason": ""})
         f.setdefault("forceLaunch", [])  # manual "launch now" requests waiting for the browser agent
+        if not isinstance(f.get("leagueLaunch"), dict):
+            f["leagueLaunch"] = {}         # V1 PIT LEAGUE "다 켜기": league no -> {"t": V1 request time, "at": received}
         f.setdefault("readNow", False)   # the dashboard asked the agent to read again right now
         f.setdefault("banSeen", None)    # "name|masked e-mail" -> first seen banned (0 = already banned when we started watching)
         f["prov"] = {"on": False, "pc": 1, "type": "socks5", "left": 0, "done": 0, "times": [], "err": "",
@@ -2115,6 +2118,29 @@ class Fleet:
             n += 1
         return n
 
+    def force_launch(self, reqs: list, now: int) -> None:
+        """V1 PIT LEAGUE "다 켜기" (형, 2026-12-12): [{league, t}]. A request newer than the last one of that LEAGUE makes web_launch hand
+        out every RACER of the LEAGUE whose turn it is now and that does not run, at once: no 15-at-once cap, no 2-minute retry wait,
+        for FORCE_LAUNCH_MS. V1's schedule is not touched: who is due is still V1's block."""
+        fl = self.f.setdefault("leagueLaunch", {})
+        for r in reqs[:100]:
+            if not isinstance(r, dict):
+                continue
+            key, t = str(r.get("league") or "").strip(), r.get("t")
+            if not key.isdigit() or not isinstance(t, (int, float)) or isinstance(t, bool):
+                continue
+            key = str(int(key))
+            old = fl.get(key)
+            if old and old.get("t", 0) >= t:
+                continue
+            fl[key] = {"t": t, "at": now}
+            self._audit(f"LEAGUE {key} 다 켜기 (V1): 지금 차례인 RACER를 바로 넘겨요")
+
+    def _forced(self, pc: int, now: int):
+        """When LEAGUE `pc`'s "다 켜기" was received, while it lasts (FORCE_LAUNCH_MS), else None."""
+        rec = (self.f.get("leagueLaunch") or {}).get(str(pc))
+        return rec["at"] if rec and now - rec["at"] < FORCE_LAUNCH_MS else None
+
     def web_launch(self) -> list:
         """Profiles the browser agent should start by pressing Launch on that computer's page: the scheduled account of each seat,
         not banned, not already running (the site shows "Active on N", or its controller reports), not while another account of
@@ -2135,6 +2161,9 @@ class Fleet:
             info, pc, mine = self.f["pcs"][key], int(key), []
             per.append(mine)
             room = LAUNCH_AT_ONCE - self._starting(pc, now, run)          # RACERs of this LEAGUE still starting from earlier presses
+            forced = self._forced(pc, now)                                # V1 "다 켜기": everyone due, at once
+            if forced is not None:
+                room = 10_000
             if room <= 0:
                 continue
             if not (info.get("web") and now - info["web"] < WEB_ALIVE_MS):
@@ -2162,12 +2191,13 @@ class Fleet:
                     continue
                 rec = self.f["issued"].get("w:" + login)
                 tries = int(ent.get("webTry") or 0)
-                if rec and now - rec["t"] < (LAUNCH_RETRY_MS if tries < WEB_TRY_ALERT or self.plan_mode else WEB_RETRY_SLOW_MS):
+                if rec and now - rec["t"] < (LAUNCH_RETRY_MS if tries < WEB_TRY_ALERT or self.plan_mode else WEB_RETRY_SLOW_MS) \
+                        and not (forced is not None and rec["t"] < forced - 30_000):   # pressed 30 s+ before "다 켜기": again now
                     continue
                 mine.append((ent, tries, {"pc": pc, "profile": name, "login": login}))
-                if len(mine) >= min(WEB_LAUNCH_PER_PC, room):
+                if len(mine) >= (room if forced is not None else min(WEB_LAUNCH_PER_PC, room)):
                     break
-        for i in range(WEB_LAUNCH_PER_PC):                        # deal them round the PCs; only what is handed out counts as issued
+        for i in range(max((len(m) for m in per), default=0)):     # deal them round the PCs; only what is handed out counts as issued
             for mine in per:
                 if i < len(mine) and len(out) < WEB_LAUNCH_MAX:
                     ent, tries, item = mine[i]
