@@ -254,6 +254,20 @@ class Spreading(unittest.TestCase):
         clock.t += fleet.FORCE_LAUNCH_MS
         self.assertIsNone(fl._forced(1, clock.t))
 
+    def test_an_agent_of_one_league_gets_only_its_launches_and_its_log_is_kept(self):
+        farm, fl, clock = self._fleet(seats=6)
+        clock.t += 40 * 60_000
+        body = lambda lg, log: {"computers": [{"name": "1", "online": True}], "profiles": [], "complete": False, "league": lg, "log": log, "ver": "x"}
+        self.assertEqual(fl.web_sync(body(2, ["12:00:00 읽기 완료"]))["launch"], [])       # LEAGUE 2's agent: nothing of LEAGUE 1
+        got = fl.web_sync(body(1, ["12:00:01 읽기 완료", "12:00:02 Launch 누름"]))["launch"]
+        self.assertTrue(got and all(x["pc"] == 1 for x in got))
+        view = {a["league"]: a for a in fl.agents_view()}
+        self.assertEqual(sorted(view), [1, 2])
+        self.assertTrue(view[1]["on"])
+        self.assertEqual(view[1]["log"][-1], "12:00:02 Launch 누름")
+        clock.t += fleet.DAY + 1
+        self.assertEqual(fl.agents_view(), [])
+
     def test_after_halt_resume_seats_start_one_after_another(self):
         farm, fl, clock = self._fleet()
         clock.t += 5 * 60_000
