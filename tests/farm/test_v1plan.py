@@ -30,12 +30,11 @@ class T(unittest.TestCase):
         self.fl.set_pc({"pc": 1, "sessions": 3})
         self.now = self.fl._now()
         n = self.now
-        self.data = v1(cars=7)              # car6 is in no ENTRY: a SPARE car
+        self.data = v1(cars=7)              # car6 is in no ENTRY (no SPARE CAR any more, 2026-12-13: E2 has a gap now)
         self.data["schedule"] = {"blocks": [
             {"entry": "E1", "car": "car1@m.com", "letter": "B", "start": n - H, "end": n + H},
             {"entry": "E1", "car": "car0@m.com", "letter": "A", "start": n + H, "end": n + 3 * H},
             {"entry": "E1", "car": "car2@m.com", "letter": "C", "start": n - 5 * H, "end": n - 4 * H},
-            {"entry": "E2", "car": "car6@m.com", "letter": "S", "start": n - H, "end": n + H},
             {"entry": "E2", "car": "car3@m.com", "letter": "A", "start": n + H, "end": n + 2 * H},
             {"entry": "E2", "car": "car4@m.com", "letter": "B", "start": n + 2 * H, "end": n + 3 * H},
             {"entry": "E2", "car": "car5@m.com", "letter": "C", "start": n + 3 * H, "end": n + 4 * H}]}
@@ -119,34 +118,17 @@ class T(unittest.TestCase):
         self.sync.run_once()
         self.assertEqual(fl._create_ops(1)[0]["login"], "car5@m.com")
 
-    def test_entry_own_spare_car(self):
-        """Owner, 2026-12-09: ENTRY = 3 CAR + its own SPARE CAR. The SPARE gets the ENTRY's COMPONENTS, its profile on 출전 등록
-        ("<league>-<slot>-S"), plays only in its ENTRY's seat by V1's S blocks, and takes no seat of its own."""
-        import fleet as F
+    def test_no_spare_car(self):
+        """Owner, 2026-12-13: V1 has no SPARE CAR. A leftover "spare" field from V1 is ignored: that CAR gets no COMPONENTS, no seat."""
         self.data["entries"][1]["spare"] = "car6@m.com"
         for e in self.data["entries"]:
             e["register"] = True
         self.sync.run_once()
-        fl, t = self.fl, [self.now]
-        fl._now = lambda: t[0]
-        g = next(g for g in fl.f["groups"] if g["n"] == 2)
-        self.assertEqual(g["spare"], "car6@m.com")
-        self.assertEqual(fl.f["roster"]["car6@m.com"]["proxy"], "10.0.0.1:80")
-        self.assertIsNone(self.slot_of("car6@m.com"))                   # no seat of its own
-        self.assertEqual(fl._plan_slot("car6@m.com", t[0]), fl.f["slots"]["1-2"])
-        made = {}
-        for _ in range(40):
-            t[0] += F.PROV_GAP_MAX_MS
-            for o in fl._create_ops(1):
-                made[o["login"]] = (o["name"], o["proxy"]["ip"])
-                fl.report({"pc": 1, "event": "op_result", "op": "create", "login": o["login"], "ok": True, "profileId": 80 + len(made)})
-        self.assertEqual(made["car6@m.com"], ("1-2-S", "10.0.0.1"))
-        self.assertIn("car6@m.com", fl.v1_register_status(t[0])["cars"])
-        # V1 takes the SPARE off the ENTRY: it loses the COMPONENTS
-        del self.data["entries"][1]["spare"]
-        self.sync.run_once()
+        g = next(g for g in self.fl.f["groups"] if g["n"] == 2)
         self.assertIsNone(g.get("spare"))
-        self.assertEqual(fl.f["roster"]["car6@m.com"]["proxy"], "")
+        self.assertEqual(self.fl.f["roster"]["car6@m.com"].get("proxy") or "", "")
+        self.assertIsNone(self.slot_of("car6@m.com"))
+        self.assertNotIn("car6@m.com", self.fl.v1_register_status(self.now)["cars"])
 
     def test_components_swap_is_fitted_for_entries_on_track(self):
         """V1 swaps an ENTRY's COMPONENTS: for an ENTRY set to 출전 the hub puts the new one on its existing profiles (one at a time,
@@ -176,7 +158,7 @@ class T(unittest.TestCase):
 
     def test_turn_follows_v1(self):
         out = self.sync.run_once()
-        self.assertEqual(out.get("plan"), 7, out)
+        self.assertEqual(out.get("plan"), 6, out)
         s1 = self.slot_of("car0@m.com")
         self.assertIsNotNone(s1, self.fl.f["slots"])
         self.assertEqual(self.fl._turn(s1, self.now), "car1@m.com")
@@ -185,12 +167,9 @@ class T(unittest.TestCase):
         _, _, win = self.fl._scheduled("car1@m.com")
         self.assertEqual(win["end"], self.now + H)
         self.assertIsNone(self.fl._scheduled("car0@m.com")[2])           # not its turn: it closes
-        # SPARE car: no seat of its own, plays in E2's seat during its block, and E2's own cars wait
+        # E2 has a gap now (V1 빈자리, no SPARE CAR): nobody runs, its own cars wait for their blocks
         s2 = self.slot_of("car3@m.com")
-        self.assertEqual(self.fl._turn(s2, self.now), "car6@m.com")
-        slot, idx, win = self.fl._scheduled("car6@m.com")
-        self.assertIs(slot, s2); self.assertIsNone(idx); self.assertIsNotNone(win)
-        self.assertIn("car6@m.com", self.fl._seat_others(s2, "car3@m.com"))
+        self.assertIsNone(self.fl._turn(s2, self.now))
         self.assertIsNone(self.fl._scheduled("car3@m.com")[2])
 
     def test_safety_on_hold(self):
@@ -281,12 +260,8 @@ class Sim(T):
         self.assertEqual([m["login"] for m in e1["members"]], ["car0@m.com", "car1@m.com", "car2@m.com"])
         self.assertEqual(sorted(b["idx"] for b in e1["plan"]), [0, 1])        # car2's block ended 4 h ago: not shown
         e2 = next(s for s in v["seats"] if s["entry"] == "E2")
-        self.assertTrue(e2["spare"]); self.assertIsNone(e2["turn"])
-        self.assertIsNone(e2["spareCar"])                               # car6 runs E2's S block but is not E2's own SPARE CAR
-        self.data["entries"][1]["spare"] = "car6@m.com"; self.sync.run_once()
-        e2 = next(s for s in self.fl.agent_view(self.now)["seats"] if s["entry"] == "E2")
-        self.assertEqual(e2["spareCar"]["login"], "car6@m.com")
-        self.assertTrue(any(b["spare"] for b in e2["plan"]))
+        self.assertFalse(e2["spare"]); self.assertIsNone(e2["turn"]); self.assertIsNone(e2["spareCar"])   # a gap: no SPARE any more
+        self.assertFalse(any(b["spare"] for b in e2["plan"]))
         # the level only: no 기량 name (V1 has none any more, 형 2026-12-12), no RACER 성격, never the job
         import json
         a = self.farm.s["accounts"].setdefault("900", {"id": "900", "name": "car1@m.com"})
@@ -751,20 +726,6 @@ class Recheck(Stage):
         self.assertTrue(fl.f["roster"]["car0@m.com"]["webRes"]["ok"])    # the result itself is taken
         self.assertIn("car1@m.com", [x["login"] for x in fl.web_sync({"ask": True})["launch"]])
 
-    def test_spare_has_a_seat_when_its_entry_cars_have_no_block(self):
-        """All 3 CARs of an ENTRY FINISH (or READY with no time left): V1's blocks that day are its SPARE CAR's only. The hub found
-        the ENTRY's seat only through its 3 CARs' blocks, so the SPARE had none and was told to close. V1's ENTRY list says it."""
-        n = self.now
-        self.data["entries"][1]["spare"] = "car6@m.com"
-        self.data["schedule"] = {"blocks": [{"entry": "E2", "car": "car6@m.com", "letter": "S", "start": n - H, "end": n + H}]}
-        self.sync.run_once()
-        fl = self.fl
-        self.assertEqual(fl._plan_slot("car6@m.com", n), fl.f["slots"]["1-2"])
-        slot, idx, win = fl._scheduled("car6@m.com")
-        self.assertEqual((slot, win and win["login"]), (fl.f["slots"]["1-2"], "car6@m.com"))
-        self.acct("car6@m.com", 906)
-        self.assertEqual(fl._decide("906", 1)["action"], "level")
-
 
 class Leveling(Stage):
     """형 (2026-12-12, V1 H1 #27): no stages any more. Every CAR keeps leveling ONE character, no target, in 3 shifts."""
@@ -833,7 +794,6 @@ class BankCards(T):
         return ops
 
     def test_cards_named_in_order_with_their_car_then_components(self):
-        self.data["entries"][1]["spare"] = "car6@m.com"
         self.sync.run_once()
         fl, t = self.fl, [self.now]
         fl._now = lambda: t[0]
@@ -846,19 +806,18 @@ class BankCards(T):
         names = [o for o in ops if "name" in o]
         self.assertEqual([(o["profile"], o["name"], o["email"]) for o in names],
                          [(100, "1-1-A", "car0@m.com"), (101, "1-1-B", "car1@m.com"), (102, "1-1-C", "car2@m.com"),
-                          (103, "1-2-A", "car3@m.com"), (104, "1-2-B", "car4@m.com"), (105, "1-2-C", "car5@m.com"),
-                          (106, "1-2-S", "car6@m.com")])
+                          (103, "1-2-A", "car3@m.com"), (104, "1-2-B", "car4@m.com"), (105, "1-2-C", "car5@m.com")])
         self.assertEqual(names[0]["password"], "PW0")
         first_px = next(k for k, o in enumerate(ops) if "proxyId" in o)
         self.assertTrue(all("name" in o for o in ops[:first_px]))           # every name before any COMPONENTS
         px = {o["profile"]: o["proxyId"] for o in ops if "proxyId" in o}
-        self.assertEqual(px, {100: 1, 101: 1, 102: 1, 103: 2, 104: 2, 105: 2, 106: 2})
+        self.assertEqual(px, {100: 1, 101: 1, 102: 1, 103: 2, 104: 2, 105: 2})
         self.assertEqual(fl.f["roster"]["car4@m.com"]["profileId"], 104)
         self.assertEqual(fl._card_name("car4@m.com"), "1-2-B")
         self.assertEqual(next(c for c in cards if c["id"] == 99)["name"], "my tower")
-        self.assertEqual(next(c for c in cards if c["id"] == 107)["name"], "KI***@yahoo.com")   # one card left over
+        self.assertEqual([c["name"] for c in cards if c["id"] in (106, 107)], ["KI***@yahoo.com"] * 2)   # two cards left over
         v = fl.f["v1cards"]
-        self.assertEqual((v["cars"], v["named"], v["free"]), (7, 7, 1))
+        self.assertEqual((v["cars"], v["named"], v["free"]), (6, 6, 2))
 
     def test_password_only_to_a_trusted_tower(self):
         self.sync.run_once()
