@@ -417,7 +417,7 @@ def do_proxies(page, base, items, real):
     try:
         goto(page, base); settle(page); time.sleep(1)
         comps = read_computers(page)
-        idx = next((i for i, c in enumerate(comps) if c["online"]), None)
+        idx = next((i for i, c in enumerate(comps) if (is_mine(c) if LEAGUE else c["online"])), None)
         if idx is None:
             idx = 0 if comps else None
         if idx is None:
@@ -548,6 +548,12 @@ def settle(page):
     time.sleep(1)
 
 
+def is_mine(comp):
+    """The Violet computer of this agent's LEAGUE: named by its number ("7" or "07")."""
+    n = str(comp.get("name") or "").strip()
+    return bool(LEAGUE) and n.isdigit() and int(n) == LEAGUE
+
+
 def read_all(page, base, include_offline=False):
     """Online state comes from the home page. The profile list is the same account-wide on every computer, so ONE computer page is
     enough: stop as soon as a page shows all profiles the tab says exist (a computer on which a profile is running may show one less)."""
@@ -559,7 +565,7 @@ def read_all(page, base, include_offline=False):
     have_full = False
     for i, c in enumerate(comps):
         item = {k: v for k, v in c.items() if k != "href"}
-        if (c["online"] or include_offline) and not have_full:
+        if (is_mine(c) if LEAGUE else (c["online"] or include_offline)) and not have_full:   # one LEAGUE: only its own computer (형 2026-12-12)
             try:
                 open_computer(page, base, c, i)
                 item.update(read_profiles(page))
