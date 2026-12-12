@@ -2409,7 +2409,8 @@ class Fleet:
             out["waiting"] = show
         vc = self.f.get("v1cards")
         if vc and vc.get("cars") and (vc.get("named") != vc.get("cars") or vc.get("px") or vc.get("noComponents")):
-            out["cards"] = {k: vc[k] for k in ("cars", "named", "naming", "noCard", "noSecret", "px", "noComponents", "free") if vc.get(k)}
+            out["cards"] = {k: vc[k] for k in ("cars", "named", "naming", "noCard", "noSecret", "px", "noComponents", "free",
+                                                     "violet", "violetManaged", "missEx", "violetEx") if vc.get(k)}
         return "status: " + json.dumps(out, ensure_ascii=False, sort_keys=True)
 
     def _fast_view(self, key: str, now: int):
@@ -3758,6 +3759,8 @@ class Fleet:
         out["free"] = len(free)
         if not out["naming"]:                                    # 형: names first, every one of them; then the COMPONENTS
             vpx = {f"{x['ip']}:{x['port']}": x["id"] for x in self.f["proxies"] if not x.get("managed")}
+            out["violet"] = len(self.f["proxies"])               # why COMPONENTS do not go on: what Violet's Proxies list holds
+            out["violetManaged"] = sum(1 for x in self.f["proxies"] if x.get("managed"))
             for code, login, g in slots:
                 prof = by_name.get(code.lower())
                 if prof is None or prof["id"] in active:
@@ -3765,6 +3768,9 @@ class Fleet:
                 want = vpx.get(g.get("proxy") or "")
                 if g.get("proxy") and want is None:
                     out["noComponents"] += 1
+                    if not out.get("missEx"):
+                        out["missEx"] = g["proxy"]                   # one V1 COMPONENTS address Violet's list lacks
+                        out["violetEx"] = next(iter(vpx), "") or next((f"{x['ip']}:{x['port']}" for x in self.f["proxies"]), "")
                 elif want is not None and prof.get("proxyId") != want:
                     pm._enqueue(prof, {"proxyId": want}, None)
                     out["px"] += 1
