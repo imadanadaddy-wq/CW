@@ -12,7 +12,9 @@ v.push = lambda server, token, body: sent.append(body)
 v.LAUNCH_GAP_S = v.LAUNCH_CHECK_S = 0
 started = set()
 class P:
-    def evaluate(self, js, args):
+    def evaluate(self, js, args=None):
+        if js == v.JS_FORGET_INDEX:
+            return None
         name, press = args[1], args[2]
         if name == "x":
             return "nocard"

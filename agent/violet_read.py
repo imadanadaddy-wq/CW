@@ -234,28 +234,42 @@ def build_payload(dump, complete=True):
 
 LAUNCH_GAP_S = 0.3   # between two Launch presses on one computer page (형 2026-12-12: 파바박, was 1.5)
 JS_CLICK_LAUNCH = """([labels, name, press]) => {
-  // the Launch button on the card of profile `name` (its first line). press=false only looks. Returns "pressed" | "disabled" | "nocard".
+  // the Launch button on the card of profile `name` (its first line, or the line before its e-mail). press=false only looks.
+  // Returns "pressed" | "disabled" | "nocard".
+  // 형 (2026-12-12, 600+ cards): the page is indexed ONCE (name -> button) and kept on window; a press looks its card up there instead of
+  // walking every card again. The index is built again when a looked-up button is gone, or when a name is missing and the index is
+  // older than 1 s (one rebuild covers a whole batch of presses or checks).
   const sel = 'button, a, [role=button]';
   // a profile card holds one masked e-mail: never climb into a parent that holds two (running neighbours show no Launch)
   const mails = (x) => ((x.innerText || '').match(/[^\\s]*\\*{2,}@[^\\s]*/g) || []).length;
   const isBtn = (x) => labels.includes((x.innerText || '').trim()) && ![...x.querySelectorAll(sel)].some((y) => labels.includes((y.innerText || '').trim()));
-  for (const b of [...document.querySelectorAll(sel)].filter(isBtn)) {
-    let el = b;
-    while (el.parentElement && [...el.parentElement.querySelectorAll(sel)].filter(isBtn).length === 1 && mails(el.parentElement) <= 1) el = el.parentElement;
-    const ls = (el.innerText || '').split('\\n').map((x) => x.trim()).filter(Boolean), ix = ls.findIndex((x) => /\\*{2,}@/.test(x));
-    if (ls[0] !== name && !(ix > 0 && ls[ix - 1] === name)) continue;     // its name: the first line, or the line before its e-mail
-    if (b.disabled || b.getAttribute('aria-disabled') === 'true') return 'disabled';
-    if (!press) return 'pressed';
-    // the whole pointer sequence, not only click(): some buttons start on pointerdown/mousedown and ignore a bare click
-    b.scrollIntoView({block: 'center'});
-    const r = b.getBoundingClientRect(), at = {bubbles: true, cancelable: true, view: window, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2, button: 0};
-    for (const t of ['pointerover', 'pointerenter', 'mouseover', 'pointerdown', 'mousedown', 'pointerup', 'mouseup'])
-      b.dispatchEvent(t.startsWith('pointer') ? new PointerEvent(t, {...at, pointerId: 1, pointerType: 'mouse', isPrimary: true}) : new MouseEvent(t, at));
-    b.click();
-    return 'pressed';
-  }
-  return 'nocard';
+  const build = () => {
+    const idx = new Map();
+    for (const b of [...document.querySelectorAll(sel)].filter(isBtn)) {
+      let el = b;
+      while (el.parentElement && [...el.parentElement.querySelectorAll(sel)].filter(isBtn).length === 1 && mails(el.parentElement) <= 1) el = el.parentElement;
+      const ls = (el.innerText || '').split('\\n').map((x) => x.trim()).filter(Boolean), ix = ls.findIndex((x) => /\\*{2,}@/.test(x));
+      for (const n of [ls[0], ix > 0 ? ls[ix - 1] : null]) if (n && !idx.has(n)) idx.set(n, b);
+    }
+    window.__hvIdx = idx; window.__hvAt = Date.now(); window.__hvUrl = location.href;
+    return idx;
+  };
+  const live = (b) => b && b.isConnected && labels.includes((b.innerText || '').trim());
+  let idx = window.__hvIdx && window.__hvUrl === location.href ? window.__hvIdx : build();
+  let b = idx.get(name);
+  if ((b && !live(b)) || (!b && Date.now() - (window.__hvAt || 0) > 1000)) { idx = build(); b = idx.get(name); }
+  if (!live(b)) return 'nocard';
+  if (b.disabled || b.getAttribute('aria-disabled') === 'true') return 'disabled';
+  if (!press) return 'pressed';
+  // the whole pointer sequence, not only click(): some buttons start on pointerdown/mousedown and ignore a bare click
+  b.scrollIntoView({block: 'center'});
+  const r = b.getBoundingClientRect(), at = {bubbles: true, cancelable: true, view: window, clientX: r.x + r.width / 2, clientY: r.y + r.height / 2, button: 0};
+  for (const t of ['pointerover', 'pointerenter', 'mouseover', 'pointerdown', 'mousedown', 'pointerup', 'mouseup'])
+    b.dispatchEvent(t.startsWith('pointer') ? new PointerEvent(t, {...at, pointerId: 1, pointerType: 'mouse', isPrimary: true}) : new MouseEvent(t, at));
+  b.click();
+  return 'pressed';
 }"""
+JS_FORGET_INDEX = "() => { window.__hvIdx = null; }"   # before each batch of presses / checks: index the page as it is now
 LAUNCH_CHECK_S = 3   # after the presses on one page: a card that still shows an enabled Launch this long after did not start
 
 
@@ -469,6 +483,7 @@ def do_launches(page, base, items, real, server=None, token=None):
             if not comps[idx].get("href"):
                 comps = None                          # opened by clicking on the list page: read the list again for the next computer
             sent = []
+            page.evaluate(JS_FORGET_INDEX)
             for it in its:
                 label = f"컴퓨터 {pc} · 프로필 '{it['profile']}'"
                 got = page.evaluate(JS_CLICK_LAUNCH, [LAUNCH, it["profile"], True])
@@ -481,6 +496,7 @@ def do_launches(page, base, items, real, server=None, token=None):
             if sent:                                  # did it take? a started profile's card no longer offers Launch
                 time.sleep(max(0.0, LAUNCH_CHECK_S - LAUNCH_GAP_S))
                 miss = []
+                page.evaluate(JS_FORGET_INDEX)
                 for it in sent:
                     label = f"컴퓨터 {pc} · 프로필 '{it['profile']}'"
                     still = page.evaluate(JS_CLICK_LAUNCH, [LAUNCH, it["profile"], False]) == "pressed"
