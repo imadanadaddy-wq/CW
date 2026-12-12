@@ -22,6 +22,7 @@ from typing import Callable
 # profile name; without an entry the profile is expected to carry the job's own name). The list Violet's Auto Char panel reports
 # (core.autochar.get_classes: GMS class labels) is not used.
 CLASSES = ["전사", "씨프", "어쌔신", "궁수"]
+V1_CLASS = "씨프"                 # 형 (2026-12-12): in V1 mode every RACER is a 씨프; no job is chosen at random any more
 
 DEFAULT_SETTINGS = {
     "targetLevel": 15,
@@ -394,6 +395,8 @@ class FarmStore:
         return 2 if (self._profile_for(cls) or "").lower() in names else 1
 
     def _choose_class(self) -> str | None:
+        if getattr(self, "v1", False):
+            return V1_CLASS
         st = self.s["settings"]
         if st["classMode"] == "fixed" and st["fixedClass"]:
             return st["fixedClass"]
@@ -406,6 +409,13 @@ class FarmStore:
         """A character not made yet whose job has no creation profile in Violet gets a job that has one (random mode only): the
         worker would wait for a profile that does not exist. A made character keeps its job."""
         cls = (a.get("run") or {}).get("class") or a.get("class")
+        if getattr(self, "v1", False):                  # V1 mode: a character not made yet is always made a 씨프 (a made one keeps its job)
+            if cls and cls != V1_CLASS and a.get("needCreate") and not a.get("charName"):
+                a["class"] = V1_CLASS
+                if a.get("run"):
+                    a["run"]["class"] = V1_CLASS
+                self._log("info", f"job {cls} -> {V1_CLASS}: every RACER is a {V1_CLASS} (no character made yet)", a["id"])
+            return
         if not cls or not a.get("needCreate") or a.get("charName") or self._ready_level(cls) > 0:
             return
         st = self.s["settings"]

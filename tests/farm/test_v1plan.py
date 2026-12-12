@@ -673,7 +673,7 @@ class Stage(Relay):
         self.farm.report(dict(zero), decide=lambda aid: {})
         self.assertEqual((a["charName"], a["chars"], a["needCreate"]), (None, {}, True))
         cmd = fl._decide("901", 1)
-        self.assertEqual((cmd["needCreate"], cmd["class"]), (True, "궁수"))
+        self.assertEqual((cmd["needCreate"], cmd["class"]), (True, "씨프"))         # made new: every RACER is a 씨프 now (형, 2026-12-12)
         b = self.acct("car0@m.com", 900, state="ON", charName="Speed0", needCreate=False, chars={"speed": {"name": "Speed0", "class": None}})
         self.farm.report({"account": "900", "event": "char_missing", "charName": None, "count": 0}, decide=lambda aid: {})
         self.farm.report({"account": "900", "event": "heartbeat", "level": 5, "charName": "Speed0"}, decide=lambda aid: {})
@@ -687,8 +687,7 @@ class Stage(Relay):
         self.sync.run_once()
         fl = self.fl
         a = self.acct("car1@m.com", 901, stage="LOGIN")
-        self.farm.s["classes"] = []
-        self.farm.s["settings"]["excluded"] = []
+        self.farm._choose_class = lambda: None                         # (V1 mode always has 씨프: a job that cannot be had, simulated)
         cmd = fl._decide("901", 1)
         self.assertEqual((cmd["action"], cmd["reason"]), ("idle", "no_task"))
         self.assertNotIn("_why", cmd)
@@ -900,6 +899,24 @@ class BankCards(T):
         t[0] += 2000
         self.assertFalse([o for o in fl._ops(1, trusted=False, ctl=True) if o["op"] == "update"])
         self.assertEqual([o["name"] for o in fl._ops(1, ctl=True) if o["op"] == "update"], ["1-1-A"])
+
+
+class Thief(Stage):
+    """형 (2026-12-12): every RACER is a 씨프; no job is given at random."""
+
+    def test_new_racer_is_a_thief_and_an_unmade_one_becomes_one(self):
+        self.sync.run_once()
+        a = self.acct("car1@m.com", 901)
+        self.goal(Leveling.LV())
+        cmd = self.fl._decide("901", 1)
+        self.assertEqual((cmd["needCreate"], cmd["class"]), (True, "씨프"))
+        b = self.acct("car0@m.com", 900, needCreate=True, charName=None, **{"class": "전사"})
+        b["run"] = {"n": 3, "class": "전사", "main": True, "startedAt": 0, "target": None, "quests": []}
+        self.fl.farm._fix_class(b)
+        self.assertEqual((b["class"], b["run"]["class"]), ("씨프", "씨프"))
+        c = self.acct("car2@m.com", 902, needCreate=False, charName="War1", **{"class": "전사"})
+        self.fl.farm._fix_class(c)
+        self.assertEqual(c["class"], "전사")                     # a made character keeps its job
 
 if __name__ == "__main__":
     unittest.main()
