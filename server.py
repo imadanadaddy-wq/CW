@@ -181,6 +181,27 @@ AGENT_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/web", "/api
 # V1 mode (V1_SYNC=1): the hub is a switchboard between V1 and the Lua / the agent (owner, 2026-12-09). What it relays stays open:
 # the games' hello / report, the agent's read and its RACER 전환 test, the typist. Every other route was a control of the hub's own
 # (old dashboard: stop, hold, marks, groups, own plan, 집결 / 이전, settings) and is refused then: those are set in V1.
+AGENT_FILES = ("dash_agent.pyw", "violet_read.py", "logo.png", "herv.ico")   # what an agent may fetch to update itself (Dockerfile copies them)
+_agent_files = None
+
+
+def agent_files() -> dict:
+    """{name: (sha256 hex, bytes)} of agent/ as deployed. Read once: the files of an image never change."""
+    global _agent_files
+    if _agent_files is None:
+        import hashlib
+        out = {}
+        for name in AGENT_FILES:
+            try:
+                with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "agent", name), "rb") as handle:
+                    data = handle.read()
+            except OSError:
+                continue
+            out[name] = (hashlib.sha256(data).hexdigest(), data)
+        _agent_files = out
+    return _agent_files
+
+
 V1_OPEN_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/web", "/api/fleet/swap", "/api/fleet/typist", "/api/farm/typist",
                   "/api/fleet/webhook", "/api/fleet/secrets/export", "/api/fleet/items", "/api/farm/names"}
 V1_MODE_ERROR = {"error": "v1_mode", "text": "V1 기준으로 움직이는 중이라 허브에서는 바꿀 수 없어요. V1에서 바꿔 주세요."}
@@ -449,6 +470,16 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 if not self._authorized():
                     return self._send(401, {"error": "unauthorized"})
                 return self._send_state(*market.response())
+            if parsed.path in ("/api/fleet/agentfiles", "/api/fleet/agentfile"):
+                # the agent keeps itself up to date (형 2026-12-13): the files of this deployment's agent/ folder, by name and hash
+                if not (self._authorized() or self._is_agent()):
+                    return self._send(401, {"error": "unauthorized"})
+                if parsed.path == "/api/fleet/agentfiles":
+                    return self._send(200, {"files": [{"name": n, "sha": h, "size": len(d)} for n, (h, d) in sorted(agent_files().items())]})
+                hit = agent_files().get((urllib.parse.parse_qs(parsed.query).get("name") or [""])[0])
+                if hit is None:
+                    return self._send(404, {"error": "no such file"})
+                return self._send_bytes(200, "application/octet-stream", hit[1])
             if parsed.path == "/api/fleet/agentview" and fleet is not None:
                 if not self._authorized():
                     return self._send(401, {"error": "unauthorized"})

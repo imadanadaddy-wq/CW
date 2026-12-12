@@ -1750,6 +1750,10 @@ class Fleet:
                 self._save()
                 return {"ok": True}
         done = self._web_px_done(body.get("pxDone"), now) + self._web_launch_done(body.get("launchDone"), now)
+        if body.get("re") and "launchDone" not in body:
+            # an agent that says "re" answers every hand-out with launchDone before it asks again (and sends that answer again until
+            # it arrives). So a look without one means the hand-out never reached it: hand it out again now, not 2 minutes later.
+            self._web_lost(only_lg, now)
         if body.get("ask") and ("launchDone" in body or "pxDone" in body):
             # only the results of what it just did: the agent does not read this answer, so nothing is handed out here. Handed
             # out, it was counted as given (and a forced press taken off its list) but never pressed: that RACER then waited 2 min.
@@ -1908,11 +1912,37 @@ class Fleet:
             ent = self.f["roster"].get(str(it.get("login") or "")[:120])
             if ent is None:
                 continue
-            n += 1
+            rec = self.f["issued"].get("w:" + str(it.get("login") or "")[:120])
             ok = bool(it.get("ok"))
+            if rec is not None:
+                was = ent.get("webRes") or {}
+                if rec.get("ans") and was.get("ok") == ok and was.get("why") == ("" if ok else str(it.get("why") or "error")[:20]):
+                    continue                               # the same answer again (the agent did not see our reply): counted once
+                rec["ans"] = now
+            n += 1
             ent["webRes"] = {"t": now, "ok": ok, "why": "" if ok else str(it.get("why") or "error")[:20]}
             if ok:
                 ent["webPress"] = int(ent.get("webPress") or 0) + 1
+        return n
+
+    def _web_lost(self, leagues, now: int) -> int:
+        """Launches handed to the agent of `leagues` (None = the one agent for every LEAGUE) that it never answered, although it
+        asks again: the answer that carried them was lost on the way. Their hand-out is forgotten, so web_launch gives them out
+        again at once. Nothing was pressed for them (the agent answers every hand-out it receives before its next look)."""
+        n = 0
+        for key, rec in list(self.f["issued"].items()):
+            if not key.startswith("w:") or rec.get("ans") or (leagues is not None and rec.get("pc") not in leagues):
+                continue
+            ent = self.f["roster"].get(key[2:]) or {}
+            if (ent.get("webRes") or {}).get("t", 0) >= rec.get("t", 0):
+                continue                                   # answered (a record from before "ans" existed)
+            del self.f["issued"][key]
+            if ent.get("webTry"):
+                ent["webTry"] = max(0, int(ent["webTry"]) - 1)
+            n += 1
+        if n:
+            self.farm._log("info", f"web agent: {n} launch hand-out(s) never reached the agent"
+                                   + (f" of LEAGUE {sorted(leagues)[0]}" if leagues else "") + ": handed out again")
         return n
 
     def _web_px_done(self, items, now: int) -> int:

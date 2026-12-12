@@ -34,6 +34,17 @@ class Image(unittest.TestCase):
         self.assertEqual(images - copied, set(), "images the server serves but the Dockerfile does not copy")
         self.assertEqual({n for n in images if not os.path.isfile(os.path.join(ROOT, n))}, set(), "images the server names that are not in the repo")
 
+    def test_agent_files_are_copied(self):
+        import sys
+        sys.path.insert(0, ROOT)
+        from server import AGENT_FILES, agent_files
+        with open(os.path.join(ROOT, "Dockerfile"), encoding="utf-8") as handle:
+            copied = set(re.search(r"^COPY (.+) \./agent/$", handle.read(), re.M).group(1).split())
+        self.assertEqual(copied, {"agent/" + n for n in AGENT_FILES})
+        self.assertEqual(set(agent_files()), set(AGENT_FILES))
+        self.assertIn(b'TOKEN = ""', agent_files()["dash_agent.pyw"][1])        # never a token in what the hub hands out
+
+
 
 if __name__ == "__main__":
     unittest.main()
