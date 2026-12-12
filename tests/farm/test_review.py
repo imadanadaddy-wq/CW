@@ -219,9 +219,9 @@ class Spreading(unittest.TestCase):
             farm2 = FarmStore(None, clock=clock); farm2.s = json.loads(json.dumps(state))
             return Fleet(farm2)
         t0 = clock.t
-        a = self._drain(restart(), clock)
+        a = self._drain(restart(), clock, 1200)                      # 5 at once per LEAGUE until their games come up (here they never do)
         clock.t = t0
-        b = self._drain(restart(), clock)
+        b = self._drain(restart(), clock, 1200)
         started = {k: v for k, v in a.items() if k in due}
         self.assertEqual(set(started), set(due))
         self.assertEqual(a, b)                                       # same order and same seconds after every restart
@@ -231,6 +231,8 @@ class Spreading(unittest.TestCase):
         for v in started.values():
             per_sec[v] = per_sec.get(v, 0) + 1
         self.assertLessEqual(max(per_sec.values()), fleet.WEB_LAUNCH_MAX)
+        for t in started.values():                                   # never more than 5 starting in one LEAGUE at once
+            self.assertLessEqual(sum(1 for v in started.values() if t <= v < t + fleet.STARTING_MS // 1000), fleet.LAUNCH_AT_ONCE)
 
     def test_after_halt_resume_seats_start_one_after_another(self):
         farm, fl, clock = self._fleet()
