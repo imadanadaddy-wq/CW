@@ -57,7 +57,7 @@ POST /api/proxy-check     {"targets": ["1.2.3.4", "host:port:user:pass"]}
 이 서버(HERV DASH, 옛 CW)는 게임에서 온 데이터를 받아 V1으로 빠르게 넘기는 역할이다. V1으로 가는 데이터는 모두 이 서버를 거친다.
 
 컨트롤러가 보내는 hello / report를 이 서버가 처리한 뒤, 같은 내용을 V1 대시보드에도 1초마다 묶어서 보낸다 (`POST <MIRROR_URL>/api/feed`, gzip, 바뀐 게임 줄만 · 안 바뀐 줄도 30초에 한 번).
-켜려면 환경 변수 `MIRROR_URL`(예: `https://vleague.up.railway.app`)과 `MIRROR_TOKEN`(V1의 `API_TOKEN`)을 넣는다. 비우면 꺼진다.
+켜려면 환경 변수 `MIRROR_URL`(예: `https://vcw.up.railway.app`)과 `MIRROR_TOKEN`(V1의 `API_TOKEN`)을 넣는다. 비우면 꺼진다.
 
 - 한 줄 = 게임 하나: 로그인(V1의 CAR 이름 A), 역할(`worker` / `tower`), 레벨, State, 21 run 번호, 끝낸 퀘스트 수, 채널 · 맵, 메소, PC, 프록시(ip:port), 그룹(V1의 ENTRY).
 - 프록시 = V1의 COMPONENTS: 프록시 목록(ip:port:user:password, 비밀번호 저장소에서)이 바뀔 때마다 같이 보낸다. 계정 비밀번호와 이 서버의 토큰은 보내지 않는다. V1이 꺼져 있어도 게임 쪽은 그대로 돌고, 못 보낸 줄은 다음 묶음에 다시 간다.
