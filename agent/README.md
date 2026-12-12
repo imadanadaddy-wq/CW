@@ -63,3 +63,7 @@ python violet_read.py --server https://hcw.up.railway.app --all --launch --loop 
 ## 자동 업데이트 (2026-12-13)
 
 창이 켜질 때와 10분마다 허브(`/api/fleet/agentfiles`)에 물어보고, 다른 파일(dash_agent.pyw, violet_read.py, logo.png, herv.ico)만 받아 스스로 다시 켜요. 받은 파일은 해시와 문법을 확인한 뒤에만 바꾸고, 옛 파일은 `backup/prev_*`에 남겨요. RACER를 켜는 중(최근 60초)에는 미뤄요. 토큰은 이 PC의 `agent_settings.json`에 그대로 있어요.
+
+## 파이썬 없는 PC (2026-12-13)
+
+`HERV DASH.exe`를 더블클릭하면 돼요. 파이썬이 없으면 같은 폴더의 `setup.cmd`가 열려서 Python 3.12(이 사용자용, 관리자 권한 불필요)와 브라우저 도구, Firefox를 받아 설치한 뒤 에이전트를 켜요. 한 번만 하면 돼요.
