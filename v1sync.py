@@ -36,12 +36,6 @@ import urllib.request
 
 TIMEOUT_S = 10
 FORCE_MAX_AGE_MS = 10 * 60_000   # 단계 바꾸기: a command from V1 is run only this soon after it was given
-FORCE_ACTIONS = {                 # V1 stage -> the hub's old test action (CHALLENGE WEEK depends on the state: see _force_one)
-    "NEWBIE": "test_new",         # a new slot from the start (first 기량 to 15 again)
-    "READY": "mark_wait",         # the first 기량 counts as reached: 72 h from now
-    "NEXT": "test_target",        # the 기량 being grown counts as reached: the next one starts
-    "FINAL DAY": "test_complete",
-}
 ALERT_AFTER_S = 60      # V1 not read (or no schedule) this long: the owner is told once (Discord webhook + log), and again when it is back
 
 
@@ -252,50 +246,6 @@ class V1Sync:
             done[login] = rec
             print("v1sync force: " + json.dumps({"car": login, **rec}, ensure_ascii=False), flush=True)
         return changed
-
-    def _apply_force(self, data: dict) -> int:
-        """단계 바꾸기 (V1 PIT): V1 puts {"id", "to", "at"} on a CAR, the hub carries it out once with the old test actions. The hub
-        decides nothing: it only maps the V1 stage onto its own state. A command older than FORCE_MAX_AGE_MS is not run (a fresh hub
-        state must not replay old ones)."""
-        done = self.fleet.f.setdefault("v1force", {})
-        n = 0
-        for c in data.get("cars") or []:
-            f = c.get("force") if isinstance(c, dict) else None
-            name = _s(c.get("name"), 120) if isinstance(c, dict) else ""
-            if not isinstance(f, dict) or not name or not f.get("id") or (done.get(name) or {}).get("id") == f["id"]:
-                continue
-            rec = {"id": f["id"], "to": f.get("to"), "t": self.fleet._now()}
-            try:
-                at = int(datetime.fromisoformat(str(f.get("at")).replace("Z", "+00:00")).timestamp() * 1000)
-            except (TypeError, ValueError):
-                at = 0
-            if abs(self.fleet._now() - at) > FORCE_MAX_AGE_MS:
-                rec["err"] = "old"
-            else:
-                rec.update(self._force_one(name, f.get("to")))
-            done[name] = rec
-            n += 1
-            print("v1sync force: " + json.dumps({"car": name, **rec}, ensure_ascii=False), flush=True)
-        return n
-
-    def _force_one(self, login: str, to) -> dict:
-        with self.lock:
-            ent = self.fleet.f["roster"].get(login) or {}
-            pid = ent.get("profileId")
-            a = self.fleet.farm.s["accounts"].get(str(pid)) if pid is not None else None
-            if a is None:
-                return {"err": "not started yet"}
-            if to == "CHALLENGE WEEK":
-                action = "test_ready" if a["state"] == "WAIT" else "mark_on"
-            else:
-                action = FORCE_ACTIONS.get(to)
-            if not action:
-                return {"err": "unknown stage"}
-            got = self.fleet.farm.account_action({"id": a["id"], "action": action})
-            if got.get("error"):
-                return {"err": str(got["error"])[:80], "action": action}
-            a["activity"] = "idle"            # the game that runs it gets its new task with its next report
-            return {"ok": True, "action": action}
 
     def _preview(self, data: dict, want: dict) -> dict:
         """V1_SYNC=dry: what V1_SYNC=1 would change here. Nothing is applied."""

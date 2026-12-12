@@ -19,7 +19,6 @@ VIOLET, MAGENTA, GOOD, WARN, BAD, CYAN = "#5b4a99", "#b48ac9", "#7cc8a4", "#dcc2
 LETTER = {0: "#9b8fd0", 1: "#cf9bb8", 2: "#86bfca", "S": "#8d92a5"}
 GRAD = ("#241a3d", "#3f2f6b", "#5c3a72")
 ALPHA = 0.94                  # window transparency (1 = solid)
-SKILL = {"perf": "퍼포먼스", "speed": "스피드", "safety": "안전"}      # V1's names of the three 기량
 
 F, FS, D = "Malgun Gothic", "Malgun Gothic", "Segoe UI"     # replaced by the bundled fonts when they load (load_fonts)
 
@@ -187,15 +186,44 @@ def install_update(new, token):
         os.replace(path + ".new", path)
 
 
+def tried_of(argv):
+    """The files (name -> sha) the window that started this one had just put in (--tried=name:sha,...), else nothing."""
+    for a in argv:
+        if a.startswith("--tried="):
+            return dict(x.split(":", 1) for x in a[len("--tried="):].split(",") if ":" in x)
+    return {}
+
+
+def stuck(want, tried):
+    """True when every file that still differs is one that was just put in, as it is now: putting it in again would only start the
+    window again and again. Anything new from the hub (another deployment) is taken at once, on any check (the old rule skipped
+    every update after the first one: a window started by an update never took the next)."""
+    return bool(want) and all(tried.get(n) == sha for n, sha in want.items())
+
+
+# exit 0 = the browser tool and its Firefox are there, 2 = no browser tool, 3 = the tool without its Firefox
+HAVE_FIREFOX = """import os, sys
+try:
+    from playwright.sync_api import sync_playwright
+except Exception:
+    sys.exit(2)
+try:
+    with sync_playwright() as p:
+        sys.exit(0 if os.path.exists(p.firefox.executable_path) else 3)
+except Exception:
+    sys.exit(3)
+"""
+
+
 def hm(ms):
     return time.strftime("%H:%M", time.localtime(ms / 1000))
 
 
-def skill_text(m):
-    """'스피드 12': the 기량 the level counts for (hub's naming.json) and its level. RACER 성격 is gone (2026-12-12)."""
+def level_text(m):
+    """'레벨 12'. V1 shows no 기량 names any more, only the level (형 2026-12-12)."""
     if not m or m.get("level") is None:
-        return "기량 -"
-    return f"{SKILL.get(m.get('skill'), '기량')} {m['level']}"
+        return "레벨 -"
+    return f"레벨 {m['level']}"
 
 
 def letter(i):
@@ -316,6 +344,7 @@ class App:
         root.after(400, self.refresh)
         self.resume = "--resume" in sys.argv          # started again by its own update: no LEAGUE question, straight on
         self.last_press = 0
+        self.tried, self.told = tried_of(sys.argv), None   # what the update that started this window put in
         root.after(250, lambda: self.update_check(first=True))
         root.after(600_000, self.update_check)
 
@@ -551,7 +580,7 @@ class App:
             else:
                 m = s.get("spareCar") if turn == "S" else s["members"][turn] if isinstance(turn, int) and turn < len(s["members"]) else None
                 on = bool(m and m.get("online"))
-                lv = f" · {skill_text(m)}" if m and m.get("level") is not None else ""
+                lv = f" · {level_text(m)}" if m and m.get("level") is not None else ""
                 sub, scol = ((f"{letter(turn)} {m['where']}", WARN) if on and m.get("where") else (f"{letter(turn)} 달리는 중{lv}", col) if on
                              else (f"{letter(turn)} {s.get('why') or '출발 대기'}", WARN))
             c.create_text(22, y + 37, text=sub, anchor="w", fill=scol, font=(F, 9))
@@ -638,8 +667,11 @@ class App:
 
     def got_update(self, res, first):
         new = res.get("new") or {}
-        if new and "--updated" in sys.argv:           # just updated and still different: never a restart loop
-            self.say("업데이트가 맞지 않아요. 지금 파일로 계속해요.", "warn")
+        want = {n: sha_of(n, d) for n, d in new.items()}
+        if stuck(want, self.tried):                  # just put in and still different: never a restart loop
+            if want != self.told:
+                self.say("업데이트가 맞지 않아요. 지금 파일로 계속해요.", "warn")
+                self.told = want
             new = {}
         if not new:                                   # up to date, or the hub could not be asked: carry on as we are
             return self.begin() if first else None
@@ -653,7 +685,8 @@ class App:
             return self.begin() if first else None
         self.set_status("업데이트 중", WARN)
         self.stop()
-        args = [sys.executable, os.path.join(HERE, "dash_agent.pyw")] + ["--updated"] + (["--resume"] if running or self.resume else [])
+        args = ([sys.executable, os.path.join(HERE, "dash_agent.pyw"), "--updated", "--tried=" + ",".join(f"{n}:{h}" for n, h in sorted(want.items()))]
+                + (["--resume"] if running or self.resume else []))
         try:
             subprocess.Popen(args, cwd=HERE)
         except Exception as exc:
@@ -724,9 +757,15 @@ class App:
         # the token goes to the agent in its environment, not on its command line (any program on the PC can read command lines)
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1", DASH_TOKEN=token)
         try:
-            if subprocess.run([py, "-c", "import playwright"], cwd=HERE, creationflags=flags, capture_output=True).returncode != 0:
+            # the browser tool and its Firefox: a PC where setup.cmd stopped after the tool (Firefox download failed) gets Firefox here
+            try:
+                have = subprocess.run([py, "-c", HAVE_FIREFOX], cwd=HERE, creationflags=flags, capture_output=True, timeout=120).returncode
+            except subprocess.TimeoutExpired:
+                have = 0                                   # could not tell: start as before
+            if have != 0:
                 self.q.put(("warn", "처음 한 번: Firefox 조종 도구를 설치해요. 몇 분 걸려요..."))
-                for cmd in ([py, "-m", "pip", "install", "playwright"], [py, "-m", "playwright", "install", "firefox"]):
+                steps = ([py, "-m", "pip", "install", "playwright"],) if have == 2 else ()
+                for cmd in steps + ([py, "-m", "playwright", "install", "firefox"],):
                     r = subprocess.run(cmd, cwd=HERE, creationflags=flags, capture_output=True, text=True, encoding="utf-8", errors="replace")
                     if r.returncode != 0:
                         self.q.put(("bad", "설치 실패: " + (r.stderr or r.stdout)[-400:])); self.q.put(("end", "")); return

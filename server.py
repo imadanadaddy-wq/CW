@@ -202,7 +202,7 @@ def agent_files() -> dict:
     return _agent_files
 
 
-V1_OPEN_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/web", "/api/fleet/swap", "/api/fleet/typist", "/api/farm/typist",
+V1_OPEN_ROUTES = {"/api/fleet/hello", "/api/fleet/report", "/api/fleet/web", "/api/fleet/typist", "/api/farm/typist",
                   "/api/fleet/webhook", "/api/fleet/secrets/export", "/api/fleet/items", "/api/farm/names"}
 V1_MODE_ERROR = {"error": "v1_mode", "text": "V1 기준으로 움직이는 중이라 허브에서는 바꿀 수 없어요. V1에서 바꿔 주세요."}
 LIST_POST_ROUTES = {"/api/farm/names", "/api/fleet/hello", "/api/fleet/profiles", "/api/fleet/import", "/api/fleet/proxies", "/api/fleet/cleanup", "/api/fleet/mark", "/api/fleet/layout", "/api/fleet/web", "/api/fleet/secrets"}
@@ -484,7 +484,7 @@ def make_handler(checker: ProxyChecker, allow_origin: str | None, token: str | N
                 if not self._authorized():
                     return self._send(401, {"error": "unauthorized"})
                 with farm._lock:
-                    out = fleet.agent_view(fleet._now(), mirror.naming if mirror is not None else None)
+                    out = fleet.agent_view(fleet._now())
                 out["sync"] = v1sync.status() if v1sync is not None else {"on": False}
                 out["sync"].pop("preview", None)
                 return self._send(200, out)
@@ -778,12 +778,12 @@ def main() -> None:
         def violet_list():
             with farm._lock:
                 return fleet.v1_violet_list()
-        mirror.violet_fn = violet_list
+        mirror.violet_fn = violet_list                # Violet's Proxies addresses: V1 PIT can swap its COMPONENTS to them (형, 2026-12-12)
         def agents_view():
             with farm._lock:
                 return fleet.agents_view()
         mirror.agents_fn = agents_view                # V1 AGENT tab: every LEAGUE's agent and its last log lines (형, 2026-12-12)
-        v1sync.on_check = CompCheck(checker, mirror.note_checks).want   # V1 PIT COMPONENTS 검사 버튼: the hub checks, V1 shows                # Violet's Proxies addresses: V1 PIT can swap its COMPONENTS to them (형, 2026-12-12)
+        v1sync.on_check = CompCheck(checker, mirror.note_checks).want   # V1 PIT COMPONENTS 검사 버튼: the hub checks, V1 shows
     print(f"v1sync: on={v1sync.on}" + (" dry" if v1sync.dry else "") + (f" every={v1sync.every_s:g}s" if v1sync.on else ""), flush=True)
     server = ThreadingHTTPServer((host, port),
                                  make_handler(checker, allow_origin, token, page, setup_script, headers_store, farm,

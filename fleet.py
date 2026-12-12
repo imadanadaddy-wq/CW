@@ -427,7 +427,10 @@ class Fleet:
 
     def _swap_cur(self, slot: dict, now: int):
         """RACER 전환 (owner's test command from the agent): while it lasts, the chosen RACER's block covers the seat. The hub does not
-        choose anyone itself: no command = V1's schedule (or the own plan) exactly as before."""
+        choose anyone itself: no command = V1's schedule (or the own plan) exactly as before. V1 mode: none at all, V1's schedule
+        only (the agent's RACER 전환 tab is gone, 형 2026-12-12)."""
+        if self.plan_mode:
+            return None
         sw = self.f.get("swap", {}).get(f"{slot['pc']}-{slot['n']}")
         if not sw or not (sw["t0"] <= now < sw["until"]) or sw["login"] not in slot["members"]:
             return None
@@ -2426,16 +2429,16 @@ class Fleet:
         return {"ok": True, "swap": self._swap_view(seat, now)}
 
     def _swap_view(self, key: str, now: int):
-        sw = self.f.get("swap", {}).get(key)
+        sw = None if self.plan_mode else self.f.get("swap", {}).get(key)
         if not sw or not (sw["t0"] <= now < sw["until"]):
             return None
         sl = self.f["slots"].get(key)
         return {"login": sw["login"], "idx": sl["members"].index(sw["login"]) if sl and sw["login"] in sl["members"] else None,
                 "left": sw["until"] - now}
 
-    def agent_view(self, now: int, naming: dict | None = None) -> dict:
-        """The agent window's 현황 / RACER 전환 tabs: every ENTRY seat with its RACERs, who runs now, and V1's blocks of that ENTRY from
-        1 h ago to 24 h ahead (own plan when V1 is off). Shows the state only."""
+    def agent_view(self, now: int) -> dict:
+        """The agent window's 현황: every ENTRY seat with its RACERs (level, online, getting-in step), who runs now, and V1's blocks of
+        that ENTRY from 1 h ago to 24 h ahead (own plan when V1 is off). Shows the state only."""
         seats = []
         for slot in self._ordered_slots():
             if not any(slot["members"]):
@@ -2448,16 +2451,10 @@ class Fleet:
             members = []
             for m in list(slot["members"]) + [spare_login]:          # the last one: the ENTRY's own SPARE CAR (None when it has none)
                 x = self._member(m, now)
-                if x:
-                    a = self._acct(m) or {}
-                    run = a.get("run") or {}
+                if x:                                    # the level only: V1 names no 기량 any more (형 2026-12-12)
                     x = {k: x.get(k) for k in ("login", "level", "online", "state")}
                     if x.get("online"):
-                        x["where"] = self._entry_step(a, now)     # still getting in: which step (None once on the field)
-                    if x.get("level") is not None:       # which 기량 the level counts for (naming.json levelTo), never the job
-                        from mirror import level_to
-                        row = {"state": a.get("state"), "run": run.get("n"), "runMain": bool(run.get("main"))}
-                        x["skill"] = level_to(naming or {}, row)
+                        x["where"] = self._entry_step(self._acct(m) or {}, now)     # still getting in: which step (None once on the field)
                 members.append(x)
             lo, hi = now - HOUR, now + DAY
             if self._plan_on(now):

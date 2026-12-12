@@ -256,28 +256,19 @@ class Sim(T):
         self.sync.run_once()
         self.assertEqual(self.farm.s["accounts"]["900"]["state"], "COMPLETE")
 
-    def test_racer_swap_from_agent(self):
-        """Owner, 2026-12-09: the agent's RACER 전환 test button. The chosen RACER of the ENTRY runs (the one on its V1 turn closes),
-        only for the minutes given, then V1's schedule again. Only a RACER of that ENTRY; the hub picks nobody itself."""
+    def test_no_racer_swap_in_v1_mode(self):
+        """형 (2026-12-12) took the agent's RACER 전환 tab away: in V1 mode V1's schedule is the only one. A swap command (or one left in
+        the hub's state from before) changes nobody's turn and is not shown."""
         self.sync.run_once()
         fl, t = self.fl, [self.now]
         fl._now = lambda: t[0]
         turn = lambda login: fl._scheduled(login)[2] is not None
-        seat = "%d-%d" % (self.slot_of("car1@m.com")["pc"], self.slot_of("car1@m.com")["n"])
+        slot = self.slot_of("car1@m.com")
+        seat = "%d-%d" % (slot["pc"], slot["n"])
         self.assertTrue(turn("car1@m.com")); self.assertFalse(turn("car2@m.com"))
-        self.assertIn("error", fl.swap_set({"seat": seat, "car": "car3@m.com", "minutes": 10}))   # not of this ENTRY
-        self.assertIn("error", fl.swap_set({"seat": seat, "car": "car2@m.com", "minutes": 1}))
-        self.assertIn("error", fl.swap_set({"seat": "9-9", "car": "car2@m.com", "minutes": 10}))
-        self.assertTrue(fl.swap_set({"seat": seat, "car": "car2@m.com", "minutes": 10})["ok"])
-        self.assertTrue(turn("car2@m.com")); self.assertFalse(turn("car1@m.com"))
-        other = self.slot_of("car3@m.com")
-        self.assertEqual(fl._plan_turn(other, t[0]), "car6@m.com")    # other ENTRYs: V1 as before (SPARE car6 block)
-        t[0] += 11 * 60_000                                            # time is up: V1's schedule again by itself
+        fl.f["swap"][seat] = {"login": "car2@m.com", "t0": t[0], "until": t[0] + 30 * 60_000}     # an old one in the state
         self.assertTrue(turn("car1@m.com")); self.assertFalse(turn("car2@m.com"))
-        fl.swap_set({"seat": seat, "car": "car0@m.com", "minutes": 30})
-        self.assertTrue(turn("car0@m.com"))
-        fl.swap_set({"seat": seat, "off": True})                        # ended early
-        self.assertTrue(turn("car1@m.com"))
+        self.assertIsNone(next(s for s in fl.agent_view(t[0])["seats"] if s["key"] == seat)["swap"])
 
     def test_agent_view(self):
         """The agent window's 현황: each ENTRY with its RACERs, who runs now and V1's blocks of that ENTRY (state only)."""
@@ -295,16 +286,15 @@ class Sim(T):
         e2 = next(s for s in self.fl.agent_view(self.now)["seats"] if s["entry"] == "E2")
         self.assertEqual(e2["spareCar"]["login"], "car6@m.com")
         self.assertTrue(any(b["spare"] for b in e2["plan"]))
-        # 기량 name from naming.json (the job name never shows)
+        # the level only: no 기량 name (V1 has none any more, 형 2026-12-12), no RACER 성격, never the job
         import json
-        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "naming.json"), encoding="utf-8") as fh:
-            naming = json.load(fh)
         a = self.farm.s["accounts"].setdefault("900", {"id": "900", "name": "car1@m.com"})
         self.fl.f["roster"]["car1@m.com"]["profileId"] = 900
         a.update(level=12, state="ON", run={"n": 1, "main": False, "class": "전사"})
-        m = next(s for s in self.fl.agent_view(self.now, naming)["seats"] if s["entry"] == "E1")["members"][1]
-        self.assertEqual((m["level"], m["skill"]), (12, "speed"))
-        self.assertNotIn("trait", m)                                     # no RACER 성격 any more (형, 2026-12-12)
+        m = next(s for s in self.fl.agent_view(self.now)["seats"] if s["entry"] == "E1")["members"][1]
+        self.assertEqual(m["level"], 12)
+        self.assertNotIn("skill", m)
+        self.assertNotIn("trait", m)
         self.assertNotIn("전사", json.dumps(m, ensure_ascii=False))
 
     def test_agent_quick_look_hands_out_due_launches(self):

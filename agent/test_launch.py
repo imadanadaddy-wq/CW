@@ -64,4 +64,16 @@ assert {d["login"]: d["ok"] for d in sent[-1]["launchDone"]} == {"G": True, "H":
 p = P(); p.url = "elsewhere"; calls.clear()
 v.do_launches(p, "base", [{"pc": 7, "profile": "g", "login": "G"}], True, "srv", "tok")
 assert calls == [("goto", "base"), ("open", "07"), ("click", "g")], calls
+
+# the page goes away in the middle of a batch: the ones already pressed still go back as pressed (not handed out again)
+class Dies(P):
+    def evaluate(self, js, args=None):
+        if js != v.JS_FORGET_INDEX and args[1] == "boom":
+            raise RuntimeError("Target page, context or browser has been closed")
+        return P.evaluate(self, js, args)
+v._HOME.clear(); sent.clear(); calls.clear()
+n = v.do_launches(Dies(), "base", [{"pc": 7, "profile": "g", "login": "G"}, {"pc": 7, "profile": "boom", "login": "B"},
+                                    {"pc": 7, "profile": "h", "login": "H"}], True, "srv", "tok")
+assert n == 1, n
+assert {d["login"]: (d["ok"], d["why"]) for d in sent[-1]["launchDone"]} == {"G": (True, ""), "B": (False, "error"), "H": (False, "error")}, sent[-1]
 print("OK")
