@@ -52,6 +52,7 @@ SPREAD_MIN_MS = 3_000            # load spreading (Violet rate limits: 5 request
 SPREAD_MAX_MS = 60_000           # launch / close is moved by a fixed per-account, per-day delay between these two
 PROV_GAP_MIN_MS = 15_000         # same for profile / proxy requests handed to a tower: never two in the same moment
 PROV_GAP_MAX_MS = 75_000
+V1_CARDS_EVERY_MS = 30_000       # V1 mode: how often the bank-made cards are checked for V1's names and COMPONENTS (_v1_cards)
 PXSET_GAP_MIN_MS = 3_000         # 프록시 적용: putting a proxy Violet already has on a profile (an update, no create): one per 3-8 s
 PXSET_GAP_MAX_MS = 8_000
 PLAY_GAP_MS = 90_000             # two reports of a client further apart than this are not counted as play time in between
@@ -2642,6 +2643,9 @@ class Fleet:
                "goals": len(self.v1goals), "games": counts}
         if show:
             out["waiting"] = show
+        vc = self.f.get("v1cards")
+        if vc and (vc.get("queued") or vc.get("busy") or vc.get("noCard") or vc.get("ambiguous") or vc.get("noComponents") or vc.get("skip")):
+            out["cards"] = {k: vc[k] for k in ("cars", "ok", "queued", "busy", "noCard", "ambiguous", "noComponents", "skip") if vc.get(k)}
         return "status: " + json.dumps(out, ensure_ascii=False, sort_keys=True)
 
     def _fast_view(self, key: str, now: int):
@@ -4010,6 +4014,57 @@ class Fleet:
                 return {"action": "finish", "mode": "terminate", "reason": reason}
         return {"action": "idle", "reason": "keeper"}
 
+    def _v1_cards(self, now: int) -> dict | None:
+        """V1 mode (형, 2026-12-12): the cards made on the Violet site from the account bank (Bulk From Bank) take V1's names and
+        COMPONENTS. Every CAR of a V1 ENTRY (A/B/C and its SPARE) whose card was found (_match: its masked e-mail fits this CAR
+        alone) gets its card renamed to V1's RACER code (1-2-A, 1-2-S) and the ENTRY's COMPONENTS put on it, when Violet already
+        has that proxy. Only updates go out (1 a second, the 기존 프로필 관리 queue); a create is never made here. Looked at every 30 s.
+        A card that cannot be changed is left alone and counted (f["v1cards"]), never guessed."""
+        if not self.plan_mode or not self.f["groups"]:
+            return None
+        last = self.f.get("v1cards") or {}
+        if now - int(last.get("t") or 0) < V1_CARDS_EVERY_MS:
+            return last
+        profs = {p["id"]: p for p in self.f["profiles"]}
+        vpx = {f"{x['ip']}:{x['port']}": x["id"] for x in self.f["proxies"] if not x.get("managed")}
+        out = {"t": now, "cars": 0, "ok": 0, "queued": 0, "busy": 0, "noCard": 0, "ambiguous": 0, "noComponents": 0, "skip": {}}
+        for g in self.f["groups"]:
+            for login in self._gmembers(g):
+                ent = self.f["roster"].get(login)
+                if not ent:
+                    continue
+                out["cars"] += 1
+                prof = profs.get(ent.get("profileId"))
+                if prof is None:
+                    out["ambiguous" if ent.get("match") == "ambiguous" else "noCard"] += 1
+                    continue
+                row = self.pm.rows.get(prof["id"])
+                if row and row["st"] in ("queued", "sent", "verify"):
+                    out["busy"] += 1
+                    continue
+                code, body = self._v1_code(login), {"ids": [prof["id"]]}
+                if code and prof["name"] != code:
+                    body["name"] = {"each": {str(prof["id"]): code}}
+                want = vpx.get(g.get("proxy") or "")
+                if g.get("proxy") and want is None:
+                    out["noComponents"] += 1
+                elif want is not None and prof.get("proxyId") != want:
+                    body["proxy"] = {"mode": "one", "id": want}
+                if len(body) == 1:
+                    out["ok"] += 1
+                    continue
+                r = self.pm.apply(body, now, quiet=True)
+                if r.get("ok") and r.get("queued"):
+                    out["queued"] += 1
+                else:
+                    why = (r.get("errors") or [{}])[0].get("code") or next((x.get("skip") for x in r.get("rows") or [] if x.get("skip")), None) or "same"
+                    out["skip"][why] = out["skip"].get(why, 0) + 1
+        self.f["v1cards"] = out
+        if out["queued"]:
+            self._audit(f"V1 카드 이름·COMPONENTS 붙이기: {out['queued']}개 보냄 (끝남 {out['ok']} · 카드 못 찾음 {out['noCard']} · "
+                        f"이메일이 겹쳐 못 정함 {out['ambiguous']} · Violet에 없는 COMPONENTS {out['noComponents']})")
+        return out
+
     def _proxy_for(self, ent: dict, pid: int):
         label = ent.get("proxy")
         if not label:
@@ -4054,6 +4109,7 @@ class Fleet:
         if len(ops) < MAX_OPS:
             ops.extend(self._delete_ops(pc) or ((self._proxy_ops(pc) or self._create_ops(pc)) if trusted else []))
         if ctl and len(ops) < MAX_OPS:                  # 기존 프로필 관리: only to a controller that knows the `update` op
+            self._v1_cards(now)
             ops.extend(self.pm.ops(now, MAX_OPS - len(ops)))
         return ops
 

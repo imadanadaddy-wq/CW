@@ -25,7 +25,7 @@ ACTIVE = ("queued", "sent", "verify")
 RETRY_LATER = ("rate_limited", "busy", "not_connected")
 MASK_RE = re.compile(r"^([^*@\s]*)\*{2,}@([^*@\s]+)$")          # same shape fleet.py reads as "unnamed, shows a masked e-mail"
 GROUP_PREFIX_RE = re.compile(r"^\d+-\d+_(.+)$")
-GROUP_NAME_RE = re.compile(r"^\d+-\d+-[ABC]$")         # the dashboard's group slot names
+GROUP_NAME_RE = re.compile(r"^\d+-\d+-[ABCS]$")        # the dashboard's group slot names (V1: A/B/C, S = the ENTRY's SPARE CAR)
 
 ERR_KO = {
     "running": "게임이 켜져 있어요 (꺼진 뒤 다시 시도)",
@@ -442,7 +442,7 @@ class ProfileManager:
         if not skip:
             self.queue.append(pid)
 
-    def apply(self, body: dict, now: int) -> dict:
+    def apply(self, body: dict, now: int, quiet: bool = False) -> dict:
         plan = self.plan(body, now)
         if plan["errors"]:
             return {"error": "invalid", **plan}
@@ -459,8 +459,9 @@ class ProfileManager:
                     kinds[k] += 1
             self._enqueue(prof, r["set"], r.get("skip"))
         c = plan["counts"]
-        self.fl._audit(f"기존 프로필 변경 요청: {c['change']}개 (이름 {kinds['name']} · 프록시 {kinds['proxyId']} · 설정 프로필 {kinds['settingsId']})"
-                       + (f", 건너뜀 {c['skip']}개" if c["skip"] else ""))
+        if not quiet:
+            self.fl._audit(f"기존 프로필 변경 요청: {c['change']}개 (이름 {kinds['name']} · 프록시 {kinds['proxyId']} · 설정 프로필 {kinds['settingsId']})"
+                           + (f", 건너뜀 {c['skip']}개" if c["skip"] else ""))
         return {"ok": True, "queued": c["change"], "skipped": c["skip"], "same": c["same"], **plan}
 
     def retry(self, body: dict, now: int) -> dict:
