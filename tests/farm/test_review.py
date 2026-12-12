@@ -264,7 +264,15 @@ class Spreading(unittest.TestCase):
         view = {a["league"]: a for a in fl.agents_view()}
         self.assertEqual(sorted(view), [1, 2])
         self.assertTrue(view[1]["on"])
-        self.assertEqual(view[1]["log"][-1], "12:00:02 Launch 누름")
+        self.assertEqual(view[1]["log"][-1], "12:00:02 출발 누름")            # in V1's words (it goes to V1's AGENT tab)
+        fl.web_sync(body(1, ["12:00:03 컴퓨터 1: 온라인  프로필 45개/45  밴 2개", "12:00:04 Launch 못 누름: 컴퓨터 1 · 프로필 '1-1-A' banned"]))
+        fl.web_sync(dict(body(1, []), note="read_fail", msg="프록시 화면 Ban notice"))
+        v1 = {a["league"]: a for a in fl.agents_view()}[1]
+        self.assertEqual(v1["log"][-2:], ["12:00:03 LEAGUE 1: 온라인  RACER 45개/45  고장 2개", "12:00:04 출발 못 누름: LEAGUE 1 · RACER '1-1-A' 고장"])
+        self.assertEqual(v1["noteMsg"], "COMPONENTS 화면 고장 notice")
+        import json, re as _re
+        self.assertIsNone(_re.search(r"(?i)밴|\bban", json.dumps(fl.agents_view(), ensure_ascii=False)))   # 형: never on V1
+        self.assertIn("Bulk From Bank", fleet.v1_words("Bulk From Bank"))       # other words that start with "ban" stay
         clock.t += fleet.DAY + 1
         self.assertEqual(fl.agents_view(), [])
 
