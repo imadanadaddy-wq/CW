@@ -668,7 +668,7 @@ class Stage(Relay):
         self.goal(WEEK("safety"))
         self.fl._decide("901", 1)
         row = mirror.row_for(self.farm.s, "901", {"stage": "FIELD", "level": 3}, login="car1@m.com", pc=1)
-        self.assertEqual(mirror.level_to({"levelTo": {"default": "perf", "run2": "speed"}}, row), "safety")
+        self.assertEqual(mirror.level_to({"levelTo": {"default": "perf", "run2": "speed"}}, row), "perf")   # one character only (2026-12-13)
 
 
 class Recheck(Stage):

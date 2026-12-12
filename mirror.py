@@ -138,15 +138,9 @@ def _label(naming: dict, group: str, key):
 
 
 def level_to(naming: dict, row: dict) -> str:
-    """Which CAR skill the level goes into on V1: READY's 21 run by run number (run3 = the first character), else default."""
-    if row.get("skill") in SKILLS:            # V1 mode: the 기량 V1 itself told the hub to level (fleet.v1goals), passed back as is
-        return row["skill"]
-    lt = naming.get("levelTo") if isinstance(naming.get("levelTo"), dict) else {}
-    key = "default"
-    if row.get("state") == "ON" and row.get("run"):
-        key = "run" + str(3 if row.get("runMain") else row["run"])
-    out = lt.get(key) or lt.get("default") or "perf"
-    return out if out in SKILLS else "perf"
+    """Which V1 CAR column the level goes into: always "perf". Owner, 2026-12-13: a CAR levels ONE character (the first), no RUN,
+    no 2nd / 3rd 기량, so there is nothing to choose any more."""
+    return "perf"
 
 
 def rename(naming: dict, row: dict) -> dict:
@@ -157,7 +151,6 @@ def rename(naming: dict, row: dict) -> dict:
         "state": code(naming, row.get("state")), "state_label": _label(naming, "states", row.get("state")),
         "activity": ACTIVITY.get(row.get("activity"), row.get("activity")), "activity_label": _label(naming, "activity", row.get("activity")),
         "stage": row.get("stage"), "stage_label": _label(naming, "stages", row.get("stage")),
-        "run": row.get("run"), "run_main": bool(row.get("runMain")), "runs": row.get("runs"), "missions": row.get("quests"),
         "league_no": row.get("pc"),
         **points(naming, row.get("meso"), row.get("itemsMeso")),
         "component": row.get("proxy"), "entry": row.get("group"),
@@ -351,8 +344,6 @@ class Mirror:
         if not out and not faults and reg is None and vio is None and not checks and ags is None:
             return True
         body = {"rows": out}
-        m = (self.naming or {}).get("missions")       # how many 임무 a 기량 has to clear: V1 counts the stages with it (ids stay here)
-        body["missions_each"] = len(mission_ids(m)) if isinstance(m, dict) else 0
         if reg is not None:
             body["register"] = reg
         if faults:

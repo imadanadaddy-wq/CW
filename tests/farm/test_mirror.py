@@ -155,9 +155,9 @@ class T(unittest.TestCase):
         naming = dict(NAMING, traits={"궁수": "순항파"})
         x = rename(naming, r)
         self.assertEqual(set(x), {"name", "t", "level", "level_to", "state", "state_label", "activity", "activity_label", "stage",
-                                  "stage_label", "run", "run_main", "runs", "missions", "league_no", "points", "component", "entry", "x"})
-        self.assertEqual((x["missions"], x["league_no"], x["entry"], x["component"], x["points"], x["activity"]),
-                         (2, 2, "2-1", "1.2.3.4:80", 3, "running"))
+                                  "stage_label", "league_no", "points", "component", "entry", "x"})   # no RUN / 임무 (owner, 2026-12-13)
+        self.assertEqual((x["league_no"], x["entry"], x["component"], x["points"], x["activity"], x["level_to"]),
+                         (2, "2-1", "1.2.3.4:80", 3, "running", "perf"))
         text = json.dumps(x, ensure_ascii=False)
         for word in ("숲", "궁수", "전사", "meso", "quest", "proxy", "worker", "leveling"):
             self.assertNotIn(word, text)
@@ -173,8 +173,8 @@ class T(unittest.TestCase):
         r.update({"proxy": "1.2.3.4:80", "group": "3-1"})
         x = rename(NAMING, r)
         self.assertEqual((x["state_label"], x["activity_label"], x["stage_label"], x["level_to"]),
-                         ("CHALLENGE WEEK", "러닝", "트랙", "safety"))
-        self.assertEqual((x["entry"], x["component"], x["run_main"]), ("3-1", "1.2.3.4:80", False))
+                         ("CHALLENGE WEEK", "러닝", "트랙", "perf"))      # one character only: always perf (owner, 2026-12-13)
+        self.assertEqual((x["entry"], x["component"]), ("3-1", "1.2.3.4:80"))
         self.assertEqual(rename(NAMING, dict(r, runMain=True))["level_to"], "perf")
         self.assertEqual(rename(NAMING, dict(r, state="NEW"))["level_to"], "perf")
         self.assertEqual(rename(NAMING, dict(r, state="ERROR"))["state_label"], "ERROR")     # not in the table: kept
@@ -194,7 +194,7 @@ class T(unittest.TestCase):
         st = {"accounts": {"7": {"name": "acc7", "level": None, "state": "ON", "activity": "idle", "class": "궁수", "runs": 1,
               "run": {"n": 2, "main": False, "class": "궁수"}, "lastRun": {"n": 1, "main": False, "class": "전사", "doneAt": now}, "quests": {}}}}
         x = rename(NAMING, row_for(st, 7, {"level": 22}, "login7", 2))
-        self.assertEqual((x["level"], x["level_to"]), (22, "speed"))
+        self.assertEqual((x["level"], x["level_to"]), (22, "perf"))
         st["accounts"]["7"]["lastRun"]["doneAt"] = now - 60_000                     # later reports: the new run has no level yet
         self.assertIsNone(rename(NAMING, row_for(st, 7, {"level": 22}, "login7", 2))["level"])
 
