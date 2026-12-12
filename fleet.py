@@ -2410,7 +2410,7 @@ class Fleet:
         vc = self.f.get("v1cards")
         if vc and vc.get("cars") and (vc.get("named") != vc.get("cars") or vc.get("px") or vc.get("noComponents")):
             out["cards"] = {k: vc[k] for k in ("cars", "named", "naming", "noCard", "noSecret", "px", "noComponents", "free",
-                                                     "violet", "violetManaged", "missEx", "violetEx") if vc.get(k)}
+                                                     "violet", "violetManaged", "missEx", "violetEx", "sameIp", "violetName") if vc.get(k)}
         return "status: " + json.dumps(out, ensure_ascii=False, sort_keys=True)
 
     def _fast_view(self, key: str, now: int):
@@ -3770,7 +3770,10 @@ class Fleet:
                     out["noComponents"] += 1
                     if not out.get("missEx"):
                         out["missEx"] = g["proxy"]                   # one V1 COMPONENTS address Violet's list lacks
-                        out["violetEx"] = next(iter(vpx), "") or next((f"{x['ip']}:{x['port']}" for x in self.f["proxies"]), "")
+                        out["violetEx"] = [f"{x['ip']}:{x['port']}" + ("*" if x.get("managed") else "") for x in self.f["proxies"][-3:]]
+                        mip = g["proxy"].rpartition(":")[0]
+                        out["sameIp"] = [f"{x['ip']}:{x['port']}" for x in self.f["proxies"] if x["ip"] == mip][:3]   # same address, other port?
+                        out["violetName"] = next((x.get("name") for x in self.f["proxies"][-1:]), "")
                 elif want is not None and prof.get("proxyId") != want:
                     pm._enqueue(prof, {"proxyId": want}, None)
                     out["px"] += 1
