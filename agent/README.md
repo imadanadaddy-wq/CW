@@ -30,7 +30,7 @@ python agent/test_parse.py   # 실제 화면의 문구를 본뜬 모형 페이�
 set DASH_TOKEN=<PROXYCHECK_TOKEN 값>
 python violet_read.py --server https://hcw.up.railway.app --all --launch --loop 20
 ```
-- 20초마다 읽어 서버로 보내고, 대기 중에는 5초마다 서버에 급한 요청(지금 켜기 / 새로 읽기)을 묻는다. `--launch`가 없으면 드라이런(누를 예정만 출력).
+- 20초마다 읽어 서버로 보내고, 대기 중에는 2초마다 서버에 급한 요청(지금 켜기 / 새로 읽기)을 묻는다. `--launch`가 없으면 드라이런(누를 예정만 출력).
 - 토큰은 환경변수 `DASH_TOKEN`으로 넘긴다(명령줄 `--token`도 되지만 다른 프로그램이 명령줄을 볼 수 있다). 런처는 토큰을 `agent_settings.json`에, `run_read.cmd`는 `token.txt`에 평문으로 둔다 — 둘 다 `.gitignore`에 있고 이 PC 밖으로 내보내지 말 것.
 - 서버로 보내는 것: 컴퓨터 이름과 온라인 여부, 프로필 표시 이름, 가린 이메일(`ab***@x.com`, 사이트에 보이는 그대로), 카드의 프록시 주소(IP:PORT만), `on N` 배지, 밴 안내 표시 여부와 문구.
   전체 이메일, 프록시 로그인, 비밀번호, 세션 값은 읽지도 보내지도 않는다.

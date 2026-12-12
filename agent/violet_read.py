@@ -232,7 +232,7 @@ def build_payload(dump, complete=True):
             "profiles": profiles, "complete": bool(complete and profiles)}
 
 
-LAUNCH_GAP_S = 1.5   # between two Launch presses on one computer page
+LAUNCH_GAP_S = 0.3   # between two Launch presses on one computer page (형 2026-12-12: 파바박, was 1.5)
 JS_CLICK_LAUNCH = """([labels, name, press]) => {
   // the Launch button on the card of profile `name` (its first line). press=false only looks. Returns "pressed" | "disabled" | "nocard".
   const sel = 'button, a, [role=button]';
@@ -256,7 +256,7 @@ JS_CLICK_LAUNCH = """([labels, name, press]) => {
   }
   return 'nocard';
 }"""
-LAUNCH_CHECK_S = 8   # after the presses on one page: a card that still shows an enabled Launch this long after did not start
+LAUNCH_CHECK_S = 5   # after the presses on one page: a card that still shows an enabled Launch this long after did not start
 
 
 EDIT = ["Edit", "수정", "편집"]
@@ -575,11 +575,11 @@ def tell(server, token, note, msg=""):
 
 
 def nap(a, token, page):
-    """Wait a.loop seconds, but look at the dashboard every 5 s: a "refresh now" press ends the wait early, and a forced
+    """Wait a.loop seconds, but look at the dashboard every 2 s: a "refresh now" press ends the wait early, and a forced
     "launch now" press is carried out at once."""
     end = time.time() + a.loop
     while time.time() < end:
-        time.sleep(5)
+        time.sleep(2)                                 # 2 s (was 5): a Launch the hub hands out starts sooner
         try:
             res = push(a.server, token, {"ask": True})
         except Exception:
@@ -587,7 +587,6 @@ def nap(a, token, page):
         if res.get("launch"):                         # sessions first, always
             print(time.strftime("%H:%M:%S"), "대시보드에서 바로 켜기 요청")
             if do_launches(page, a.url, res["launch"], a.launch, a.server, token) > 0:
-                time.sleep(3)
                 return True
         elif res.get("proxy"):
             print(time.strftime("%H:%M:%S"), f"대시보드에서 프록시 적용 {len(res['proxy'])}개 (타워가 못 하는 것)")
@@ -699,7 +698,7 @@ def main():
                     break
                 if fast:                                     # just pressed Launch: look again soon so the dashboard sees "Active on" quickly
                     fast = False
-                    time.sleep(8)
+                    time.sleep(3)
                 else:
                     fast = nap(a, token, page)
         except KeyboardInterrupt:

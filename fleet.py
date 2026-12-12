@@ -65,8 +65,8 @@ WEB_PX_MAX = 3                   # proxy changes handed to the browser agent per
 WEB_PX_TRIES = 3                 # a card the agent failed on this many times is left to the tower / to the owner
 WEB_LAUNCH_MAX = 12              # Launch clicks handed to the browser agent per report (all PCs together)
 V1_SETTINGS = "씨프"               # 형 (2026-12-12): the one settings profile every V1 card gets (no profile switching in the game)
-LAUNCH_AT_ONCE = 5               # 형 (2026-12-12): a LEAGUE (PC) starts at most 5 RACERs at once: a Launch counts until its game reports
-STARTING_MS = 180_000            # ... or for this long after its press (V1's schedule also keeps a LEAGUE's shift starts to 5 per 5 minutes)
+LAUNCH_AT_ONCE = 15              # 형 (2026-12-12, 5에서 올림): a LEAGUE (PC) starts at most 15 RACERs at once: a Launch counts until its game reports
+STARTING_MS = 180_000            # ... or for this long after its press (V1's schedule also keeps a LEAGUE's shift starts to 15 per 5 minutes)
 WEB_LAUNCH_PER_PC = 10           # ... and per PC (Violet's launcher queues clicks and starts them one after another). The clicks are
                                  # dealt round the PCs (PC a, PC b, PC c, PC a, ...), so no PC waits for another one to be emptied
 HALT_BANS = 5                    # this many NEW bans within HALT_WINDOW_MS stops everything
