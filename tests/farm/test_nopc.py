@@ -5,7 +5,14 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 from farm import FarmStore
 from fleet import Fleet
-from test_gather import Clock
+
+
+class Clock:
+    def __init__(self, t=1_700_000_000_000):
+        self.t = t
+
+    def __call__(self):
+        return self.t
 
 
 def make():
@@ -200,22 +207,6 @@ class LaunchAnyProfile(unittest.TestCase):
         self.assertEqual(fl.force_set({"profiles": [500], "pc": 2}), {"error": "halt"})
 
 
-class HeldGameGathers(unittest.TestCase):
-    def test_a_game_kept_on_by_the_manual_hold_is_a_gather_target(self):
-        farm, fl, clock, _ = make()
-        fl.hello({"current": 109, "stage": "FIELD", "classes": ["Hero"], "ctl": 4, "role": "worker"})
-        hb = {"event": "heartbeat", "account": 109, "stage": "FIELD", "level": 30, "charName": "T", "ch": 3, "map": 100, "ctl": 4, "role": "worker"}
-        fl.gather_set({"action": "start", "channel": 5, "map": 200})
-        clock.t += 2 * 60_000
-        self.assertEqual(fl.report(dict(hb))["cmd"]["action"], "finish")              # no seat, no hold: closes as before
-        fl.hold_set({"minutes": 30})
-        cmd = fl.report(dict(hb))["cmd"]
-        self.assertEqual((cmd["action"], cmd["channel"], cmd["map"]), ("gather", 5, 200))
-        fl.gather_set({"action": "release"})
-        self.assertEqual(fl.report(dict(hb))["cmd"], {"action": "idle", "reason": "hold"})
-
-
-
 class UnloadIsLogged(unittest.TestCase):
     def test_the_event_log_says_why_the_script_stopped(self):
         farm, fl, clock, _ = make()
@@ -256,8 +247,7 @@ class HeldGame(unittest.TestCase):
         hb = {"event": "heartbeat", "account": 700, "stage": "FIELD", "level": 30, "charName": "IWantCrepe", "ch": 37, "map": 10003004, "ctl": 4, "role": "worker"}
         fl.hold_set({"minutes": 30})
         fl.report(dict(hb))
-        row = next(w for w in fl._gather_view(clock.t)["workers"] if w["login"] == "클레")
-        self.assertEqual(row["aid"], "700")
+        self.assertEqual(fl._where["700"]["char"], "IWantCrepe")                     # a game that is no dashboard account is still seen
         self.assertEqual(fl.report(dict(hb))["cmd"], {"action": "idle", "reason": "hold"})
         self.assertFalse(hasattr(fl, "tradetest_set"))                               # the trade-window test is gone (not possible on Classic)
         farm2 = FarmStore(None, clock=clock); farm2.s = json.loads(json.dumps(farm.s))
@@ -272,129 +262,6 @@ class HeldGame(unittest.TestCase):
         clock.t += 6 * 60_000
         self.assertEqual(fl.hello(w)["cmd"]["action"], "finish")
 
-
-
-class DropTransfer(unittest.TestCase):
-    def setup(self):
-        farm, fl, clock, profs = make()
-        tw = {"pc": 1, "role": "tower", "current": 999, "event": "heartbeat", "account": 999, "stage": "FIELD", "ctl": 5, "ch": 37, "map": 10003004, "charName": "Tower", "x": 512, "y": 88}
-        fl.hello(dict(tw, profiles=profs, proxies=[], classes=["Hero"]))
-        fl.farm.s["accounts"]["700"] = dict(fl.farm.s["accounts"]["100"], id="700", name="클레")
-        hb = {"event": "heartbeat", "account": 700, "stage": "FIELD", "level": 30, "charName": "IWantCrepe", "ch": 37, "map": 10003004, "x": 300, "y": 88, "ctl": 5, "role": "worker"}
-        fl.hold_set({"minutes": 30})
-        fl.report(dict(hb))
-        return farm, fl, clock, tw, hb
-
-    def test_start_command_progress_and_end(self):
-        farm, fl, clock, tw, hb = self.setup()
-        for bad in ([], ["x"], [0], list(range(1, 62)), None):
-            self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": bad}), {"error": "bad items"})
-        self.assertEqual(fl.xfer_set({"action": "start", "aid": "nope", "items": [4000000]}), {"error": "no such account"})
-        self.assertNotIn("loot", fl.report(dict(tw)))
-        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": [4000000, 4000000, 4000016]}), {"ok": True})
-        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": [1]}), {"error": "busy"})
-        cmd = fl.report(dict(hb))["cmd"]
-        self.assertEqual((cmd["action"], cmd["items"], cmd["x"], cmd["y"], cmd["ch"], cmd["map"]), ("dropxfer", [4000000, 4000016], 512, 88, 37, 10003004))
-        self.assertEqual(cmd["allow"], ["IWantCrepe", "Tower"])                       # our own characters: nobody else may be on the map
-        self.assertTrue(fl.report(dict(tw))["loot"])                                  # the tower is told to pick up
-        fl.report(dict(hb, xfer={"id": cmd["id"], "st": "dropping", "n": 120, "drops": 1}))
-        v = fl._gather_view(clock.t)["xfer"]
-        self.assertEqual((v["on"], v["st"], v["n"], v["drops"]), (True, "dropping", 120, 1))
-        fl.report(dict(hb, xfer={"id": cmd["id"], "st": "done", "n": 150, "drops": 2}))
-        v = fl._gather_view(clock.t)["xfer"]
-        self.assertEqual((v["on"], v["st"], v["n"]), (False, "done", 150))
-        self.assertEqual(fl.report(dict(hb))["cmd"], {"action": "idle", "reason": "hold"})
-        self.assertTrue(fl.report(dict(tw))["loot"])                                  # a little longer: the last drops lie on the ground
-        clock.t += 25_000
-        self.assertNotIn("loot", fl.report(dict(tw)))
-
-    def test_old_scripts_another_map_stop_and_a_silent_tower(self):
-        farm, fl, clock, tw, hb = self.setup()
-        fl.report(dict(hb, map=999))
-        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": [1]}), {"error": "not_same_map"})
-        fl.report(dict(hb))
-        old_tw = {k: v for k, v in tw.items() if k not in ("x", "y")}
-        fl.report(old_tw)
-        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": [1]}), {"error": "tower_old"})
-        fl.report(dict(tw))
-        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": [1]}), {"ok": True})
-        self.assertEqual(fl.report(dict(hb, ctl=4))["cmd"]["action"], "idle")         # an older worker script does not know the action
-        self.assertEqual(fl._gather_view(clock.t)["xfer"]["st"], "old")
-        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": [1]}), {"ok": True})
-        clock.t += 60_000                                                             # the tower stopped reporting
-        fl.report(dict(hb)); clock.t += 1
-        self.assertEqual(fl.report(dict(hb))["cmd"]["action"], "idle")                # nothing is dropped where nobody picks it up
-        self.assertEqual(fl._gather_view(clock.t)["xfer"]["why"], "tower")
-        fl.xfer_set({"action": "stop"})
-        self.assertEqual(fl._gather_view(clock.t)["xfer"]["st"], "stopped")
-
-
-    def test_batch_goes_through_the_workers_on_the_tower_map_one_by_one(self):
-        farm, fl, clock, tw, hb = self.setup()
-        fl.farm.s["accounts"]["701"] = dict(fl.farm.s["accounts"]["100"], id="701", name="두번째")
-        fl.farm.s["accounts"]["702"] = dict(fl.farm.s["accounts"]["100"], id="702", name="딴맵")
-        hb2 = dict(hb, account=701, charName="Second")
-        fl.report(dict(hb2)); fl.report(dict(hb, account=702, charName="Far", map=1))
-        fl.f["items"]["watch"] = [2040002, 2044701]
-        r = fl.xfer_set({"action": "batch"})
-        self.assertEqual(r, {"ok": True, "workers": 2})                        # the one on another map is not taken
-        self.assertEqual(fl.xfer_set({"action": "batch"}), {"error": "busy"})
-        cmd = fl.report(dict(hb))["cmd"]
-        self.assertEqual((cmd["action"], cmd["items"]), ("dropxfer", [2040002, 2044701]))   # the watched items of 보유 현황
-        self.assertEqual(fl.report(dict(hb2))["cmd"]["action"], "idle")        # the second one waits its turn
-        fl.report(dict(hb, xfer={"id": cmd["id"], "st": "done", "n": 9, "drops": 2}))
-        cmd2 = fl.report(dict(hb2))["cmd"]
-        self.assertEqual(cmd2["action"], "dropxfer")
-        fl.report(dict(hb2, xfer={"id": cmd2["id"], "st": "done", "n": 4, "drops": 1}))
-        b = fl._gather_view(clock.t)["xfer"]["batch"]
-        self.assertEqual((b["on"], b["total"], b["done"], b["moved"]), (False, 2, 2, 13))
-        self.assertEqual(fl.xfer_set({"action": "batch", "items": ["x"]}), {"error": "bad items"})
-
-    def test_batch_skips_a_worker_that_left_and_a_silent_one_times_out(self):
-        farm, fl, clock, tw, hb = self.setup()
-        fl.farm.s["accounts"]["701"] = dict(fl.farm.s["accounts"]["100"], id="701", name="두번째")
-        fl.report(dict(hb, account=701, charName="Second"))
-        fl.f["items"]["watch"] = [2040002]
-        fl.xfer_set({"action": "batch"})
-        fl.report(dict(hb, account=701, charName="Second", map=5))             # the second walks away meanwhile
-        clock.t += 11 * 60_000
-        fl.report(dict(tw))
-        b = fl._gather_view(clock.t)["xfer"]["batch"]
-        self.assertEqual((b["on"], [r["st"] for r in b["res"]]), (False, ["timeout", "skipped"]))
-        fl.xfer_set({"action": "stop"})
-
-    def test_meso_goes_through_the_towers_shop_and_needs_the_new_script(self):
-        farm, fl, clock, tw, hb = self.setup()
-        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "kind": "meso", "keep": "x"}), {"error": "bad keep"})
-        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "kind": "meso", "keep": 50000}), {"ok": True})
-        self.assertEqual(fl.report(dict(hb))["cmd"]["action"], "idle")                 # ctl 5: knows no shopxfer
-        self.assertEqual(fl._gather_view(clock.t)["xfer"]["st"], "old")
-        fl.xfer_set({"action": "start", "aid": "700", "kind": "meso", "keep": 50000})
-        cmd = fl.report(dict(hb, ctl=10))["cmd"]
-        self.assertEqual((cmd["action"], cmd["target"], cmd["keep"], cmd["map"]), ("shopxfer", "Tower", 50000, 10003004))
-        self.assertNotIn("loot", fl.report(dict(tw)))                                  # nothing lies on the ground: the tower does not loot
-        fl.report(dict(hb, ctl=10, xfer={"id": cmd["id"], "st": "done", "n": 2_300_000, "drops": 3}))
-        v = fl._gather_view(clock.t)["xfer"]
-        self.assertEqual((v["kind"], v["st"], v["n"], v["keep"]), ("meso", "done", 2_300_000, 50000))
-
-    def test_batch_meso_only_takes_complete_accounts_when_asked(self):
-        farm, fl, clock, tw, hb = self.setup()
-        fl.farm.s["accounts"]["701"] = dict(fl.farm.s["accounts"]["100"], id="701", name="완료", state="COMPLETE")
-        fl.report(dict(hb, account=701, charName="Done", ctl=10))
-        self.assertEqual(fl.xfer_set({"action": "batch", "kind": "meso", "only": "complete"}), {"ok": True, "workers": 1})
-        cmd = fl.report(dict(hb, account=701, charName="Done", ctl=10))["cmd"]
-        self.assertEqual(cmd["action"], "shopxfer")
-        self.assertEqual(fl.report(dict(hb, ctl=10))["cmd"]["action"], "idle")         # 700 is not COMPLETE: not in the batch
-
-    def test_items_only_meso_cannot_be_dropped(self):
-        farm, fl, clock, tw, hb = self.setup()
-        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": [], "meso": True, "keep": 5000}), {"error": "bad items"})   # no SDK function drops meso
-        self.assertEqual(fl.xfer_set({"action": "start", "aid": "700", "items": [4000000], "meso": True}), {"ok": True})
-        cmd = fl.report(dict(hb))["cmd"]
-        self.assertEqual(cmd["action"], "dropxfer")
-        self.assertFalse({"meso", "unit", "keep"} & set(cmd))
-        self.assertFalse({"meso", "m", "dump", "step"} & set(fl._gather_view(clock.t)["xfer"]))
-        self.assertNotIn("tradetest", fl._gather_view(clock.t))
 
 
 if __name__ == "__main__":

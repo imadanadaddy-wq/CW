@@ -1,0 +1,59 @@
+{
+  "_help": "허브(HERV DASH)가 게임 이름을 V1 이름으로 바꾸는 표. 허브가 보관하고, 허브가 바꿔서 V1에 보내요. 왼쪽(게임 이름)은 그대로 두고 오른쪽(V1 화면 이름)만 바꾸면 돼요. 저장 후 재배포하면 바로 써요.",
+  "states": {
+    "NEW": "NEWBIE",
+    "WAIT": "READY",
+    "ON": "CHALLENGE WEEK",
+    "COMPLETE": "FINAL DAY",
+    "BANNED": "OUT",
+    "ERROR": "PIT STOP"
+  },
+  "codes": {
+    "_help": "게임 State 코드를 V1에 보낼 때 바꾸는 표. BANNED는 항상 BROKEN으로 가요 (밴이라는 말은 V1에 보내지 않음).",
+    "BANNED": "BROKEN"
+  },
+  "activity": {
+    "idle": "대기",
+    "leveling": "러닝",
+    "resting": "휴식"
+  },
+  "stages": {
+    "FIELD": "트랙",
+    "LOGIN": "피트 출발",
+    "CHARSELECT": "그리드"
+  },
+  "levelTo": {
+    "_help": "HERV DASH가 보낸 레벨을 CAR의 어느 기량에 넣을지. NEW/WAIT는 default, READY의 21 run은 run1(슬롯 2) / run2(슬롯 3) / run3(첫 캐릭터)",
+    "default": "perf",
+    "run1": "speed",
+    "run2": "safety",
+    "run3": "perf"
+  },
+  "traits": {
+    "_help": "RACER 성격. 새 기량을 키울 때 허브가 고른 직업 프로필을 성격으로 바꿔 V1에 보내요 (직업 이름은 V1에 안 감). 왼쪽 직업은 그대로, 오른쪽 성격만 바꾸면 돼요. 찰떡 짝(스피드-승부사, 퍼포먼스-모험가, 안전-순항파, 몽상가는 와일드카드)은 V1이 정해요.",
+    "전사": "승부사",
+    "어쌔신": "모험가",
+    "궁수": "순항파",
+    "씨프": "몽상가"
+  },
+  "missions": {
+    "_help": "임무 (게임 퀘스트 번호). 두 칸에 번호를 넣으면 21 run의 각 기량은 목표 레벨 + 이 임무 2개를 모두 마쳐야 끝나요 (루아가 core.quester.get_quest_state로 확인). V1에는 '임무 수'만 가고 FINAL DAY는 임무 2개가 조건이에요. 비워 두면 레벨만 봐요. 저장 후 재배포하면 다음 기량부터 적용돼요.",
+    "ids": [
+      "",
+      ""
+    ]
+  },
+  "points": {
+    "_help": "메소와 주문서(시세로 매긴 메소 값)를 점수로 바꾸는 기준. mesoPerPoint 메소 = 1점. itemWeight는 아이템 값에 곱하는 수 (1 = 메소와 같게).",
+    "mesoPerPoint": 10000,
+    "itemWeight": 1
+  },
+  "fault": {
+    "_help": "에이전트가 본 밴을 V1에는 고장 신호로 보내요. 종류별 V1 문구 (밴이라는 말은 들어가면 고장으로 바뀜).",
+    "perma": "고장",
+    "temp": "고장",
+    "unknown": "고장"
+  },
+  "pass": [],
+  "_pass_help": "게임 보고에서 허브가 그대로 넘겨줄 칸 이름. 예: [\"hp\", \"charName\"]. V1의 live 줄 x 안에 들어가요."
+}
