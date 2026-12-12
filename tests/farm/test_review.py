@@ -234,6 +234,26 @@ class Spreading(unittest.TestCase):
         for t in started.values():                                   # never more than 5 starting in one LEAGUE at once
             self.assertLessEqual(sum(1 for v in started.values() if t <= v < t + fleet.STARTING_MS // 1000), fleet.LAUNCH_AT_ONCE)
 
+    def test_league_launch_all_hands_out_every_due_racer_at_once(self):
+        farm, fl, clock = self._fleet(seats=24)
+        clock.t += 40 * 60_000                                       # past every spreading delay: all seats are due
+        first = web(fl, clock, [], complete=False)["launch"]
+        self.assertEqual(len(first), fleet.LAUNCH_AT_ONCE)          # normally 15 per LEAGUE at once
+        clock.t += 1000
+        self.assertEqual(web(fl, clock, [], complete=False)["launch"], [])
+        fl.force_launch([{"league": "1", "t": 5}, {"league": "x", "t": 1}], clock.t)   # V1 PIT "다 켜기"
+        clock.t += 1000
+        rest = web(fl, clock, [], complete=False)["launch"]
+        due = [s for s in fl._pc_slots(1) if fl._locate(s, clock.t)["cur"]]
+        self.assertGreater(len(due), fleet.LAUNCH_AT_ONCE)
+        self.assertEqual(len(rest), len(due) - len(first))           # the others at once, the just-pressed ones not again
+        self.assertFalse({x["login"] for x in rest} & {x["login"] for x in first})
+        fl.force_launch([{"league": "1", "t": 5}], clock.t)          # the same request again: nothing new
+        clock.t += 1000
+        self.assertEqual(web(fl, clock, [], complete=False)["launch"], [])
+        clock.t += fleet.FORCE_LAUNCH_MS
+        self.assertIsNone(fl._forced(1, clock.t))
+
     def test_after_halt_resume_seats_start_one_after_another(self):
         farm, fl, clock = self._fleet()
         clock.t += 5 * 60_000
