@@ -78,6 +78,16 @@ class T(unittest.TestCase):
         self.assertEqual([b["register"]["cars"] for b in sent], [["a"], ["a", "b"]])
         self.assertEqual(sent[0]["rows"], [])
 
+    def test_waits_go_to_v1_when_they_change(self):
+        sent, ws = [], [{"car": "a", "kind": "shift", "why": "곧 출발"}]
+        m = Mirror("http://h1", "", 999, post=lambda url, body: sent.append(body) or {"ok": True}, get=get)
+        m.waits_fn = lambda: list(ws)
+        m.flush(); m.flush()                                         # once, then only when it changes (at most every 5 s)
+        ws.clear()
+        m._waits_sent = (m._waits_sent[0], m._waits_sent[1] - 10)
+        m.flush()
+        self.assertEqual([b.get("waits") for b in sent], [[{"car": "a", "kind": "shift", "why": "곧 출발"}], []])
+
     def test_violet_list_and_checks_go_to_v1(self):
         sent, vl = [], ["1.2.3.4:8000"]
         m = Mirror("http://h1", "", 999, post=lambda url, body: sent.append(body) or {"ok": True}, get=get)

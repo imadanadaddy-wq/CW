@@ -2124,35 +2124,75 @@ class Fleet:
 
     def _launch_why(self, slot: dict, login: str, now: int) -> str:
         """Why the RACER whose turn it is does not run yet (agent 현황), checked in the order web_launch checks. Shows only."""
+        return self._launch_reason(slot, login, now)[1]
+
+    def _launch_reason(self, slot: dict, login: str, now: int) -> tuple:
+        """(kind, text) behind _launch_why. kind only names which of the hub's facts it is, for V1's 끊김 display (형, 2026-12-13):
+        halt | agent (agent / LEAGUE not seen) | login (the agent said its Violet login is gone) | shift (the turn's start is under way:
+        the RACER before it is still getting out, or Launch is handed over / pressed and the 2-minute retry runs) | launch (Launch
+        failed or got no answer)."""
         key = str(slot["pc"])
         info = self.f["pcs"].get(key) or {}
         if self._halted():
-            return "전체 멈춤"
+            return "halt", "전체 멈춤"
         if not (info.get("web") and now - info["web"] < WEB_ALIVE_MS):
-            return self._agent_why(key, now)
+            why = self._agent_why(key, now)
+            return ("login" if self._agent_note(now) == "login" else "agent"), why
         run = self._web_run(now)
         if self._web_hold(slot, login, run) or self._ctl_hold(slot, login, now):
-            return "앞 RACER 들어오는 중"
+            return "shift", "앞 RACER 들어오는 중"
         cur = self._locate(slot, now)["cur"]
         at = self._launch_at(login, slot, cur["start"]) if cur else now
         if now < at:
-            return f"시간차 {max(1, (at - now) // 1000)}초"
+            return "shift", f"시간차 {max(1, (at - now) // 1000)}초"
         ent = self.f["roster"].get(login) or {}
         rec = self.f["issued"].get("w:" + login)
         res = ent.get("webRes") or {}
         if rec and res.get("t", 0) >= rec["t"] and not res.get("ok"):
             why = self.LAUNCH_MISS.get(res.get("why"), "누르다 실패")
-            return f"{why} '{self._card_name(login)}'" if res.get("why") == "nocard" else why
+            return "launch", (f"{why} '{self._card_name(login)}'" if res.get("why") == "nocard" else why)
         if rec and res.get("t", 0) < rec["t"] and now - rec["t"] > 30_000:
-            return "넘겼는데 에이전트 답 없음"
+            return "launch", "넘겼는데 에이전트 답 없음"
         press = int(ent.get("webPress") or 0)
         if rec and press >= WEB_TRY_ALERT:
-            return f"{press}번 눌렀는데 안 켜짐 · 2분마다 다시" if self.plan_mode else f"{press}번 눌렀는데 안 켜짐 · 10분마다 다시"
+            return "launch", (f"{press}번 눌렀는데 안 켜짐 · 2분마다 다시" if self.plan_mode else f"{press}번 눌렀는데 안 켜짐 · 10분마다 다시")
         if rec and press:
-            return f"켜지는 중 ({press}번 누름)"
+            return "shift", f"켜지는 중 ({press}번 누름)"
         if rec:
-            return "출발 넘김"
-        return "곧 출발"
+            return "shift", "출발 넘김"
+        return "shift", "곧 출발"
+
+    def v1_waits(self, now=None) -> list:
+        """For V1's 끊김 display (형, 2026-12-13): every RACER whose turn it is in V1's schedule and whose game does not report to the
+        hub now, with the hub's own facts about it: [{car, kind, why}] (why in V1's words). It decides nothing; V1 shows it.
+        kind: halt | agent | login | shift | launch (see _launch_reason) | silent (Violet shows it on, but its game has not reported
+        for STARTING_MS since the Launch) | no_v1 (the hub has no V1 schedule, it starts and closes nothing)."""
+        now = now if now is not None else self._now()
+        if not self.plan_mode:
+            return []
+        known, run, out = self._plan_known(now), self._web_run(now), []
+        for slot in self._ordered_slots():
+            if not any(slot["members"]):
+                continue
+            turn = self._turn(slot, now, self._locate(slot, now)["cur"])
+            if not turn:
+                continue
+            a = self._acct(turn) or {}
+            if a.get("lastSeen") and now - a["lastSeen"] < ALIVE_MS:
+                continue                                         # its game reports: V1 has its row
+            if not known:
+                kind, why = "no_v1", "허브가 V1 스케줄 못 받음 · 그대로 둠"
+            elif self._card_name(turn) in run:
+                rec = self.f["issued"].get("w:" + turn)
+                if rec and now - rec.get("t", 0) < STARTING_MS:
+                    kind, why = "shift", "켜지는 중"
+                else:
+                    seen = a.get("lastSeen")
+                    kind, why = "silent", "켜져 있는데 보고 없음" + (f" ({max(1, (now - seen) // 60_000)}분째)" if seen else "")
+            else:
+                kind, why = self._launch_reason(slot, turn, now)
+            out.append({"car": turn, "kind": kind, "why": v1_words(why)[:80]})
+        return out
 
     def _agent_note(self, now: int):
         """What the agent said about itself in the last 3 minutes ("login" / "read_fail"), or None."""

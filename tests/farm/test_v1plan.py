@@ -307,6 +307,37 @@ class Sim(T):
             fl.web_sync({"ask": True, "launchDone": [{"login": "car1@m.com", "ok": True}]})
         self.assertEqual(why(), "3번 눌렀는데 안 켜짐 · 2분마다 다시")
 
+    def test_v1_gets_why_a_racer_on_turn_does_not_report(self):
+        """형 (2026-12-13): "끊김이 뭐로 발생하는지, 교대 때문이면 다르게". The hub sends V1 its own facts about every RACER whose
+        turn it is and whose game does not report: shift (the start is under way) apart from agent / login / launch / silent."""
+        import fleet as F
+        self.sync.run_once()
+        fl, t = self.fl, [self.now]
+        fl._now = lambda: t[0]
+        w = lambda: {x["car"]: (x["kind"], x["why"]) for x in fl.v1_waits(t[0])}
+        self.assertEqual(w()["car1@m.com"][0], "agent")
+        self.assertNotIn("car3@m.com", w())                            # E2's turn is still to come: nothing to say
+        fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True, "profiles": []})
+        self.assertEqual(w()["car1@m.com"], ("shift", "출발 넘김"))
+        fl.web_sync({"ask": True, "launchDone": [{"login": "car1@m.com", "ok": True}]})
+        self.assertEqual(w()["car1@m.com"], ("shift", "켜지는 중 (1번 누름)"))
+        on = {"computers": [{"name": "1", "online": True}], "complete": True,
+              "profiles": [{"name": "1-1-B", "email": "ca***@m.com", "pcBadge": "Active on 1"}]}
+        fl.web_sync(on)
+        self.assertEqual(w()["car1@m.com"], ("shift", "켜지는 중"))       # on in Violet, its game still coming up
+        t[0] += F.STARTING_MS
+        fl.web_sync(on)
+        self.assertEqual(w()["car1@m.com"][0], "silent")                 # on for 3 minutes and not one report
+        acct = fl._acct
+        fl._acct = lambda login: {"lastSeen": t[0]} if login == "car1@m.com" else acct(login)
+        self.assertNotIn("car1@m.com", w())                              # it reports: V1 has its row
+        fl._acct = acct
+        fl.web_sync({"ask": True, "noTasks": True, "note": "login"})
+        t[0] += F.WEB_ALIVE_MS
+        fl.web_sync({"ask": True, "noTasks": True, "note": "login"})
+        self.assertEqual(w()["car1@m.com"][0], "login")
+        self.assertNotIn("컴퓨터", " ".join(x["why"] for x in fl.v1_waits(t[0])))
+
     def test_agent_view_says_why_the_agent_shows_nothing(self):
         """Today "에이전트 못 읽음" stood for hours with nothing to tell why. Now it says which: the agent is closed, its Violet
         login is gone (it says so itself), its reads fail, or the LEAGUE's computer is off / not on the site under its number."""
