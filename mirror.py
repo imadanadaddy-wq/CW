@@ -27,7 +27,7 @@ changed (the time aside), and at least every RESEND_S so V1 still sees it alive.
 V1 words only (owner, 2026-12-08: V1 talks about car racing, nothing else): a row goes out with V1's own field names - missions
 (how many are done), league_no (LEAGUE = where the RACER runs = the old PC number), entry (league-slot), component (the COMPONENTS'
 A:B) and points (one number). The meso split and the job never leave the hub. The map and the channel do go (owner, 2026-12-13:
-형 wants to see where each RACER really is on V1 LIVE): map_name (Violet's own map name, when it names it), map_id, ch. The tower's own row is not sent:
+형 wants to see where each RACER really is on V1 LIVE): map_name (Violet's own map name, when it names it), map_id, ch, and ign (the character's name, 형 2026-12-13). The tower's own row is not sent:
 the tower works between the hub and the Lua only. V1 is where CAR / COMPONENTS / ENTRY are made: the hub's proxy list is never
 pushed to V1 (it came from V1). The account passwords and this server's tokens are never sent.
 """
@@ -159,6 +159,7 @@ def rename(naming: dict, row: dict) -> dict:
         "stage": row.get("stage"), "stage_label": _label(naming, "stages", row.get("stage")),
         "league_no": row.get("pc"),
         "map_id": row.get("map"), "map_name": _clean(row.get("mapName")), "ch": row.get("ch"),
+        "ign": _clean(row.get("charName")),
         **points(naming, row.get("meso"), row.get("itemsMeso")),
         "component": row.get("proxy"), "entry": row.get("group"),
         "x": passed(naming, row),
@@ -176,6 +177,7 @@ def row_for(farm_state: dict, account_id, body: dict, login: str | None = None, 
            "stage": str(body.get("stage") or "")[:20] or None,
            "ch": _num(body.get("ch")), "map": _num(body.get("map")),
            "mapName": str(body.get("mapName"))[:60] if isinstance(body.get("mapName"), str) else None,
+           "charName": str(body.get("charName"))[:30] if isinstance(body.get("charName"), str) and body.get("charName") else None,
            "meso": _num(body.get("meso")), "pc": pc or None, "raw": raw_of(body)}
     if a is not None:
         run = a.get("run") or {}
@@ -191,6 +193,7 @@ def row_for(farm_state: dict, account_id, body: dict, login: str | None = None, 
             "cls": (run.get("class") if run else None) or a.get("class"),   # job profile: hub only, never sent to V1
             "quests": sum(1 for v in quests.values() if v == 2),
             "meso": row["meso"] if row["meso"] is not None else _num(a.get("meso")),
+            "charName": row["charName"] or (str(a["charName"])[:30] if isinstance(a.get("charName"), str) and a.get("charName") else None),
         })
         last = a.get("lastRun") or {}
         if (row["level"] is None and last.get("doneAt") and abs(row["t"] - int(last["doneAt"])) < 5000

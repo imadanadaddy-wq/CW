@@ -160,17 +160,17 @@ class T(unittest.TestCase):
         """What leaves for V1 carries V1's names only: map + channel yes (owner, 2026-12-13), no meso split, job, proxy / group / quest / pc key; no tower row."""
         st = {"accounts": {"7": {"name": "acc7", "level": 18, "state": "ON", "activity": "leveling", "class": "전사",
               "run": {"n": 2, "main": False, "class": "궁수"}, "quests": {"1": 2, "2": 2}, "meso": 5}}}
-        r = row_for(st, 7, {"stage": "FIELD", "mapName": "숲", "map": 100, "ch": 7, "meso": 25000}, "login7", 2)
+        r = row_for(st, 7, {"stage": "FIELD", "mapName": "숲", "map": 100, "ch": 7, "meso": 25000, "charName": "Abc12"}, "login7", 2)
         r.update({"proxy": "1.2.3.4:80", "group": "2-1", "itemsMeso": 10000})
         naming = dict(NAMING, traits={"궁수": "순항파"})
         x = rename(naming, r)
         self.assertEqual(set(x), {"name", "t", "level", "level_to", "state", "state_label", "activity", "activity_label", "stage",
-                                  "stage_label", "league_no", "map_id", "map_name", "ch", "points", "component", "entry", "x"})   # no RUN / 임무 (owner, 2026-12-13)
+                                  "stage_label", "league_no", "map_id", "map_name", "ch", "ign", "points", "component", "entry", "x"})   # no RUN / 임무 (owner, 2026-12-13)
         self.assertEqual((x["league_no"], x["entry"], x["component"], x["points"], x["activity"], x["level_to"]),
                          (2, "2-1", "1.2.3.4:80", 3, "running", "perf"))
-        self.assertEqual((x["map_name"], x["map_id"], x["ch"]), ("숲", 100, 7))
+        self.assertEqual((x["map_name"], x["map_id"], x["ch"], x["ign"]), ("숲", 100, 7, "Abc12"))
         self.assertIsNone(rename(naming, dict(r, mapName="ban town"))["map_name"])
-        text = json.dumps({k: v for k, v in x.items() if k != "map_name"}, ensure_ascii=False)
+        text = json.dumps({k: v for k, v in x.items() if k not in ("map_name", "ign")}, ensure_ascii=False)
         for word in ("숲", "궁수", "전사", "meso", "quest", "proxy", "worker", "leveling"):
             self.assertNotIn(word, text)
         sent = []
