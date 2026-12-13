@@ -720,6 +720,10 @@ def main() -> None:
     print(f"secrets: ready={store.ready} accounts={len(store.data['accounts'])} proxies={len(store.data['proxies'])}"
           + (f" error={store.error}" if store.error else ""), flush=True)
     fleet = Fleet(farm, store)
+    # 전체 중지 (형, 2026-12-13): the server starts no RACER (no Launch to the agent) and closes none (no shift change, no close at a
+    # block's end, no stop). Default ON. To give the schedule back to the server: Railway variable HUB_HANDS_OFF=0, then redeploy.
+    fleet.hands_off = os.environ.get("HUB_HANDS_OFF", "1").strip().lower() not in ("0", "off", "false", "no")
+    print(f"hands off (전체 중지): {fleet.hands_off}", flush=True)
     # Optional second token for the Lua controllers and the browser agent. Without it they use PROXYCHECK_TOKEN (as before). With it,
     # the dashboard token (which the logo unlock hands out) can no longer fetch the create / proxy ops that carry stored passwords.
     agent_token = os.environ.get("FARM_AGENT_TOKEN", "").strip() or None

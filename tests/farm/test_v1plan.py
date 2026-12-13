@@ -287,6 +287,29 @@ class Sim(T):
         self.assertIn("car1@m.com", [x["login"] for x in got])
         self.assertEqual([x for x in fl.web_sync({"ask": True})["launch"] if x["login"] == "car1@m.com"], [])
 
+    def test_hands_off_starts_and_closes_nothing(self):
+        """전체 중지 (형, 2026-12-13): with hands_off the agent gets no Launch (not the schedule's, not a forced one) and no game is
+        told to close, also off its turn; a game that is on keeps playing."""
+        import fleet as F
+        self.sync.run_once()
+        fl, t = self.fl, [self.now + 2 * F.SPREAD_MAX_MS]
+        fl._now = lambda: t[0]
+        fl._boot = 0
+        fl.hands_off = True
+        fl.web_sync({"computers": [{"name": "1", "online": True}], "complete": True, "profiles": []})
+        fl.f["issued"].clear()
+        fl.f["forceLaunch"].append({"pc": 1, "profile": "1-1-B", "login": "car1@m.com", "t": t[0]})
+        self.assertEqual(fl.web_sync({"ask": True})["launch"], [])
+        from farm import _new_account
+        for i, login in ((900, "car0@m.com"), (901, "car6@m.com")):         # off its turn / in no ENTRY
+            self.farm.s["accounts"][str(i)] = _new_account(str(i), login)
+            cmd = fl._decide(str(i), 1)
+            self.assertNotEqual(cmd.get("action"), "finish", login)
+        self.assertNotEqual(fl._leave("900", 1).get("action"), "finish")
+        self.assertIn('"handsOff": true', fl.status_line(t[0]))
+        fl.hands_off = False                                             # HUB_HANDS_OFF=0: the schedule is back
+        self.assertEqual(fl._decide("900", 1).get("action"), "finish")
+
     def test_agent_view_says_why_not_running(self):
         """형 (2026-12-09): "why is it 출발 대기?" The 현황 shows the reason, in the order the launch is checked."""
         import fleet as F
