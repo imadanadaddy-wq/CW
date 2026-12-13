@@ -157,7 +157,7 @@ class T(unittest.TestCase):
         self.assertFalse(hasattr(Mirror, "note_components"))      # V1 makes COMPONENTS: the hub's list is never pushed there
 
     def test_v1_words_only(self):
-        """What leaves for V1 carries V1's names only: no map, channel, meso split, job, proxy / group / quest / pc key; no tower row."""
+        """What leaves for V1 carries V1's names only: map + channel yes (owner, 2026-12-13), no meso split, job, proxy / group / quest / pc key; no tower row."""
         st = {"accounts": {"7": {"name": "acc7", "level": 18, "state": "ON", "activity": "leveling", "class": "전사",
               "run": {"n": 2, "main": False, "class": "궁수"}, "quests": {"1": 2, "2": 2}, "meso": 5}}}
         r = row_for(st, 7, {"stage": "FIELD", "mapName": "숲", "map": 100, "ch": 7, "meso": 25000}, "login7", 2)
@@ -165,10 +165,12 @@ class T(unittest.TestCase):
         naming = dict(NAMING, traits={"궁수": "순항파"})
         x = rename(naming, r)
         self.assertEqual(set(x), {"name", "t", "level", "level_to", "state", "state_label", "activity", "activity_label", "stage",
-                                  "stage_label", "league_no", "points", "component", "entry", "x"})   # no RUN / 임무 (owner, 2026-12-13)
+                                  "stage_label", "league_no", "map_id", "map_name", "ch", "points", "component", "entry", "x"})   # no RUN / 임무 (owner, 2026-12-13)
         self.assertEqual((x["league_no"], x["entry"], x["component"], x["points"], x["activity"], x["level_to"]),
                          (2, "2-1", "1.2.3.4:80", 3, "running", "perf"))
-        text = json.dumps(x, ensure_ascii=False)
+        self.assertEqual((x["map_name"], x["map_id"], x["ch"]), ("숲", 100, 7))
+        self.assertIsNone(rename(naming, dict(r, mapName="ban town"))["map_name"])
+        text = json.dumps({k: v for k, v in x.items() if k != "map_name"}, ensure_ascii=False)
         for word in ("숲", "궁수", "전사", "meso", "quest", "proxy", "worker", "leveling"):
             self.assertNotIn(word, text)
         sent = []
