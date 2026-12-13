@@ -177,6 +177,19 @@ def logged_in(page):
         return False
 
 
+def seen(page):
+    """What the page shows right now, short: its address and its first words (to tell a login page from an empty or error page)."""
+    try:
+        words = " ".join((page.inner_text("body") or "").split())[:80]
+    except Exception as exc:
+        words = "(못 읽음: " + str(exc).splitlines()[0][:60] + ")"
+    try:
+        url = page.url.split("?")[0][:80]
+    except Exception:
+        url = "?"
+    return f"{url} · {words or '(빈 화면)'}"
+
+
 ALWAYS_VISIBLE = """(() => {
   try {
     Object.defineProperty(document, 'hidden', { get: () => false });
@@ -738,7 +751,7 @@ def main():
                     hidden = False
                     if not wait_login(page):
                         print("로그인이 확인되지 않아 종료합니다."); ctx.close(); return 1
-        fast = False
+        fast, out_n = False, 0
         try:
             while True:
                 try:
@@ -750,17 +763,30 @@ def main():
                     tell(a.server, token, "read_fail", str(exc).splitlines()[0][:120])   # the hub shows why nothing starts
                     time.sleep(a.loop)
                     continue
+                if not dump["computers"] and not logged_in(page):
+                    # 형 2026-12-13: this showed up for a moment on one PC while the other LEAGUEs read fine. One empty look is not
+                    # a lost login (the home page can come up late or empty once): look again a few times before saying so, and
+                    # say what the page showed, so the next time it is clear which of the two it was.
+                    out_n += 1
+                    if out_n < 3:
+                        print(time.strftime("%H:%M:%S"), f"컴퓨터 목록이 안 보여요 ({out_n}번째). 다시 볼게요. 화면: {seen(page)}")
+                        time.sleep(5 * out_n)
+                        continue
+                else:
+                    out_n = 0
                 if not dump["computers"] and not logged_in(page) and hidden and not a.headless:
                     # the site lost the login without a window (seen 2026-12-08): back to a visible window, it stays there from now on
                     print(time.strftime("%H:%M:%S"), "창 없이 로그인이 풀렸어요. 창을 다시 열어 그대로 계속합니다 (숨기지 않음).")
                     ctx.close()
                     ctx, page = open_ctx(False)
                     hidden = False
-                    if not logged_in(page) and not wait_login(page):
-                        print("로그인이 확인되지 않아 종료합니다."); ctx.close(); return 1
+                    tell(a.server, token, "login")
+                    while not logged_in(page) and not wait_login(page):      # never give up: the agent stays, the login is all it needs
+                        print(time.strftime("%H:%M:%S"), "아직 로그인이 안 됐어요. Firefox 창에서 Violet에 로그인해 주세요.")
+                        tell(a.server, token, "login")
                     continue
                 if not dump["computers"] and not logged_in(page):
-                    print(time.strftime("%H:%M:%S"), "Violet 로그인이 풀린 것 같아요. 창을 숨기지 않고 다시 켜서 로그인해 주세요. (허브에는 이유만 알림)")
+                    print(time.strftime("%H:%M:%S"), f"Violet 로그인이 풀렸어요. Firefox 창에서 다시 로그인하면 바로 이어서 해요. 화면: {seen(page)}")
                     if not (a.server and a.loop):
                         break
                     tell(a.server, token, "login")             # 현황: "Violet 로그인 풀림" instead of only "not read"
