@@ -320,6 +320,7 @@ class Fleet:
         self._by_pc = {}                 # pc -> its slots in order
         self._seat = None                # login -> (slot, idx)
         self._loc = {}                   # slot key -> (computed at, valid until, locate() result)
+        self.hands_off = False           # 전체 중지 (형, 2026-12-13): the server starts and closes no RACER by itself (server.py HUB_HANDS_OFF)
         self.plan_mode = False           # V1_SYNC on (v1sync.py): whose turn it is comes from V1's schedule only, never from the own plan
         self.v1plan = None               # the last V1 schedule: {"at", "blocks", "entryCars"}
         self.v1goals = {}                # CAR -> V1's goal {"stage", "skill", "level", "missions"} (v1sync): the hub counts no stage itself
@@ -2035,7 +2036,7 @@ class Fleet:
     def _take_forced(self, only=None) -> list:
         now, keep, out = self._now(), [], []
         for x in self.f["forceLaunch"]:
-            if now - x["t"] > 600_000 or self._halted():
+            if now - x["t"] > 600_000 or self._halted() or self.hands_off:
                 continue                                   # a request nobody picked up for 10 minutes is stale
             (out if len(out) < 10 and (only is None or x["pc"] in only) else keep).append(x)
         self.f["forceLaunch"] = keep
@@ -2275,7 +2276,7 @@ class Fleet:
         the same seat is still active, each one after its own spreading delay. Dealt round the PCs: at most WEB_LAUNCH_PER_PC per PC and
         WEB_LAUNCH_MAX in all per report, and the PC the round starts with moves on every time (no PC is always last)."""
         now, out = self._now(), []
-        if self._halted():
+        if self._halted() or self.hands_off:              # 전체 중지: no Launch is handed to the agent (형 starts RACERs himself)
             return out
         run = self._web_run(now)
         fs = self.f.get("fast")
@@ -2583,6 +2584,8 @@ class Fleet:
                "blocks": len(plan["blocks"]) if plan else 0,
                "v1Answer": None if not self.v1_answer_at else round((now - self.v1_answer_at) / 1000),
                "goals": len(self.v1goals), "games": counts}
+        if self.hands_off:
+            out["handsOff"] = True
         if show:
             out["waiting"] = show
         vc = self.f.get("v1cards")
@@ -3711,7 +3714,7 @@ class Fleet:
         cur = self._locate(slot, now)["cur"]
         return slot, idx, (cur if cur and self._turn(slot, now, cur) == login else None)
 
-    IDLE_WHY = {"no_v1": "V1 스케줄 못 받음", "no_goal": "V1이 단계를 안 보냄", "waiting": "할 일 없음", "no_task": "기량 시작 못 함",
+    IDLE_WHY = {"hands_off": "서버 자동 켜기·끄기 멈춤 (전체 중지)", "no_v1": "V1 스케줄 못 받음", "no_goal": "V1이 단계를 안 보냄", "waiting": "할 일 없음", "no_task": "기량 시작 못 함",
                 "unknown_account": "모르는 CAR", "hold": "수동 시험", "closing": "닫는 중", "boot": "허브 방금 켜짐"}
 
     def _decide(self, aid: str, pc: int) -> dict:
@@ -3730,7 +3733,7 @@ class Fleet:
         farm = self.farm
         farm._sweep_timers()
         plan = self._plan_on()                         # V1 mode: halt / ban / broken account / 수동 시험 are on hold (see set_v1plan)
-        if self._halted():          # mass-ban stop: every running client closes itself
+        if self._halted() and not self.hands_off:          # mass-ban stop: every running client closes itself
             a0 = farm.s["accounts"].get(aid)
             if a0:
                 a0["activity"] = "idle"
@@ -3749,7 +3752,7 @@ class Fleet:
             a["activity"] = "idle"
             return self._leave(aid, pc, reason="error" if a.get("state") == "ERROR" else "off")
         self._day_rules(a, self._now())             # (the report that reached the target level turned it to WAIT a moment ago)
-        if plan and not self._plan_known(self._now()) and not self._v1_free(a["name"], self._now()):
+        if plan and not self.hands_off and not self._plan_known(self._now()) and not self._v1_free(a["name"], self._now()):
             # V1's schedule is not here (restart, or V1 unreachable past its day): the hub does not know whose turn it is, so it
             # neither starts nor closes anything. The game keeps doing what it was doing; the owner is told (v1sync alert, 현황).
             key, now = (aid, "no_v1"), self._now()
@@ -3775,6 +3778,8 @@ class Fleet:
             farm.follow_v1(a, goal)
         slot, idx, win = self._scheduled(a["name"])
         free = self._v1_free(a["name"], self._now()) if plan else 0
+        if self.hands_off and win is None:          # 전체 중지: no shift, no close. A game that is on keeps playing
+            free = free or self._now() + HOUR
         if free and win is None:                    # V1 SIMULATION 꺼짐 신호 끄기: this CAR plays now whatever the schedule says
             win = {"start": self._now(), "end": free}
         if slot is None and not free:
@@ -3849,7 +3854,10 @@ class Fleet:
         """Not this account's time: close the client. Web launch mode: the browser agent starts the next one, so nothing has to
         stay; an off-shift client closes a fixed per-account delay after its block ended (load spreading: clients whose blocks end
         together, or that all come back after a restart, do not close in the same moment).
-        Tower launch mode: never the last client of a PC while a scheduled account still has to be launched (it launches it)."""
+        Tower launch mode: never the last client of a PC while a scheduled account still has to be launched (it launches it).
+        전체 중지 (hands_off): never closed by the server; it waits at character select instead."""
+        if self.hands_off:
+            return {"action": "idle", "reason": "hands_off"}
         if self._hold_left(self._now()):
             return {"action": "idle", "reason": "hold"}
         if reason == "not_seated" and self._now() - self._boot < BOOT_GRACE_MS and not self.plan_mode:
