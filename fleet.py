@@ -399,9 +399,9 @@ class Fleet:
             st, en = b.get("start"), b.get("end")
             if not isinstance(st, (int, float)) or not isinstance(en, (int, float)) or en <= st:
                 continue
-            clean.append({"entry": b["entry"], "car": b["car"], "spare": b.get("letter") == "S", "start": int(st), "end": int(en)})
-            if b.get("letter") != "S":
-                entry_cars.setdefault(b["entry"], set()).add(b["car"])
+            # no SPARE CAR any more (owner, 2026-12-13): every V1 block is one of the ENTRY's own 3 CARs
+            clean.append({"entry": b["entry"], "car": b["car"], "spare": False, "start": int(st), "end": int(en)})
+            entry_cars.setdefault(b["entry"], set()).add(b["car"])
         made = int(v1_now) if isinstance(v1_now, (int, float)) and not isinstance(v1_now, bool) and v1_now > 0 else now
         self.v1plan = {"at": now, "day": made // DAY, "blocks": sorted(clean, key=lambda x: x["start"]), "entryCars": entry_cars}
         self.v1_answer_at = now
