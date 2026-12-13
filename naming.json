@@ -18,9 +18,9 @@
     "resting": "휴식"
   },
   "stages": {
-    "FIELD": "트랙",
-    "LOGIN": "피트 출발",
-    "CHARSELECT": "그리드"
+    "FIELD": "필드",
+    "LOGIN": "로그인 화면",
+    "CHARSELECT": "캐릭터 선택"
   },
   "points": {
     "_help": "메소와 주문서(시세로 매긴 메소 값)를 점수로 바꾸는 기준. mesoPerPoint 메소 = 1점. itemWeight는 아이템 값에 곱하는 수 (1 = 메소와 같게).",
